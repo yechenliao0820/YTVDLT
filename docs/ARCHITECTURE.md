@@ -31,7 +31,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | 下载提交（单链接 / TXT / 播放列表批量） | `m5-download-handlers.ts` → `m4-host.ts` | 预览票据在 `core/src/playlist/preview-cache.ts` / `txt-import-service.ts`，单次消费 |
 | Star 引导 | `core/src/star-prompt/policy.ts`（纯策略）→ `main/star-prompt-service.ts` | `queue.js` 只画 live-only 弹窗，计数与动作只由主进程读写 |
 | 任务操作（取消 / 重试 / 删除 / 打开） | `m5-task-handlers.ts::TASK_ACTION` → `core/src/task-detail/task-detail.ts` | 产物封链双门 + 回收站预检（D-182/D-203/D-207/D-221/D-223），删除回收 temp 走 `task-temp-cleanup.ts` |
-| 主题 / 外观全局态 | `ui/src/theme/theme.js`（set/sync/listen） | 持久化只走 `SETTINGS_SET` → `general.*`；`settings.js` 面板是视图（未拆，D-225） |
+| 主题 / 外观全局态 | `ui/src/theme/theme.js`（set/sync/listen） | 持久化只走 `SETTINGS_SET` → `general.*`；settings 页视图已拆五面板（P2 D-297，`panels/*.js` 只拿 ctx、不碰 THEME_STATE），theme.js 仍是状态 owner |
 | 更新面板 | `ui/src/updates/update-dialog.js`（live-only） | 状态只读 `APP_UPDATE_STATUS` 纯内存轮询，不加主进程推送 |
 | TaskQueue 状态机 | `core/src/task-queue/task-queue.ts`（唯一可变字段 owner） | 纯函数在 `{concurrency, snapshot-projection, history-entry, app-error}.ts` |
 | 字幕规划与清理 | `core/src/subtitle-planner/` + `task-queue.ts`（清理分支） | 选择规则在 `ui/src/dialogs/subtitle-picker.js`（未拆，D-225） |
@@ -65,7 +65,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 |---|---|---|
 | P0 | 维护性基线与门禁：本文、`check-file-size.mjs` + 行数预算（冻结现状，只许降）、`check-import-cycles.mjs` + 循环基线（现树 0 环）、`check-release.mjs`、`.github/pull_request_template.md` | ✅（D-295） |
 | P1 | 本地门禁编排（业主任务书）：`scripts/local-gate.mjs`（`--quick` / `--full` 串行、fail-fast、写 `reports/local-gate.json`、缺浏览器时 e2e 记 SKIP）+ `verify:quick` / `verify:full` npm scripts。frozen-gate 规则零改动——verify:* 经「先提交、后验证」满足门禁，提交前工作树含未提交 package.json 改动时红是设计行为 | ✅（D-296） |
-| P2 | `settings.js` 拆分（D-225 缓拆；预算已冻结 1071 行）——每拆出一块，预算与豁免同步收缩 | ⬜ 待任务书 |
+| P2 | `settings.js` 面板拆分（业主任务书，行为等价）：五个 `panels/*.js`（`YTVDLTSettingsPanels` 工厂契约、加载零 DOM/零 bridge、settings.js 固定序 install + 注册缺一报错；whatsnew 因读 THEME_STATE.locale 保留在 settings.js）；settings.js 1071→415（预算同步收缩，index.html 随业主裁定的 5 行脚本 476→481）；e2e 基线 +5 行×2（D-58/D-225 先例，手工）、PNG 零变化 | ✅（D-297） |
 | P3 | `subtitle-picker.js` 拆分（D-225 缓拆；959 行） | ⬜ 待任务书 |
 | P4 | `queue.js` 再拆（2277 行；`queue-model.js` 已是先例，拆出的纯显示继续下沉） | ⬜ 待任务书 |
 | P5 | `task-queue.ts` 豁免解除路径（可变字段继续收窄进纯函数模块） | ⬜ 待任务书 |

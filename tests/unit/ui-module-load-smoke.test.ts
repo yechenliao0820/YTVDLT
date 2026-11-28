@@ -34,6 +34,15 @@ const MODULES: string[] = [
   'pages/queue/queue-model.js',
   'pages/queue/queue.js',
   'pages/queue/playlist-batch.js',
+  // P2 (D-297): the settings page loads its five panels BEFORE settings.js —
+  // same order as index.html. The panels share ONE YTVDLT* surface
+  // (`YTVDLTSettingsPanels`, created by the first-loaded panel), so the
+  // per-module assertion below checks the registry entry for them.
+  'pages/settings/panels/app-update-panel.js',
+  'pages/settings/panels/cache-panel.js',
+  'pages/settings/panels/template-panel.js',
+  'pages/settings/panels/paths-panel.js',
+  'pages/settings/panels/engine-panel.js',
   'pages/settings/settings.js',
   'pages/task-detail/task-detail.js',
   'pages/task-log/task-log.js',
@@ -48,6 +57,19 @@ const MODULES: string[] = [
 interface BootResult { ok: boolean; keys: string[]; error?: string }
 const results = new Map<string, BootResult>();
 let globals: UiGlobals | null = null;
+
+/**
+ * P2 (D-297): the five settings panels share the single `YTVDLTSettingsPanels`
+ * surface (created by the first-loaded panel per page script order), so panels
+ * 2–5 attach no NEW top-level window key. Their surface is the registry entry.
+ */
+const SETTINGS_PANEL_MODULES: Record<string, string> = {
+  'pages/settings/panels/app-update-panel.js': 'appUpdate',
+  'pages/settings/panels/cache-panel.js': 'cache',
+  'pages/settings/panels/template-panel.js': 'template',
+  'pages/settings/panels/paths-panel.js': 'paths',
+  'pages/settings/panels/engine-panel.js': 'engine',
+};
 
 beforeAll(async () => {
   vi.useFakeTimers();
@@ -76,7 +98,13 @@ describe('D-187 · UI modules boot under the import harness', () => {
       // the window it receives; an empty surface means the module silently
       // took a "no window" branch, which would starve the coverage harness.
       expect(result?.ok, result?.error).toBe(true);
-      expect(result?.keys.length ?? 0, `${path} attached nothing to the fake window`).toBeGreaterThan(0);
+      const panelKey = SETTINGS_PANEL_MODULES[path];
+      if (panelKey !== undefined) {
+        const registry = (globals?.window as any)?.YTVDLTSettingsPanels ?? {};
+        expect(typeof registry[panelKey], `${path} must register its factory`).toBe('function');
+      } else {
+        expect(result?.keys.length ?? 0, `${path} attached nothing to the fake window`).toBeGreaterThan(0);
+      }
     });
   }
 });

@@ -26,7 +26,7 @@
   },
   "budgets": {
     "packages/ui/src/pages/queue/queue.js": 2277,
-    "packages/ui/src/pages/settings/settings.js": 1071,
+    "packages/ui/src/pages/settings/settings.js": 415,
     "packages/ui/src/subtitles/subtitle-picker.js": 959,
     "apps/desktop/src/main/electron-entry.ts": 926,
     "apps/desktop/src/main/m4-host.ts": 878,
@@ -41,7 +41,7 @@
     "packages/ui/src/shell/app-nav.js": 509,
     "packages/core/src/task-store/task-store.ts": 508,
     "packages/ui/src/updates/update-dialog.js": 502,
-    "packages/ui/src/pages/settings/index.html": 476,
+    "packages/ui/src/pages/settings/index.html": 481,
     "apps/desktop/src/main/component-updater.ts": 468,
     "packages/core/src/artifact-verifier/criteria.ts": 462,
     "apps/desktop/src/main/m5-task-handlers.ts": 429,
@@ -265,6 +265,11 @@
     "packages/core/src/task-view/index.ts": 2,
     "packages/core/src/txt-import/index.ts": 2,
     "packages/core/src/star-prompt/index.ts": 1,
-    "packages/core/src/thumbnail-cache-policy/index.ts": 1
+    "packages/core/src/thumbnail-cache-policy/index.ts": 1,
+    "packages/ui/src/pages/settings/panels/app-update-panel.js": 224,
+    "packages/ui/src/pages/settings/panels/cache-panel.js": 197,
+    "packages/ui/src/pages/settings/panels/template-panel.js": 144,
+    "packages/ui/src/pages/settings/panels/paths-panel.js": 91,
+    "packages/ui/src/pages/settings/panels/engine-panel.js": 244
   }
 }
