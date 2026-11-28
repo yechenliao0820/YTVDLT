@@ -1,0 +1,75 @@
+# ARCHITECTURE — 当前结构与迁移状态
+
+> 本文只承载两类不会过期的内容：**结构知识索引**与**迁移状态表（P0–P9）**。
+> 规则原文、坑的原理、分诊顺序都在 [`docs/AI-MAINTENANCE.md`](AI-MAINTENANCE.md)；
+> 每条决策的原文在 [`docs/DECISIONS.md`](DECISIONS.md)。两处冲突时以手册为准，
+> 本文不复制大段正文。
+> 维护规则：每完成一个迁移阶段就更新 §4 的勾选，不写日期快照、不写「已完成」的
+> 保留行。
+
+## 1. 分层与依赖方向（`scripts/check-layering.mjs` 强制）
+
+```
+ui（零依赖静态页） ← preload ← apps/desktop
+                 shared ← core ← engine-ytdlp
+```
+
+- `packages/core` 禁止 import `node:*` / `electron`；一切外部能力经 `CorePorts`
+  注入，真实接线只发生在 `apps/desktop/src/main/adapters/`。
+- 渲染层通过唯一白名单 `contextBridge` 与主进程通信，不碰文件系统。
+- `@ytvdlt/*` 由 workspace package.json 的 `main: ./src/index.ts` 解析（无
+  tsconfig `paths`）。
+
+## 2. 状态归属表
+
+> 判据（手册 §3.0）：一处逻辑同时干两件事就该拆，同一职责散在几个文件就该并。
+> 新增状态必须先在本表登记 owner，再写代码。
+
+| 状态 | 唯一 owner | 只读视图 / 边界 |
+|---|---|---|
+| 队列页面状态（DOM / 事件 / 轮询 / 视图） | `ui/src/pages/queue/queue.js` | `queue-model.js` 纯显示模型（禁 DOM / bridge，先于 queue.js 装载） |
+| 下载提交（单链接 / TXT / 播放列表批量） | `m5-download-handlers.ts` → `m4-host.ts` | 预览票据在 `core/src/playlist/preview-cache.ts` / `txt-import-service.ts`，单次消费 |
+| Star 引导 | `core/src/star-prompt/policy.ts`（纯策略）→ `main/star-prompt-service.ts` | `queue.js` 只画 live-only 弹窗，计数与动作只由主进程读写 |
+| 任务操作（取消 / 重试 / 删除 / 打开） | `m5-task-handlers.ts::TASK_ACTION` → `core/src/task-detail/task-detail.ts` | 产物封链双门 + 回收站预检（D-182/D-203/D-207/D-221/D-223），删除回收 temp 走 `task-temp-cleanup.ts` |
+| 主题 / 外观全局态 | `ui/src/theme/theme.js`（set/sync/listen） | 持久化只走 `SETTINGS_SET` → `general.*`；`settings.js` 面板是视图（未拆，D-225） |
+| 更新面板 | `ui/src/updates/update-dialog.js`（live-only） | 状态只读 `APP_UPDATE_STATUS` 纯内存轮询，不加主进程推送 |
+| TaskQueue 状态机 | `core/src/task-queue/task-queue.ts`（唯一可变字段 owner） | 纯函数在 `{concurrency, snapshot-projection, history-entry, app-error}.ts` |
+| 字幕规划与清理 | `core/src/subtitle-planner/` + `task-queue.ts`（清理分支） | 选择规则在 `ui/src/dialogs/subtitle-picker.js`（未拆，D-225） |
+| 缩略图缓存 | `main/thumbnail-cache.ts`（index / 冷却 / purge / 预标记） | 纯策略在 `core/src/thumbnail-cache-policy/` |
+| 应用更新状态机 | `main/app-update-service.ts`（check / download / verify / install） | 纯规则在 `core/src/app-update/`；清理在 `app-update-cleanup.ts`；等待器在 `installer-waiter.ts` |
+| 私有关窗清理 | `electron-entry.ts::clearPrivateHistory` → `core private-cleanup.ts` | 封面回收 + 记录移除 + `onRemoved` temp 回收（D-252/D-292） |
+
+## 3. 模块落点与禁止事项（全文见手册 §0 铁律 15、§3.0 落点表）
+
+- **不许回填**：`m5-channels.ts`（组合根只做类型 + 合并 + 共享闭包）、
+  `queue.js`（页面状态 owner）、`yt-dlp-engine.ts`、`task-queue.ts`——新增职责
+  按落点表进对应模块。M5 handler 体进 `m5-{task,download,site,settings}-handlers.ts`，
+  白名单 / DTO 进 `m5-contracts.ts`，通道名只改 `shared/src/ipc.ts`（append-only）。
+- **新 UI 模块四处装载链**：页面 `index.html` 脚本位 → `ui-module-load-smoke.test.ts`
+  清单 → 两个 VM harness → 截图基线（按 case 重建）；字幕组件只能由 `queue.js`
+  动态装载。
+- **冻结**：`packages/shared/src/request.ts`（逐字节）、`electron-builder.yml`
+  files glob、`styles/ytvdlt.css`（M3 固定画幅 1280×800）、devDependencies 白名单。
+- **门禁**（P0 起本地强制，P1 起进 CI）：`check-layering.mjs`、`frozen-gate.mjs`、
+  `check-file-size.mjs`（预算只许降；五个 cohesive 豁免见
+  `scripts/file-size-budgets.json`）、`check-import-cycles.mjs`（新增运行时环
+  一律拒绝；既有环见 `scripts/import-cycle-baseline.json`）、`check-release.mjs`
+  （发版一致性）。
+
+## 4. 迁移状态表（P0–P9）
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| P0 | 维护性基线与门禁：本文、`check-file-size.mjs` + 行数预算（冻结现状，只许降）、`check-import-cycles.mjs` + 循环基线（现树 0 环）、`check-release.mjs`、`.github/pull_request_template.md` | ✅（D-295） |
+| P1 | 把三个新门禁接进 `.github/workflows/ci.yml`，给 PR 强制力（本地全绿 ≠ CI 全绿） | ⬜ |
+| P2 | `settings.js` 拆分（D-225 缓拆；预算已冻结 1071 行）——每拆出一块，预算与豁免同步收缩 | ⬜ 待任务书 |
+| P3 | `subtitle-picker.js` 拆分（D-225 缓拆；959 行） | ⬜ 待任务书 |
+| P4 | `queue.js` 再拆（2277 行；`queue-model.js` 已是先例，拆出的纯显示继续下沉） | ⬜ 待任务书 |
+| P5 | `task-queue.ts` 豁免解除路径（可变字段继续收窄进纯函数模块） | ⬜ 待任务书 |
+| P6 | `yt-dlp-engine.ts` 豁免解除路径 | ⬜ 待任务书 |
+| P7 | `thumbnail-cache.ts` / `app-update-service.ts` 拆分 | ⬜ 待任务书 |
+| P8 | `m4-host.ts` / `electron-entry.ts` / `bootstrap.ts` 预算收紧 | ⬜ 待任务书 |
+| P9 | 收尾：豁免清零，预算整体下调，`request.ts` 冻结解除评估 | ⬜ 待任务书 |
+
+> P2 起是占位主题（来源：手册 D-225 / D-226 与 P0 豁免清单），**不是承诺**——
+> 每阶段的范围由业主 / 任务书定义后再动工；一次任务只做一个阶段、一个 PR。
