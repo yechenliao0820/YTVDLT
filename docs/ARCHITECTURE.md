@@ -50,8 +50,9 @@ ui（零依赖静态页） ← preload ← apps/desktop
   动态装载。
 - **冻结**：`packages/shared/src/request.ts`（逐字节）、`electron-builder.yml`
   files glob、`styles/ytvdlt.css`（M3 固定画幅 1280×800）、devDependencies 白名单。
-- **门禁**（P0 起本地强制，P1 起进 CI）：`check-layering.mjs`、`frozen-gate.mjs`、
-  `check-file-size.mjs`（预算只许降；五个 cohesive 豁免见
+- **门禁**（P0 起本地强制；按业主指示，统一 GitHub 校验推迟到 P0–P9 完成后
+  上传时进行——期间不写 CI YAML、不提 PR）：`check-layering.mjs`、
+  `frozen-gate.mjs`、`check-file-size.mjs`（预算只许降；五个 cohesive 豁免见
   `scripts/file-size-budgets.json`）、`check-import-cycles.mjs`（新增运行时环
   一律拒绝；既有环见 `scripts/import-cycle-baseline.json`）、`check-release.mjs`
   （发版一致性）。
@@ -61,7 +62,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 维护性基线与门禁：本文、`check-file-size.mjs` + 行数预算（冻结现状，只许降）、`check-import-cycles.mjs` + 循环基线（现树 0 环）、`check-release.mjs`、`.github/pull_request_template.md` | ✅（D-295） |
-| P1 | 把三个新门禁接进 `.github/workflows/ci.yml`，给 PR 强制力（本地全绿 ≠ CI 全绿） | ⬜ |
+| P1 | 占位：主题由业主任务书定义（原拟「CI 接入门禁」已按业主指示移除——不写 CI YAML、不提 PR；统一 GitHub 校验推迟到 P9 完成后上传时进行） | ⬜ |
 | P2 | `settings.js` 拆分（D-225 缓拆；预算已冻结 1071 行）——每拆出一块，预算与豁免同步收缩 | ⬜ 待任务书 |
 | P3 | `subtitle-picker.js` 拆分（D-225 缓拆；959 行） | ⬜ 待任务书 |
 | P4 | `queue.js` 再拆（2277 行；`queue-model.js` 已是先例，拆出的纯显示继续下沉） | ⬜ 待任务书 |
@@ -71,5 +72,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | P8 | `m4-host.ts` / `electron-entry.ts` / `bootstrap.ts` 预算收紧 | ⬜ 待任务书 |
 | P9 | 收尾：豁免清零，预算整体下调，`request.ts` 冻结解除评估 | ⬜ 待任务书 |
 
-> P2 起是占位主题（来源：手册 D-225 / D-226 与 P0 豁免清单），**不是承诺**——
-> 每阶段的范围由业主 / 任务书定义后再动工；一次任务只做一个阶段、一个 PR。
+> P1 起是占位主题（来源：手册 D-225 / D-226 与 P0 豁免清单），**不是承诺**——
+> 每阶段的范围由业主 / 任务书定义后再动工；一次任务只做一个阶段、一个批次。
+> 整个系列为纯本地工程：全部提交留在本地 `dev`，GitHub 上传与统一校验在
+> P9 完成后由业主执行。
