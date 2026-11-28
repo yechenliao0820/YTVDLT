@@ -439,6 +439,7 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 | `vitest.online.config.ts` / `npm run test:online` | **真实国际网**在线审计（D-132）：真播放列表探测 + 批量下载、真字幕内嵌。默认 `vitest.config.ts` 已排除 `tests/integration/online/**`，不显式运行不会联网；产物只落 `reports/l2-tmp/` |
 | `scripts/check-layering.mjs` | 分层依赖检查（core 不许 import `node:*`） |
 | `scripts/frozen-gate.mjs` | 冻结门控（`request.ts` 逐字节、package.json 白名单） |
+| `scripts/local-gate.mjs` | P1 本地门禁编排：`--quick` / `--full` 串行跑 typecheck / build-desktop / 各门禁 / 全量测试 / 集成 / e2e，fail-fast，写 `reports/local-gate.json`；npm scripts `verify:quick` / `verify:full`（缺无头浏览器时 e2e 记 SKIP，不假装通过；D-296） |
 | `scripts/verify-artifact.mjs` | 单个媒体文件的产物校验 |
 | `reports/l3-probe/ui-drive.mjs` | 真机 UI 驱动（需 9222 端口） |
 

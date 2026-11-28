@@ -55,14 +55,16 @@ ui（零依赖静态页） ← preload ← apps/desktop
   `frozen-gate.mjs`、`check-file-size.mjs`（预算只许降；五个 cohesive 豁免见
   `scripts/file-size-budgets.json`）、`check-import-cycles.mjs`（新增运行时环
   一律拒绝；既有环见 `scripts/import-cycle-baseline.json`）、`check-release.mjs`
-  （发版一致性）。
+  （发版一致性）。P1 起上述检查由 `scripts/local-gate.mjs` 串行编排为
+  `verify:quick` / `verify:full`（fail-fast，报告 `reports/local-gate.json`，
+  缺无头浏览器时 e2e 记 SKIP）。
 
 ## 4. 迁移状态表（P0–P9）
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 维护性基线与门禁：本文、`check-file-size.mjs` + 行数预算（冻结现状，只许降）、`check-import-cycles.mjs` + 循环基线（现树 0 环）、`check-release.mjs`、`.github/pull_request_template.md` | ✅（D-295） |
-| P1 | 占位：主题由业主任务书定义（原拟「CI 接入门禁」已按业主指示移除——不写 CI YAML、不提 PR；统一 GitHub 校验推迟到 P9 完成后上传时进行） | ⬜ |
+| P1 | 本地门禁编排（业主任务书）：`scripts/local-gate.mjs`（`--quick` / `--full` 串行、fail-fast、写 `reports/local-gate.json`、缺浏览器时 e2e 记 SKIP）+ `verify:quick` / `verify:full` npm scripts。frozen-gate 规则零改动——verify:* 经「先提交、后验证」满足门禁，提交前工作树含未提交 package.json 改动时红是设计行为 | ✅（D-296） |
 | P2 | `settings.js` 拆分（D-225 缓拆；预算已冻结 1071 行）——每拆出一块，预算与豁免同步收缩 | ⬜ 待任务书 |
 | P3 | `subtitle-picker.js` 拆分（D-225 缓拆；959 行） | ⬜ 待任务书 |
 | P4 | `queue.js` 再拆（2277 行；`queue-model.js` 已是先例，拆出的纯显示继续下沉） | ⬜ 待任务书 |

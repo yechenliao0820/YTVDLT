@@ -20,7 +20,9 @@
     "u3:verify": "node scripts/u3-verify.mjs",
     "layering": "node scripts/check-layering.mjs",
     "acceptance": "node scripts/acceptance.mjs --milestone M1",
-    "test:e2e": "node scripts/run-e2e.mjs"
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "verify:quick": "node scripts/local-gate.mjs --quick",
+    "verify:full": "node scripts/local-gate.mjs --full"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
