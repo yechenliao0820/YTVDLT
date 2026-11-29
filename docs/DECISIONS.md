@@ -3302,3 +3302,14 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 边界 | 只改 .github/workflows/ci.yml（63+/21−）+ 本决策；desktop-pack.yml / 业务源码 / 测试 / package.json / pnpm-lock.yaml / PR 模板零触碰；不加依赖 / secrets / write 权限 / matrix / reusable workflow。 |
 | 验证 | 本机无 corepack/pnpm（D-309 更正注记已证）→ `pnpm install --frozen-lockfile` **UNVERIFIED（不声称通过；锁文件自 v0.3.3 零改动）**；等价命令（D-296 形态）按 CI 顺序：verify:quick **7/7（exit 0）**、verify:full **14/14（exit 0）**——其 tests / coverage-ratchet / integration 段即 CI 新步骤的同命令证据（182 文件 / 3237 过 / 6 skipped、ratchet 0 violations、integration 13 文件 / 43 过）；git diff --check 0；grep 审计：`npm (test|run|install)` 0 命中、continue-on-error 0、pull_request_target 0、required check 名命中 1、desktop-pack 零触碰。actionlint 本机不可用且官方 GitHub fetch 不可达（BUILD.md:18）→ YAML 有效性为人工逐行校验（发现并修正步骤名 `": "` 陷阱）+ 待云端首跑 schema 校验。timeout 不变的实测依据：本地净增约 2 分钟（verify:quick ~10s + integration ~64s + ratchet 秒级），30 分钟预算余量充足。 |
 | 未覆盖 | 云端 windows-latest 首跑（最终验收只能 push 后首跑）；**Node 22 runner 的 v8 覆盖计数与本机 Node 24 可能存在组级差**——coverage-ratchet 容差 0.5pp 偏紧，若首跑 ratchet 红且数值为跨 Node 版本计数差，按 D-309 口径规则由业主裁定重锁基线或调容差（本机无 Node 22 无法本地复现）；Security suite 未重跑（步骤零改动；守卫为 CI 管理员语义，本地 symlink 能力 skip 会触发守卫红——环境属性非缺陷）；e2e / 在线 / 打包维持排除。 |
+
+
+## D-311 · 2026-11-29 · P10 追记：CI 补 ffmpeg/ffprobe 资产——离线集成套件在 runner 上因 ffprobe ENOENT 整批失败（业主指令修复并推送）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | PR #23 的 CI run 46269820684（head c68524a，与 fdc4018 同树）：steps 1–11 全绿（verify:quick 七门 7s、Tests 41s、Security suite+守卫 skipped=0 全实跑、coverage-ratchet 0 violations——D-310 未覆盖清单里最大的首跑风险「Node 22 v8 计数差」未兑现），唯 step 12 Integration 失败：17/43 用例红，失败签名逐字节为 `spawn D:\a\YTVDLT\YTVDLT\resources\runtime\win-x64\ffmpeg\ffprobe.exe ENOENT`（artifact-local C3–C7 ffprobe 判据、SRT→ASS 转码、MKV 双字幕流封装；download-local / categorized-dir / subtitle-artifact 的 90s/120s 超时是等校验链的下游表现），通过/失败与「是否依赖 ffmpeg」完美分割（yt-dlp 下载本身在 runner 上 ✓）。根因 = fetch-runtime 此前只取 ytdlp/node——「不下载 ffmpeg 76MB 包」的理由写于 integration 尚不在 CI 的时代（P10 把 integration 纳入后该理由失效，属 D-157「CI 缺随包资产」先例的第三类资产）。 |
+| 决策 | ci.yml fetch-runtime 增第三步 `node scripts/fetch-runtime.mjs --only=ffmpeg`（置 Tests/Integration 之前；fetcher 内建 pinned 资产 `ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip` + pinned fallback `autobuild-2026-11-04-12-51` + 期望字节数校验 + 有界重试/超时，本地 runtime 即由同一脚本装配）；头部注释「只取两项 / ffmpeg 不需要」的理由同步修正（D-157「修 CI 只补环境」先例——不加断言、不放宽判据、不引入缓存新依赖）。 |
+| 边界 | 只改 .github/workflows/ci.yml + 本决策；业务源码 / 测试 / package.json / pnpm-lock.yaml / desktop-pack.yml 零触碰。 |
+| 验证 | `fetch-runtime --only=ffmpeg --verify-only` 本地 exit 0（现有 runtime 10 项含 ffprobe.exe 与 manifest 一致——即 CI 将走的同一校验路径）；actionlint 1.7.12 exit 0；推送后以 PR #23 新 run 实证（盯至 completion）。 |
+| 未覆盖 | runner 上 76MB 下载的实际耗时（30 分钟预算余量充足）；ffmpeg `latest` tag 漂移风险由 pinned fallback + 字节数校验兜底（历史设计，本轮不动）。 |
