@@ -3203,3 +3203,13 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 验证 | desktop 包 tsc 单独过；`verify:quick` **7/7**（import-cycles 246 模块 0 环；file-size 0 violations）；全量 unit+contract **176 文件 / 3179 过 / 6 skipped / 0 failed**（m4-host.test / playlist-batch-m4 / txt-import-batch / playlist-batch-ipc 套件原样钉死三条 intake）；integration **13 文件 / 43 过 / 0 failed**（真实随包引擎 L2：单条下载 / 播放列表批量 / TXT 批量链路全走通）。 |
 | 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（纯主进程重构、UI 零接触——P0 §6「动了 UI 才需要」）；resolvePlaylist 留在组装根属裁定（任务书未点名搬它，它只被 playlist intake 消费、经 context 暴露，engine 不进 context）。 |
 
+
+## D-304 · 2026-11-29 · P7A electron-entry 启动环境拆分：startup/environment.ts 单职责模块（业主任务书 P7 批次 7A，行为等价）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | P6 后 `electron-entry.ts` 仍 926 行，`startApplication` 头部内联 11 项启动环境解析（packaged / resourcesPath / runtimeDir / exeDir / dataDir / configDir / logsDir / fixtureDir / appVersion / videosDir / pathEnv）；业主 7A 任务书：搬到 `startup/environment.ts`，`startApplication` 公开签名与调用顺序不变。 |
+| 决策 | ① 新模块 `startup/environment.ts`（103 行）：`resolveStartupEnvironment(inputs)` 逐字搬移原解析序列（唯一 `await` = `resolveDataDir` 写探针；次序 packaged→resourcesPath→runtimeDir→exeDir→dataDir→appDataDir/configDir/logsDir→fixtureDir→appVersion→videosDir→pathEnv 与原内联逐字一致）；返回 `StartupEnvironment`（字段名 = 原 startApplication 局部名，消费方代码零改名）。② **模块不 import electron**：只依赖 `app` 的五个值经 `StartupEnvironmentInputs` 访问器注入（isPackaged / exePath / appDataPath / videosPath / appVersion——每个访问器在原序列同一点调用恰好一次，`exePath` 保持 packaged 三元短路），`process.env` / `process.cwd()` / `process.resourcesPath` 在模块内直接读（与原读点一致）——与 `resolveRuntimeDir` / `resolveFixtureDir` / `resolveDataDir` 既有 seam 风格同族，离线测试不加载 Electron 二进制（B1/D-39）。③ electron-entry 保留五访问器接线（唯一触碰 `app` 的组合根职责）+ 解构回原名（packaged/resourcesPath/runtimeDir/appDataDir/configDir/logsDir/fixtureDir/appVersion/dataDir/pathEnv），后续装配代码逐字未动；`exeDir` / `videosDir` 由 environment 内部消费、不再解构。④ 预算：electron-entry 926→**909**；`startup/environment.ts` 登记 **103**（新冻结线，只许降）。 |
+| 边界 | 只动 `electron-entry.ts` + 新增 `startup/environment.ts` + 预算登记；startup 之外的 main 进程模块、m4-*/m5-*/bootstrap 零接触；不加依赖。 |
+| 验证 | 开工前原树（P6 状态）`verify:quick` 7/7 复跑确认前置；desktop 包 tsc 单独过；本树 `verify:quick` **7/7**；全量 unit+contract **0 failed（exit 0）**；integration **13 文件 / 43 过 / 0 failed**。 |
+| 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（纯主进程重构、UI 零接触——P0 §6「动了 UI 才需要」）；全量 unit+contract 的精确计数未入本轮日志（stderr 交错），以 exit 0 + `verify:quick` 全绿为准，7B 收尾复跑补计数对账。 |

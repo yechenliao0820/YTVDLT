@@ -15,7 +15,7 @@
 import {
   app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, session, shell, Tray,
 } from 'electron';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { CorePorts, EngineUpdateSource } from '@ytvdlt/shared';
@@ -36,11 +36,10 @@ import { createTempDirIo } from './adapters/temp-dir-io.js';
 import { realInstallerWaiter } from './installer-waiter.js';
 import { discardTaskTempDir, sweepEmptyTempDirs, tempDirOf } from './task-temp-cleanup.js';
 import { createWinStartup } from './adapters/win-startup.js';
-import { resolveFixtureDir, resolveRuntimeDir } from './runtime-paths.js';
 import {
   checkRuntimeForApp, missingRequiredLabels, resolvedEngineVersion, runtimeCheckErrorMessage,
 } from './runtime-resolver.js';
-import { createNodeProbePort, resolveDataDir } from './data-dir.js';
+import { resolveStartupEnvironment } from './startup/environment.js';
 import { createQueueIntakeGate } from './adapters/queue-intake-gate.js';
 import { LocalDirUpdateSource } from './adapters/local-dir-update-source.js';
 import { createAppUpdateService, type AppUpdateService } from './app-update-service.js';
@@ -110,39 +109,23 @@ export function electronUpdateNetworkSurface(): UpdateNetworkSurface {
 }
 
 export async function startApplication(options: StartOptions): Promise<BootstrapHandle | null> {
-  const packaged = app.isPackaged;
-  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath ?? '';
-  const runtimeDir = resolveRuntimeDir({
-    isPackaged: () => packaged,
-    resourcesPath: () => resourcesPath,
+  // P7A (D-304): the start-up environment resolves in startup/environment.ts
+  // (same values, same order, the single `await` on resolveDataDir unchanged).
+  // Only the Electron-bound accessors stay here — `app` is the one API this
+  // composition root still touches directly; everything process-bound
+  // (`process.env` / `process.cwd()` / `process.resourcesPath`) is read
+  // inside the module.
+  const env = await resolveStartupEnvironment({
+    isPackaged: () => app.isPackaged,
+    exePath: () => app.getPath('exe'),
+    appDataPath: () => app.getPath('appData'),
+    videosPath: () => app.getPath('videos'),
+    appVersion: () => app.getVersion(),
   });
-  // Executable directory; the portable target runs from a temp unpack dir, so
-  // `PORTABLE_EXECUTABLE_DIR` (set by electron-builder) wins when present —
-  // that is the folder the user actually sees.
-  const exeDir = process.env['PORTABLE_EXECUTABLE_DIR']
-    ?? (packaged ? dirname(app.getPath('exe')) : process.cwd());
-  const dataDir = await resolveDataDir(
-    { exeDir, fallbackDir: join(app.getPath('appData'), 'YTVDLT'), isPackaged: packaged },
-    createNodeProbePort(),
-  );
-  const appDataDir = dataDir.dataDir;
-  const configDir = dataDir.configDir;
-  const logsDir = dataDir.logsDir;
-  const fixtureDir = resolveFixtureDir(
-    { isPackaged: () => packaged, resourcesPath: () => resourcesPath },
-    process.cwd(),
-  );
-  const appVersion = app.getVersion();
-  /**
-   * D-117: the real Windows "Videos" library — `app.getPath('videos')` follows
-   * the known-folder redirect (OneDrive, a moved library, a non-ASCII profile)
-   * where `%USERPROFILE%\Videos` would silently point at the wrong place. It is
-   * handed to the `%VAR%` expander as an extra key rather than written into
-   * `process.env`: the latter would leak into every child process and could be
-   * shadowed by a real variable of the same name.
-   */
-  const videosDir = app.getPath('videos');
-  const pathEnv: Record<string, string | undefined> = { ...process.env, USERVIDEOS: videosDir };
+  const {
+    packaged, resourcesPath, runtimeDir, appDataDir, configDir, logsDir,
+    fixtureDir, appVersion, dataDir, pathEnv,
+  } = env;
 
   // D-88: shared by the private-mode cleanup hooks and the queue intake gate.
   // It is assigned inside createHost(), which bootstrap() awaits before the
