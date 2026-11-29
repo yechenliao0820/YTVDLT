@@ -230,8 +230,11 @@ beforeAll(async () => {
   // Task 5：index.html 在 queue.js 之前装载纯显示模型，导入路线保持一致。
   await loadUiModule('pages/queue/queue-model.js', globals);
   // P3 (D-298)：卡片渲染器在模型与页面之间装载（与 index.html 同序）；
-  // queue.js boot 的 assertQueueCardRegistered 依赖它先行。
+  // queue.js boot 的合并注册检查依赖它先行。
   await loadUiModule('pages/queue/queue-card.js', globals);
+  // P4A (D-299)：星标引导控制器在卡片渲染器与页面之间装载（与 index.html
+  // 同序），挂独立顶层全局 YTVDLTQueueStarPrompt；boot 注册检查依赖它先行。
+  await loadUiModule('pages/queue/queue-star-prompt.js', globals);
   await loadUiModule('pages/queue/queue.js', globals);
   queue = win().YTVDLTQueue;
   harnessBridge = win().ytvdltBridge;

@@ -42,6 +42,12 @@ const MODULES: string[] = [
   // same order as index.html. It attaches the `YTVDLTQueueFeatures` surface
   // (card factory + exported actionsFor) BEFORE queue.js boots.
   'pages/queue/queue-card.js',
+  // P4A (D-299): the Star-prompt controller loads between the card renderer
+  // and the page — same order as index.html. It attaches its OWN top-level
+  // `YTVDLTQueueStarPrompt` factory global (deliberately not a shared
+  // namespace entry: the per-module boot assertion below reads top-level
+  // keys, and a shared surface would let a broken module pass unseen).
+  'pages/queue/queue-star-prompt.js',
   'pages/queue/queue.js',
   'pages/queue/playlist-batch.js',
   // P2 (D-297): the settings page loads its five panels BEFORE settings.js —
@@ -83,7 +89,16 @@ const SETTINGS_PANEL_MODULES: Record<string, string> = {
 
 beforeAll(async () => {
   vi.useFakeTimers();
-  globals = installUiGlobals({ bridge: null });
+  // P4A (D-299): the Star-prompt controller arms its own timer through the
+  // window it is created with — bind the host timers (fake-timer patched) so
+  // the contract guard below can drive and release it deterministically.
+  globals = installUiGlobals({
+    bridge: null,
+    extraWindow: {
+      setTimeout: (...args: unknown[]) => (globalThis as any).setTimeout(...args),
+      clearTimeout: (handle: unknown) => (globalThis as any).clearTimeout(handle),
+    },
+  });
   for (const path of MODULES) {
     try {
       await loadUiModule(path, globals);
@@ -133,5 +148,69 @@ describe('P3 (D-298) · queue-card.js contract guards', () => {
     expect(source, 'the live flag must be injected (actionsFor arg / ctx.isLive)')
       .not.toContain('live.active');
     expect(source).toContain('YTVDLTQueueFeatures');
+  });
+});
+
+describe('P4A (D-299) · queue-star-prompt.js contract guards', () => {
+  it('exposes the independent top-level factory before queue.js boots', () => {
+    const factory = (globals?.window as any)?.YTVDLTQueueStarPrompt;
+    expect(typeof factory, 'createStarPrompt factory must be registered on its own top-level global')
+      .toBe('function');
+  });
+
+  it('returns the full controller contract: schedule/maybeCheck/show/close/state/dispose', async () => {
+    const factory = (globals?.window as any)?.YTVDLTQueueStarPrompt;
+    // The factory is side-effect free: creating an instance with stubs only
+    // closes over the ctx and returns the method set (no DOM, no timer).
+    const controller = factory({
+      doc: {},
+      t: (key: string) => key,
+      call: () => Promise.resolve({}),
+      isLive: () => false,
+      getTasks: () => null,
+    });
+    for (const method of ['schedule', 'maybeCheck', 'show', 'close', 'state', 'dispose'] as const) {
+      expect(typeof controller[method], `controller.${method} must be a function`).toBe('function');
+    }
+    expect(controller.state()).toEqual({ shown: false, checked: false, dialogOpen: false, scheduled: false });
+    // dispose() on a fresh instance is a no-op-safe release (no timer, no dialog).
+    expect(() => controller.dispose()).not.toThrow();
+    expect(controller.state()).toEqual({ shown: false, checked: false, dialogOpen: false, scheduled: false });
+
+    // dispose() (D-299, 业主任务书规则 2) must release the controller's own
+    // timer: after scheduling (live + idle queue) a disposed controller never
+    // fires the CHECK, and a shown dialog is closed, not left on <body>.
+    const ipcCalls: unknown[] = [];
+    const stubNode = () => ({
+      style: {}, setAttribute() {}, appendChild() {}, addEventListener() {},
+      textContent: '', id: '', type: '',
+    });
+    const hosted = factory({
+      doc: { createElement: () => stubNode(), body: { appendChild() {} } },
+      t: (key: string) => key,
+      call: () => { ipcCalls.push(1); return Promise.resolve({}); },
+      isLive: () => true,
+      getTasks: () => [],
+    });
+    hosted.schedule();
+    expect(hosted.state()).toEqual({ shown: false, checked: false, dialogOpen: false, scheduled: true });
+    hosted.dispose();
+    expect(hosted.state()).toEqual({ shown: false, checked: false, dialogOpen: false, scheduled: false });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(ipcCalls, 'a disposed controller must never fire the CHECK').toHaveLength(0);
+
+    hosted.show();
+    expect(hosted.state()).toEqual({ shown: true, checked: false, dialogOpen: true, scheduled: false });
+    hosted.dispose();
+    expect(hosted.state()).toEqual({ shown: true, checked: false, dialogOpen: false, scheduled: false });
+  });
+
+  it('never reads the page state: no model.selected / live.active in its source', () => {
+    const source = readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-star-prompt.js'), 'utf8');
+    expect(source, 'the live flag must come from ctx.isLive (never a page-state read)')
+      .not.toContain('live.active');
+    expect(source, 'the star prompt reasons about the RAW live list via ctx.getTasks')
+      .not.toContain('model.selected');
+    expect(source).toContain('YTVDLTQueueStarPrompt');
   });
 });

@@ -31,6 +31,12 @@
   // file and wired below through the 10-key `YTVDLTQueueFeatures.card` ctx.
   // The ownership statement above is unchanged: selection, live data, choice
   // and every timer stay here; the card only ever sees them via callbacks.
+  // P4A (D-299): the "Star on GitHub" prompt controller lives in
+  // `queue-star-prompt.js` — loaded between the card renderer and this file
+  // and wired below through the 5-key `YTVDLTQueueStarPrompt` ctx. It owns
+  // its timer / dialog / one-CHECK-per-session state; this page only arms it
+  // from the first real TASK_LIST reply and mirrors its state for the smoke
+  // driver.
   var MODEL = global.YTVDLT.queueModel;
   var SAMPLE = MODEL.SAMPLE;
   var TABS = MODEL.TABS;
@@ -374,7 +380,11 @@
     lastProgress = progressKey(list);
   }
 
-  /** D-112: is anything still in flight? Drives the poll cadence. */
+  /** D-112: is anything still in flight? Drives the poll cadence.
+   *  D-299: this "anything not settled counts" shape is the POLL cadence rule
+   *  only — the Star-prompt busy red line (D-148) must NOT reuse it (a queued
+   *  or restored task must not block the ask); queue-star-prompt.js keeps its
+   *  own Running/FetchingInfo check over the raw live list. */
   function hasActiveTask() {
     if (!live.active || !Array.isArray(live.tasks)) return false;
     return live.tasks.some(function (task) {
@@ -403,9 +413,11 @@
       live.error = false;
       live.tasks = (Array.isArray(result.items) ? result.items : []).map(toTask);
       // D-148: the FIRST real TASK_LIST reply (never fake data) is what arms
-      // the Star-prompt timer. Before this point the queue is unknown, so the
-      // "no task in flight" guard could not be honest yet.
-      if (firstReply) scheduleStarPrompt(STAR_PROMPT_DELAY_MS);
+      // the Star-prompt timer (D-299: schedule() defaults to the 45 s delay —
+      // the constant moved into queue-star-prompt.js). Before this point the
+      // queue is unknown, so the "no task in flight" guard could not be honest
+      // yet.
+      if (firstReply) starPrompt.schedule();
       // Recovering from an error must always repaint, even if the data matches.
       if (firstReply || wasError || paintKey(live.tasks) !== lastPaint) { render(); return; }
       if (progressKey(live.tasks) === lastProgress) return;
@@ -665,146 +677,6 @@
   function currentSubtitleSelection() {
     return subtitlePicker === null ? null : subtitlePicker.getSelection();
   }
-
-  // ---- D-148: "Star on GitHub" prompt -------------------------------------
-  // Live-only, dynamic-DOM (D-139 pattern): built with createElement, appended
-  // to <body>, removed on close — index.html and the frozen screenshot
-  // baselines never gain a single node. Frequency is owned by the MAIN process
-  // (third launch of a version, max 2 asks per version, 7-day retry gap after
-  // "later", permanent silence after "star"/"never"); the renderer adds two
-  // guards of its own:
-  //   - the timer is armed by the FIRST real TASK_LIST reply (D-141: never on
-  //     fake/unknown data) and fires STAR_PROMPT_DELAY_MS later;
-  //   - at fire time the queue must have NO Running/FetchingInfo task — a task
-  //     in flight is never interrupted; the check waits for an idle moment.
-  // Exactly ONE CHECK happens per session, so the dialog can appear at most
-  // once per page load; across sessions the main-process config state decides.
-  var STAR_PROMPT_DELAY_MS = 45 * 1000;
-  var STAR_PROMPT_BUSY_RETRY_MS = 60 * 1000;
-  var starPromptTimer = null;
-  var starPromptChecked = false;
-  var starPromptShown = false;
-  var starPromptDialog = null;
-
-  /** True while a download is actually in flight (not queued, not settled). */
-  function starPromptBusy() {
-    if (!live.active || !Array.isArray(live.tasks)) return true;
-    return live.tasks.some(function (task) {
-      return task.state === 'Running' || task.state === 'FetchingInfo';
-    });
-  }
-
-  function scheduleStarPrompt(delay) {
-    if (!live.active || starPromptChecked || starPromptShown) return;
-    if (starPromptTimer !== null) return;
-    starPromptTimer = global.setTimeout(function () {
-      starPromptTimer = null;
-      maybeCheckStarPrompt();
-    }, delay);
-  }
-
-  function maybeCheckStarPrompt() {
-    if (!live.active || starPromptChecked || starPromptShown) return;
-    // Red line (D-148): never even ASK while a task is running. One CHECK per
-    // session, so the spend is bounded whether or not the queue is idle.
-    if (starPromptBusy()) { scheduleStarPrompt(STAR_PROMPT_BUSY_RETRY_MS); return; }
-    starPromptChecked = true;
-    call('STAR_PROMPT_CHECK', {}).then(function (result) {
-      if (starPromptShown) return;
-      if (result && result.show === true) showStarPrompt();
-    }).catch(function () { /* call() already normalizes IPC failures */ });
-  }
-
-  function starPromptEl(tag, style, text) {
-    var node = doc.createElement(tag);
-    if (style) node.style.cssText = style;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
-  }
-
-  function closeStarPrompt() {
-    if (starPromptDialog === null) return;
-    var parent = starPromptDialog.parentNode;
-    // `parent` may be `undefined` (test sandbox without real DOM linkage);
-    // the dialog is then simply dropped, never thrown over.
-    if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
-      parent.removeChild(starPromptDialog);
-    }
-    starPromptDialog = null;
-  }
-
-  function answerStarPrompt(action, controls) {
-    // The user has spoken: whatever the IPC answer says, the dialog closes.
-    if (controls && controls.length > 0) {
-      for (var index = 0; index < controls.length; index += 1) controls[index].disabled = true;
-    }
-    call('STAR_PROMPT_ACTION', { action: action }).then(closeStarPrompt).catch(closeStarPrompt);
-  }
-
-  function showStarPrompt() {
-    if (starPromptShown || starPromptDialog !== null) return;
-    // A page without a real <body> (test sandbox) cannot host the dialog.
-    if (!doc.body || typeof doc.body.appendChild !== 'function') return;
-    starPromptShown = true;
-
-    var backdrop = starPromptEl('div', [
-      'position:fixed', 'inset:0', 'z-index:96', 'display:flex',
-      'align-items:center', 'justify-content:center',
-      'background:rgba(12,22,34,.52)', 'padding:20px'
-    ].join(';'));
-    backdrop.id = 'ytvdlt-star-prompt';
-    backdrop.setAttribute('role', 'dialog');
-    backdrop.setAttribute('aria-modal', 'true');
-
-    var box = starPromptEl('div', [
-      'width:min(420px,100%)', 'padding:18px 20px', 'border-radius:14px',
-      'background:var(--panel,#fff)', 'color:var(--ink,#1b2430)',
-      'border:1px solid var(--line,#d5dde5)',
-      'box-shadow:0 24px 70px rgba(10,20,32,.34)', 'font-family:inherit'
-    ].join(';'));
-    var title = starPromptEl('strong',
-      'display:block;font-size:16px;letter-spacing:.02em;margin-bottom:8px;',
-      t('starPrompt.title'));
-    title.id = 'ytvdlt-star-prompt-title';
-    backdrop.setAttribute('aria-labelledby', title.id);
-    box.appendChild(title);
-    box.appendChild(starPromptEl('p',
-      'margin:0 0 14px;font-size:12.5px;line-height:1.7;color:var(--ink,#1b2430);',
-      t('starPrompt.body')));
-
-    var actions = starPromptEl('div', 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;');
-    var buttonStyle = [
-      'height:32px', 'padding:0 13px', 'font-size:12px', 'font-family:inherit',
-      'border-radius:6px', 'cursor:pointer', 'white-space:nowrap',
-      'border:1px solid var(--line,#d5dde5)', 'background:var(--panel,#fff)', 'color:var(--ink,#1b2430)'
-    ].join(';');
-    var primaryStyle = buttonStyle
-      + ';background:var(--accent,#1d63b8);border-color:var(--accent,#1d63b8);color:#ffffff;font-weight:700';
-
-    var star = starPromptEl('button', primaryStyle, t('starPrompt.star'));
-    star.type = 'button';
-    var later = starPromptEl('button', buttonStyle, t('starPrompt.later'));
-    later.type = 'button';
-    var never = starPromptEl('button', buttonStyle, t('starPrompt.never'));
-    never.type = 'button';
-    var controls = [star, later, never];
-    star.addEventListener('click', function () { answerStarPrompt('star', controls); });
-    later.addEventListener('click', function () { answerStarPrompt('later', controls); });
-    never.addEventListener('click', function () { answerStarPrompt('never', controls); });
-    // Clicking the dimmed background counts as "later": every showing must be
-    // answered for the main-process per-version budget to stay honest.
-    backdrop.addEventListener('click', function (event) {
-      if (event && event.target === backdrop) answerStarPrompt('later', controls);
-    });
-    actions.appendChild(star);
-    actions.appendChild(later);
-    actions.appendChild(never);
-    box.appendChild(actions);
-    backdrop.appendChild(box);
-    doc.body.appendChild(backdrop);
-    starPromptDialog = backdrop;
-  }
-
 
   /** D-83：把界面上选好的类型/清晰度一起交给主进程。 */
   function downloadPayload(url) {
@@ -1817,19 +1689,42 @@
   }
 
   /**
-   * P3 (D-298): queue-card.js must load before this file (static <script> in
-   * index.html, between queue-model.js and queue.js). `actionsFor` is checked
-   * too because openContextMenu consumes the exported matrix directly. Boot
-   * fails loud (P2 assertPanelsRegistered style): a missing script is a named
-   * error, not an "undefined is not a function" white screen. Once here,
-   * never per render.
+   * P3 (D-298) + P4A (D-299, 业主裁定): every split module must load before
+   * this file (static <script> order in index.html:
+   * queue-model -> queue-card -> queue-star-prompt -> queue.js). Boot fails
+   * loud (P2 assertPanelsRegistered style): a missing script is a named
+   * error, not an "undefined is not a function" white screen. The factory
+   * globals are checked first; the controller is then created HERE and its
+   * full contract surface is verified before the first paint (the method-set
+   * check from the owner ruling — the factory global itself is never
+   * overwritten, so each module's load-time surface stays stable). Runs
+   * exactly once per boot, never per render.
    */
-  function assertQueueCardRegistered() {
+  function assertQueueModulesRegistered() {
     var features = global.YTVDLTQueueFeatures;
     if (!features || typeof features.card !== 'function'
       || typeof features.actionsFor !== 'function') {
       throw new Error('queue-card.js must load before queue.js: YTVDLTQueueFeatures.card/actionsFor missing');
     }
+    if (typeof global.YTVDLTQueueStarPrompt !== 'function') {
+      throw new Error('queue-star-prompt.js must load before queue.js: YTVDLTQueueStarPrompt missing');
+    }
+    var starPrompt = global.YTVDLTQueueStarPrompt({
+      doc: doc,
+      t: t,
+      call: call,
+      isLive: isLive,
+      getTasks: function () { return live.tasks; }
+    });
+    if (!starPrompt || typeof starPrompt.schedule !== 'function'
+      || typeof starPrompt.maybeCheck !== 'function'
+      || typeof starPrompt.show !== 'function'
+      || typeof starPrompt.close !== 'function'
+      || typeof starPrompt.state !== 'function'
+      || typeof starPrompt.dispose !== 'function') {
+      throw new Error('queue-star-prompt.js must expose schedule/maybeCheck/show/close/state/dispose');
+    }
+    return starPrompt;
   }
 
   // ---- wiring ----
@@ -1940,7 +1835,10 @@
   // the mutation and the toolbar refresh; the card mirrors the attribute
   // locally afterwards (refreshToolbar reads no card attribute, so the net
   // order is unchanged).
-  assertQueueCardRegistered();
+  // P4A (D-299): the same combined check now also verifies queue-star-prompt.js
+  // and returns its created controller — armed by the first real TASK_LIST
+  // reply (refresh above) and mirrored for the smoke driver in the exports.
+  var starPrompt = assertQueueModulesRegistered();
   var queueCard = global.YTVDLTQueueFeatures.card({
     doc: doc,
     t: t,
@@ -2049,18 +1947,14 @@
     enqueueSingleDownload: enqueueSingleDownload,
     downloadPayload: downloadPayload,
     // D-148: test/smoke surface for the Star-prompt wiring (same idea as the
-    // subtitle-picker / txt-import exposures above).
-    starPrompt: function () {
-      return {
-        shown: starPromptShown,
-        checked: starPromptChecked,
-        dialogOpen: starPromptDialog !== null,
-        scheduled: starPromptTimer !== null
-      };
-    },
-    scheduleStarPrompt: scheduleStarPrompt,
-    maybeCheckStarPrompt: maybeCheckStarPrompt,
-    showStarPrompt: showStarPrompt,
-    closeStarPrompt: closeStarPrompt
+    // subtitle-picker / txt-import exposures above). D-299: the controller
+    // moved to queue-star-prompt.js — these delegates (and the state snapshot
+    // via `state()`) keep the surface byte-identical for tests and the
+    // packaged-app smoke driver.
+    starPrompt: function () { return starPrompt.state(); },
+    scheduleStarPrompt: function (delay) { return starPrompt.schedule(delay); },
+    maybeCheckStarPrompt: function () { return starPrompt.maybeCheck(); },
+    showStarPrompt: function () { return starPrompt.show(); },
+    closeStarPrompt: function () { return starPrompt.close(); }
   };
 })(typeof window === 'undefined' ? this : window);

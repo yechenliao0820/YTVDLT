@@ -227,3 +227,48 @@ describe('star prompt · never interrupts a task in flight', () => {
     expect(dialog(h)).toBeNull();
   });
 });
+
+// D-299: the busy predicate moved into queue-star-prompt.js and reads the RAW
+// live list (ctx.getTasks). Its red line is "a download is really running" —
+// ONLY Running / FetchingInfo block (pinned above). Queued / Idle /
+// ReadyWithInfo records park in no transfer and must NOT block the ask; and
+// the pre-first-reply queue ("unknown") must block. These cases pin the
+// boundary against a regression to the poll-cadence predicate
+// (`hasActiveTask`), whose "anything not settled counts" shape would
+// silently suppress the prompt on restored/queued queues — and, inverted on
+// the unknown window, ask before the queue is knowable (D-141).
+describe('star prompt · the busy line is "a download is really running" (D-299)', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    ['a queued record', { id: 't1', state: 'Idle', pending: true, kind: 'video', title: 'Queued' }],
+    ['an Idle record', { id: 't1', state: 'Idle', kind: 'video', title: 'Idle' }],
+    ['a ReadyWithInfo record', { id: 't1', state: 'ReadyWithInfo', kind: 'video', title: 'Ready' }],
+  ])('does not let %s block the ask', async (_label, item) => {
+    const h = harness({
+      live: true,
+      items: [item],
+      onInvoke: (channel) => (channel === CHECK ? { show: true } : undefined),
+    });
+    await h.settle();
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(starCalls(h, CHECK)).toHaveLength(1);
+    expect(dialog(h)).not.toBeNull();
+  });
+
+  it('treats the pre-first-reply queue as busy: a direct check only reschedules', async () => {
+    const h = harness({
+      live: true,
+      items: [],
+      onInvoke: (channel) => (channel === CHECK ? { show: true } : undefined),
+    });
+    // Same tick as boot: the first TASK_LIST reply has not landed, so the raw
+    // list is still unknown -> busy -> 60 s retry, never a CHECK.
+    h.queue.maybeCheckStarPrompt();
+    expect(starCalls(h, CHECK)).toHaveLength(0);
+    expect(h.queue.starPrompt().checked).toBe(false);
+    expect(h.queue.starPrompt().scheduled).toBe(true);
+    expect(dialog(h)).toBeNull();
+  });
+});
