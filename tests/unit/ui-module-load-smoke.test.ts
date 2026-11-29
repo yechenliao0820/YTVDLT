@@ -52,6 +52,10 @@ const MODULES: string[] = [
   // controller and the page — same order as index.html, same independent
   // top-level `YTVDLTQueueTaskActions` factory global.
   'pages/queue/queue-task-actions.js',
+  // P5 (D-301): the submission/pre-check controller loads between the
+  // task-action controller and the page — same order as index.html, same
+  // independent top-level `YTVDLTQueueDownload` factory global.
+  'pages/queue/queue-download.js',
   'pages/queue/queue.js',
   'pages/queue/playlist-batch.js',
   // P2 (D-297): the settings page loads its five panels BEFORE settings.js —
@@ -263,5 +267,63 @@ describe('P4B (D-300) · queue-task-actions.js contract guards', () => {
     expect(source, 'the enqueue gate is page state (D-239) and stays in queue.js')
       .not.toContain('privateModePending');
     expect(source).toContain('YTVDLTQueueTaskActions');
+  });
+});
+
+describe('P5 (D-301) · queue-download.js contract guards', () => {
+  it('exposes the independent top-level factory before queue.js boots', () => {
+    const factory = (globals?.window as any)?.YTVDLTQueueDownload;
+    expect(typeof factory, 'createQueueDownload factory must be registered on its own top-level global')
+      .toBe('function');
+  });
+
+  it('returns the full controller contract: downloadPayload/enqueueSingleDownload/startRealDownload/state/dispose', () => {
+    const factory = (globals?.window as any)?.YTVDLTQueueDownload;
+    const noop = () => undefined;
+    // The factory is side-effect free: creating an instance with stubs only
+    // closes over the ctx and returns the method set (no DOM, no listeners).
+    const controller = factory({
+      doc: {},
+      t: (key: string) => key,
+      call: () => Promise.resolve({}),
+      notify: noop,
+      refresh: noop,
+      isLive: () => false,
+      getChoice: () => ({ kind: 'video', videoQuality: 'best', audioQuality: 'best', audioFormat: 'auto' }),
+      getSubtitlePicker: () => null,
+      getPlaylistImport: () => null,
+    });
+    for (const method of [
+      'downloadPayload', 'enqueueSingleDownload', 'startRealDownload', 'state', 'dispose',
+    ] as const) {
+      expect(typeof controller[method], `controller.${method} must be a function`).toBe('function');
+    }
+    // state() is the snapshot of the moved page state (enqueueing flag + the
+    // two transient overlays + the per-submission pre-check scope).
+    expect(controller.state()).toEqual({
+      enqueueing: false, cancelled: false, operationId: '',
+      cancelBarOpen: false, confirmOpen: false,
+    });
+    // dispose() without any open overlay is a no-op-safe release.
+    expect(() => controller.dispose()).not.toThrow();
+    // downloadPayload builds the payload through ctx.getChoice() — the shape
+    // is byte-identical to the pre-split D-83 contract (no subtitle ticket
+    // when the picker accessor returns null).
+    expect(controller.downloadPayload('https://example.com/watch?v=1')).toEqual({
+      url: 'https://example.com/watch?v=1', kind: 'video', quality: 'best',
+    });
+  });
+
+  it('never reads the page state: no live.active / privateModePending / component handles in its source', () => {
+    const source = readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-download.js'), 'utf8');
+    expect(source, 'the live flag must come from ctx.isLive (no bridge read inside the module)')
+      .not.toContain('live.active');
+    expect(source, 'the D-239 enqueue gate lives inside the page gated call')
+      .not.toContain('privateModePending');
+    expect(source, 'the subtitle picker is page-owned — ctx.getSubtitlePicker only')
+      .not.toContain('subtitlePicker');
+    expect(source, 'the playlist selector is page-owned — ctx.getPlaylistImport only')
+      .not.toContain('playlistImport');
+    expect(source).toContain('YTVDLTQueueDownload');
   });
 });

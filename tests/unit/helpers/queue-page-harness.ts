@@ -35,6 +35,9 @@ const sources = {
   // P4B (D-300): the task-action controller loads between the star-prompt
   // controller and the page — same order as index.html.
   taskActions: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-task-actions.js'), 'utf8'),
+  // P5 (D-301): the submission/pre-check controller loads between the
+  // task-action controller and the page — same order as index.html.
+  download: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-download.js'), 'utf8'),
   queue: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue.js'), 'utf8'),
 };
 
@@ -231,6 +234,10 @@ export function harness(options: {
   // P4B (D-300): task-action controller between the star-prompt controller
   // and the page, exactly like index.html (queue.js boot asserts this order).
   new Function('window', sources.taskActions)(sandbox);
+  // P5 (D-301): submission/pre-check controller between the task-action
+  // controller and the page, exactly like index.html (queue.js boot asserts
+  // this order).
+  new Function('window', sources.download)(sandbox);
 
   if (options.live === true) {
     sandbox.ytvdltBridge = {

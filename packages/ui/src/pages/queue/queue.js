@@ -44,6 +44,13 @@
   // keeps the view-state and enqueue-gate wiring (select-all / sort /
   // private-mode) plus the two single-entry delegates the tests and the card
   // ctx consume.
+  // P5 (D-301): the submission/pre-check controller (payload build, pre-check
+  // bar + confirm dialog, startDownload/enqueueSingleDownload/
+  // startRealDownload) lives in `queue-download.js` — loaded between the
+  // task-action controller and this file. It owns the enqueueing flag and the
+  // transient overlays; this page keeps `choice`, the D-239 enqueue gate
+  // inside call(), the subtitle picker and the playlist selector, and the
+  // three single-entry delegates the tests and the other components consume.
   var MODEL = global.YTVDLT.queueModel;
   var SAMPLE = MODEL.SAMPLE;
   var TABS = MODEL.TABS;
@@ -499,8 +506,6 @@
     });
   }
 
-  var enqueueing = false;
-
   // ---- Stage 5: subtitle picker wiring -----------------------------------
   // The picker lives in its own zero-dependency browser script. It is loaded
   // ONLY when a preload bridge exists (live mode), so file:// static preview
@@ -681,337 +686,28 @@
     else supportedSitesLoading = false;
   }
 
-  /** The six flat DOWNLOAD_START keys, or `null` for the untouched old flow. */
-  function currentSubtitleSelection() {
-    return subtitlePicker === null ? null : subtitlePicker.getSelection();
-  }
+  // ---- D-83 / D-137 / D-139 / D-160 / T5: submission & pre-check ----------
+  // P5 (D-301): the whole submission/pre-check domain (payload build, the
+  // enqueue-failure and verdict copy, the cancellable bar, the non-blocking
+  // confirm dialog, startDownload/enqueueSingleDownload/startRealDownload and
+  // the enqueueing flag) moved into queue-download.js — wired through the
+  // 9-key `YTVDLTQueueDownload` ctx (created in assertQueueModulesRegistered).
+  // This file keeps the three single-entry delegates below (the YTVDLTQueue
+  // surface and the playlist-import fallback wiring stay byte-identical) plus
+  // the state the controller consumes: `choice`, the D-239 enqueue gate
+  // inside call(), the subtitle picker and the playlist selector. The
+  // page-owned selection helper folded into the controller's
+  // ctx.getSubtitlePicker() accessor.
 
-  /** D-83：把界面上选好的类型/清晰度一起交给主进程。 */
-  function downloadPayload(url) {
-    var payload = { url: url, kind: choice.kind };
-    if (choice.kind === 'audio') {
-      payload.audioQuality = choice.audioQuality;
-      payload.audioFormat = choice.audioFormat;
-    } else {
-      payload.quality = choice.videoQuality;
-    }
-    // Stage 5: only when the user confirmed a still-valid selection. With no
-    // selection the payload is byte-for-byte the pre-stage-5 shape, so the old
-    // download experience is preserved (and the main process skips the ticket).
-    var selection = currentSubtitleSelection();
-    if (selection === false) return null;
-    if (selection !== null) {
-      payload.previewId = selection.previewId;
-      payload.subtitleLanguages = selection.subtitleLanguages;
-      payload.subtitleAutoCaptions = selection.subtitleAutoCaptions;
-      payload.subtitleConvertTo = selection.subtitleConvertTo;
-      payload.subtitleEmbed = selection.subtitleEmbed;
-      payload.subtitleKeepFile = selection.subtitleKeepFile;
-    }
-    return payload;
-  }
+  /** D-301: single submission entries — the YTVDLTQueue surface and the
+   *  playlist-import fallback keep pointing HERE, never straight at the
+   *  controller. */
+  function downloadPayload(url) { return queueDownload.downloadPayload(url); }
 
-  /**
-   * D-137 (F-07): the main process sends a stable CODE, never a sentence to
-   * print. An English page used to receive a hard-coded Chinese `reason` and
-   * show it verbatim; resolve the refusal in the active locale instead, and
-   * keep the raw reason only as a fallback for other failure kinds.
-   *
-   * D-260: the code -> key mapping lives in the pure display model
-   * (`MODEL.enqueueRefusalKey`, §3.0) — queue.js resolves the key through `t()`
-   * and never matches raw codes inline. Unknown codes keep the generic
-   * template with the raw `reason` as its honest fallback.
-   */
-  function enqueueFailureText(result) {
-    var code = (result && result.code) ? String(result.code) : '';
-    var refusalKey = MODEL.enqueueRefusalKey(code);
-    if (refusalKey !== null) return t(refusalKey);
-    return t('queue.notify.enqueueFailed', {
-      reason: (result && (result.reason || result.message)) || t('queue.notify.ipc')
-    });
-  }
+  function enqueueSingleDownload(url) { return queueDownload.enqueueSingleDownload(url); }
 
-  /**
-   * D-137 (F-06): a NON-blocking verdict is now explained in one line appended
-   * to the success toast. Only live IPC carries `support`, so the frozen static
-   * previews never see this text and the screenshot baselines stay untouched.
-   */
-  function precheckNote(support) {
-    if (!support || support.blocks === true) return '';
-    var key = support.state === 'NO_MEDIA' ? 'queue.precheck.noMediaNotice'
-      : support.state === 'TIMEOUT' ? 'queue.precheck.timeoutNotice'
-        : (support.state === 'INDETERMINATE' || support.state === 'CANCELLED')
-          ? 'queue.precheck.indeterminateNotice' : '';
-    return key === '' ? '' : t(key);
-  }
+  function startRealDownload(url) { return queueDownload.startRealDownload(url); }
 
-  /**
-   * D-139 (待改清单 #1/#2): the single-URL pre-check now has a visible
-   * lifecycle and a real caller.
-   *
-   * `URL_SUPPORT_CHECK` existed with a handler and payload validation but no
-   * production caller, so the six-state verdict only surfaced AFTER
-   * `DOWNLOAD_START` had already enqueued the task. This path asks FIRST:
-   *
-   *   SUPPORTED / unavailable  -> enqueue exactly as before;
-   *   UNSUPPORTED              -> refuse in the active locale, never enqueue;
-   *   NO_MEDIA / INDETERMINATE / TIMEOUT / CANCELLED
-   *                            -> ask the user before creating a task.
-   *
-   * `DOWNLOAD_START` keeps its own gate; this is advisory and fail-open. The
-   * modal is built on the fly, not declared in `index.html`, so the frozen DOM
-   * baselines of the static preview cases stay byte-identical.
-   */
-  var precheckConfirm = null;
-
-  /**
-   * T5: the single-URL pre-check is cancellable. The bar is built on the fly
-   * (D-139 pattern, never declared in `index.html`) and ONLY in the live
-   * pre-check path, so the frozen static baselines never see it. The cancel
-   * click fires `URL_SUPPORT_CHECK_CANCEL` with this submission's opaque
-   * `operationId` (D-160); the main process aborts ONLY the controllers bound
-   * to that id. The outcome comes back through the normal verdict / enqueue
-   * reply as `PRECHECK_CANCELLED`, which renders as「已取消，未入队」.
-   */
-  var precheckCancelBar = null;
-  var singlePrecheckCancelled = false;
-  /**
-   * D-160: one opaque id per user submission. `URL_SUPPORT_CHECK` and the
-   * `DOWNLOAD_START` gate re-check share it, so the cancel bar stops exactly
-   * this submission and can never abort another live dialog's pre-check.
-   */
-  var currentPrecheckOperationId = '';
-  function newOperationId() {
-    return 'pc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  }
-
-  function removePrecheckCancelBar() {
-    if (precheckCancelBar !== null) {
-      // Same guard as the Star prompt (D-139): a test sandbox's nodes expose
-      // `parent`, not `parentNode`, so `!== null` alone still dereferences
-      // `undefined` and turns every enqueue reply into an unhandled rejection.
-      var parent = precheckCancelBar.parentNode;
-      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
-        parent.removeChild(precheckCancelBar);
-      }
-    }
-    precheckCancelBar = null;
-  }
-
-  function showPrecheckCancelBar() {
-    if (precheckCancelBar !== null) return;
-    // A page without a real <body> (static preview / test sandbox) cannot
-    // host the bar; the cancel capability simply stays invisible there.
-    if (!doc.body || typeof doc.body.appendChild !== 'function') return;
-    var bar = doc.createElement('div');
-    bar.setAttribute('id', 'queue-precheck-bar');
-    bar.setAttribute('role', 'status');
-    bar.setAttribute('style', 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);'
-      + 'display:flex;align-items:center;gap:12px;padding:10px 16px;border-radius:8px;'
-      + 'background:var(--ytvdlt-surface, #fff);color:inherit;'
-      + 'box-shadow:0 4px 16px rgba(0,0,0,0.18);z-index:60;');
-    var text = doc.createElement('span');
-    text.setAttribute('id', 'queue-precheck-bar-text');
-    text.textContent = t('queue.precheck.checking');
-    var stop = doc.createElement('button');
-    stop.setAttribute('type', 'button');
-    stop.setAttribute('id', 'queue-precheck-cancel');
-    stop.textContent = t('queue.precheck.cancel');
-    stop.addEventListener('click', function () {
-      singlePrecheckCancelled = true;
-      stop.setAttribute('disabled', 'disabled');
-      text.textContent = t('queue.precheck.cancelling');
-      call('URL_SUPPORT_CHECK_CANCEL', { operationId: currentPrecheckOperationId });
-    });
-    bar.appendChild(text);
-    bar.appendChild(stop);
-    doc.body.appendChild(bar);
-    precheckCancelBar = bar;
-  }
-
-  function needsPrecheckConfirm(verdict) {
-    if (!verdict || verdict.blocks === true) return false;
-    // A build without the capability must behave exactly like the old path.
-    if (verdict.code === 'PREVIEW_UNAVAILABLE') return false;
-    var state = String(verdict.state || '');
-    // T5: a cancelled check is the user saying "stop", not a site verdict to
-    // reason about. It must NEVER offer "add it anyway" — that would enqueue
-    // behind the user's back when the cancel came from another live view.
-    if (verdict.code === 'PRECHECK_CANCELLED' || state === 'CANCELLED') return false;
-    return state === 'NO_MEDIA' || state === 'INDETERMINATE' || state === 'TIMEOUT';
-  }
-
-  function precheckConfirmReason(verdict) {
-    var state = String((verdict && verdict.state) || '');
-    if (state === 'NO_MEDIA') return t('queue.precheck.confirm.noMedia');
-    if (state === 'TIMEOUT') return t('queue.precheck.confirm.timeout');
-    return t('queue.precheck.confirm.indeterminate');
-  }
-
-  function closePrecheckConfirm() {
-    if (precheckConfirm !== null && precheckConfirm.parentNode !== null) {
-      precheckConfirm.parentNode.removeChild(precheckConfirm);
-    }
-    precheckConfirm = null;
-  }
-
-  function showPrecheckConfirm(verdict, onContinue) {
-    closePrecheckConfirm();
-    var backdrop = doc.createElement('div');
-    backdrop.className = 'modal-backdrop';
-    backdrop.setAttribute('role', 'dialog');
-    backdrop.setAttribute('aria-modal', 'true');
-
-    var modal = doc.createElement('div');
-    modal.className = 'modal';
-
-    var title = doc.createElement('h2');
-    title.textContent = t('queue.precheck.confirm.title');
-
-    var message = doc.createElement('p');
-    message.textContent = precheckConfirmReason(verdict);
-
-    var actions = doc.createElement('div');
-    actions.className = 'modal-actions';
-
-    var cancel = doc.createElement('button');
-    cancel.type = 'button';
-    cancel.textContent = t('queue.precheck.confirm.cancel');
-    cancel.addEventListener('click', function () {
-      closePrecheckConfirm();
-      enqueueing = false;
-    });
-
-    var proceed = doc.createElement('button');
-    proceed.type = 'button';
-    proceed.className = 'primary';
-    proceed.textContent = t('queue.precheck.confirm.continue');
-    proceed.addEventListener('click', function () {
-      closePrecheckConfirm();
-      onContinue();
-    });
-
-    actions.appendChild(cancel);
-    actions.appendChild(proceed);
-    modal.appendChild(title);
-    modal.appendChild(message);
-    modal.appendChild(actions);
-    backdrop.appendChild(modal);
-    doc.body.appendChild(backdrop);
-    precheckConfirm = backdrop;
-    proceed.focus();
-  }
-
-  /** The actual enqueue, shared by the direct and the confirmed path. */
-  function startDownload(payload) {
-    call('DOWNLOAD_START', payload).then(function (result) {
-      enqueueing = false;
-      // T5: the enqueue reply ends the cancellable pre-check window; if a
-      // cancel landed here it answers PRECHECK_CANCELLED below.
-      removePrecheckCancelBar();
-      // A one-shot ticket is spent on success; a dead ticket must be forgotten
-      // so the next download does not silently repeat a stale subtitle choice.
-      var subtitleMessage = subtitlePicker === null ? null : subtitlePicker.onEnqueueResult(result);
-      if (subtitleMessage !== null) {
-        notify(subtitleMessage);
-        return;
-      }
-      if (!result || result.accepted !== true || result.enqueued !== true) {
-        notify(enqueueFailureText(result));
-        return;
-      }
-      var field = doc.getElementById('queue-url');
-      if (field !== null) field.value = '';
-      if (subtitlePicker !== null) subtitlePicker.onUrlChanged('');
-      var note = precheckNote(result.support);
-      notify(t('queue.notify.enqueued', { n: Array.isArray(result.taskIds) ? result.taskIds.length : 0 })
-        + (note === '' ? '' : ' · ' + note));
-      refresh();
-    });
-  }
-
-  function enqueueSingleDownload(url) {
-    if (enqueueing) return;
-    if (!/^https?:\/\//i.test(url)) {
-      notify(t('queue.notify.invalidUrl'));
-      return;
-    }
-    var payload = downloadPayload(url);
-    if (payload === null) return;
-    // D-160: bind both pre-checks of this submission to ONE cancellation scope.
-    currentPrecheckOperationId = newOperationId();
-    payload.operationId = currentPrecheckOperationId;
-    enqueueing = true;
-
-    // No bridge = static preview; keep the byte-identical legacy path.
-    if (taskBridge() === null) {
-      notify(t('queue.notify.enqueuing'));
-      startDownload(payload);
-      return;
-    }
-
-    notify(t('queue.precheck.checking'));
-    // T5: the check window shows the runtime cancel bar (live only).
-    singlePrecheckCancelled = false;
-    showPrecheckCancelBar();
-    call('URL_SUPPORT_CHECK', {
-      url: url, operationId: currentPrecheckOperationId,
-    }).then(function (verdict) {
-      if (singlePrecheckCancelled) {
-        // The user pressed stop: the verdict (a CANCELLED state) is not a gate
-        // judgement — nothing may be enqueued behind their back.
-        enqueueing = false;
-        removePrecheckCancelBar();
-        notify(t('queue.precheck.cancelled'));
-        return;
-      }
-      // D-160: a CANCELLED verdict still terminates here (no confirm modal, no
-      // DOWNLOAD_START, no task). With per-submission scopes it can now only
-      // come from THIS submission's own cancel, but keeping the verdict as the
-      // authority preserves the fail-closed rule if a signal is aborted by any
-      // other means (e.g. a process-level shutdown).
-      if (verdict && (verdict.code === 'PRECHECK_CANCELLED' || verdict.state === 'CANCELLED')) {
-        enqueueing = false;
-        removePrecheckCancelBar();
-        notify(t('queue.precheck.cancelled'));
-        return;
-      }
-      if (verdict && verdict.blocks === true) {
-        enqueueing = false;
-        removePrecheckCancelBar();
-        notify(enqueueFailureText(verdict));
-        return;
-      }
-      if (needsPrecheckConfirm(verdict)) {
-        // The modal takes over; the bar must not sit behind it.
-        removePrecheckCancelBar();
-        showPrecheckConfirm(verdict, function () { startDownload(payload); });
-        return;
-      }
-      // The bar stays up through DOWNLOAD_START, whose own gate re-check is
-      // cancellable too; startDownload() removes it when the reply arrives.
-      startDownload(payload);
-    }).catch(function () {
-      // A pre-check that cannot answer must never block a download (fail-open).
-      removePrecheckCancelBar();
-      startDownload(payload);
-    });
-  }
-
-  /**
-   * Auto-detect a playlist URL on paste/submit. Everything else keeps the
-   * byte-identical single-download path above; a failed probe can still fall
-   * back to it from inside the selector.
-   */
-  function startRealDownload(url) {
-    if (enqueueing) return;
-    if (playlistImport !== null && typeof playlistImport.isPlaylistLike === 'function'
-      && playlistImport.isPlaylistLike(url)) {
-      playlistImport.open(url);
-      return;
-    }
-    enqueueSingleDownload(url);
-  }
 
   // ---- D-83: 类型 / 清晰度控件 -------------------------------------------
   var qualitySelect = doc.getElementById('queue-quality');
@@ -1514,16 +1210,17 @@
   }
 
   /**
-   * P3 (D-298) + P4 (D-299/D-300, 业主裁定): every split module must load
-   * before this file (static <script> order in index.html:
+   * P3 (D-298) + P4/P5 (D-299/D-300/D-301, 业主裁定): every split module must
+   * load before this file (static <script> order in index.html:
    * queue-model -> queue-card -> queue-star-prompt -> queue-task-actions ->
-   * queue.js). Boot fails loud (P2 assertPanelsRegistered style): a missing
-   * script is a named error, not an "undefined is not a function" white
-   * screen. The factory globals are checked first; each controller is then
-   * created HERE and its full contract surface is verified before the first
-   * paint (the method-set check from the owner ruling — the factory globals
-   * themselves are never overwritten, so each module's load-time surface
-   * stays stable). Runs exactly once per boot, never per render.
+   * queue-download -> queue.js). Boot fails loud (P2 assertPanelsRegistered
+   * style): a missing script is a named error, not an "undefined is not a
+   * function" white screen. The factory globals are checked first; each
+   * controller is then created HERE and its full contract surface is verified
+   * before the first paint (the method-set check from the owner ruling — the
+   * factory globals themselves are never overwritten, so each module's
+   * load-time surface stays stable). Runs exactly once per boot, never per
+   * render.
    */
   function assertQueueModulesRegistered() {
     var features = global.YTVDLTQueueFeatures;
@@ -1579,7 +1276,32 @@
       || typeof taskActions.dispose !== 'function') {
       throw new Error('queue-task-actions.js must expose install/openContextMenu/requestDelete/performRemoval/clearHistory/state/dispose');
     }
-    return { starPrompt: starPrompt, taskActions: taskActions };
+    var queueDownload = global.YTVDLTQueueDownload({
+      doc: doc,
+      t: t,
+      call: call,
+      notify: notify,
+      refresh: refresh,
+      // D-301: the static-preview legacy path (no bridge) reads the live flag
+      // through ctx.isLive — same predicate as the moved taskBridge() check,
+      // injected (no bridge read inside the module).
+      isLive: isLive,
+      // D-301 (业主任务书 getChoice): the kind/quality/audio choices are page
+      // state — the live object, read per submission, never a snapshot.
+      getChoice: function () { return choice; },
+      // D-301: the subtitle picker and the playlist selector are page-owned
+      // components; the controller touches them only through these accessors.
+      getSubtitlePicker: function () { return subtitlePicker; },
+      getPlaylistImport: function () { return playlistImport; }
+    });
+    if (!queueDownload || typeof queueDownload.downloadPayload !== 'function'
+      || typeof queueDownload.enqueueSingleDownload !== 'function'
+      || typeof queueDownload.startRealDownload !== 'function'
+      || typeof queueDownload.state !== 'function'
+      || typeof queueDownload.dispose !== 'function') {
+      throw new Error('queue-download.js must expose downloadPayload/enqueueSingleDownload/startRealDownload/state/dispose');
+    }
+    return { starPrompt: starPrompt, taskActions: taskActions, queueDownload: queueDownload };
   }
 
   // ---- wiring ----
@@ -1664,15 +1386,17 @@
   setKind(param('kind', 'video') === 'audio' ? 'audio' : 'video');
   installLanguageSwitch();
   installFullscreen();
-  // P4B (D-300): the combined registration check now also verifies
-  // queue-task-actions.js and returns BOTH controllers. The creation point
-  // moved above installTaskManagement because the task-actions controller
-  // owns the action wiring its install() consumes; both factories are
-  // side-effect free, so nothing observable changes. (P4A note: starPrompt
-  // is armed by the first real TASK_LIST reply and mirrored in the exports.)
+  // P4B (D-300) + P5 (D-301): the combined registration check now verifies
+  // queue-task-actions.js AND queue-download.js, returning all three
+  // controllers. The creation point moved above installTaskManagement because
+  // the task-actions controller owns the action wiring its install()
+  // consumes; all factories are side-effect free, so nothing observable
+  // changes. (P4A note: starPrompt is armed by the first real TASK_LIST
+  // reply and mirrored in the exports.)
   var controllers = assertQueueModulesRegistered();
   var starPrompt = controllers.starPrompt;
   var taskActions = controllers.taskActions;
+  var queueDownload = controllers.queueDownload;
   installTaskManagement();
   restoreView();
   viewReady = true;

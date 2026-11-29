@@ -238,6 +238,9 @@ beforeAll(async () => {
   // P4B (D-300)：任务操作控制器在星标引导控制器与页面之间装载（与
   // index.html 同序），挂独立顶层全局 YTVDLTQueueTaskActions。
   await loadUiModule('pages/queue/queue-task-actions.js', globals);
+  // P5 (D-301)：提交/预检控制器在任务操作控制器与页面之间装载（与
+  // index.html 同序），挂独立顶层全局 YTVDLTQueueDownload。
+  await loadUiModule('pages/queue/queue-download.js', globals);
   await loadUiModule('pages/queue/queue.js', globals);
   queue = win().YTVDLTQueue;
   harnessBridge = win().ytvdltBridge;
