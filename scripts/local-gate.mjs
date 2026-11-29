@@ -12,8 +12,17 @@
  *     check-file-size → check-import-cycles → check-release
  *   node scripts/local-gate.mjs --full
  *     quick + tests (run-tests all --coverage, the package.json `test`
- *     command) + integration (run-tests integration) + e2e
- *     (run-e2e --negative-checks)
+ *     command) + coverage-ratchet (P9: coverage vs the committed baseline —
+ *     no per-group drop > 0.5pp, no 0%-covered new file) + integration
+ *     (run-tests integration) + e2e (run-e2e --negative-checks) +
+ *     FINAL SEAL (P9 owner task book, D-309): check-file-size /
+ *     check-import-cycles / check-release re-run as the LAST blocking items.
+ *     The owner's six blocking checks for --full are: npm test (= the tests
+ *     stage), run-tests integration, run-e2e --negative-checks, and the three
+ *     tree-consistency gates re-sealed after the whole suite so the run can
+ *     never end green on an inconsistent tree. The quick prefix keeps the
+ *     three gates in their P1 positions, so they run early (fast feedback)
+ *     AND last (final seal).
  *
  * Deviations from the task-book wording, recorded on purpose (D-296):
  *   - "pnpm typecheck": turbo needs the pnpm binary, which does not exist on
@@ -182,12 +191,39 @@ const FULL_EXTRA_STAGES = [
     run: commandStage('tests', ['scripts/run-tests.mjs', 'all', '--coverage'], 'unit + contract with coverage thresholds'),
   },
   {
+    name: 'coverage-ratchet',
+    command: 'node scripts/check-coverage-ratchet.mjs',
+    run: commandStage(
+      'coverage-ratchet',
+      ['scripts/check-coverage-ratchet.mjs'],
+      'coverage vs baseline: no per-group drop > 0.5pp, no 0%-covered new file (D-309)',
+    ),
+  },
+  {
     name: 'integration', command: 'node scripts/run-tests.mjs integration',
     run: commandStage('integration', ['scripts/run-tests.mjs', 'integration'], 'offline integration cases (real bundled yt-dlp, 127.0.0.1 fixtures)'),
   },
   {
     name: 'e2e', command: 'node scripts/run-e2e.mjs --negative-checks',
     run: e2eStage(),
+  },
+  // P9 final blocking seal (owner task book P9, D-309): the LAST stages of a
+  // --full run. After every test stage has executed, the three
+  // tree-consistency gates re-run — the suite itself may have touched the
+  // tree (build output, coverage, reports), and the run must not end green on
+  // a tree whose budgets / cycle baseline / release consistency no longer
+  // hold. Fail-fast keeps them blocking: the first red seal stops the run.
+  {
+    name: 'check-file-size-final', command: 'node scripts/check-file-size.mjs (final seal)',
+    run: commandStage('check-file-size-final', ['scripts/check-file-size.mjs'], 'final seal: line budgets hold (budgets only decrease)'),
+  },
+  {
+    name: 'check-import-cycles-final', command: 'node scripts/check-import-cycles.mjs (final seal)',
+    run: commandStage('check-import-cycles-final', ['scripts/check-import-cycles.mjs'], 'final seal: no new import cycles'),
+  },
+  {
+    name: 'check-release-final', command: 'node scripts/check-release.mjs (final seal)',
+    run: commandStage('check-release-final', ['scripts/check-release.mjs'], 'final seal: release consistency for the current version'),
   },
 ];
 

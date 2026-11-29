@@ -57,9 +57,21 @@ ui（零依赖静态页） ← preload ← apps/desktop
   `frozen-gate.mjs`、`check-file-size.mjs`（预算只许降；五个 cohesive 豁免见
   `scripts/file-size-budgets.json`）、`check-import-cycles.mjs`（新增运行时环
   一律拒绝；既有环见 `scripts/import-cycle-baseline.json`）、`check-release.mjs`
-  （发版一致性）。P1 起上述检查由 `scripts/local-gate.mjs` 串行编排为
-  `verify:quick` / `verify:full`（fail-fast，报告 `reports/local-gate.json`，
-  缺无头浏览器时 e2e 记 SKIP）。
+  （发版一致性）、`check-coverage-ratchet.mjs`（P9 覆盖率棘轮：基线
+  `scripts/coverage-baseline.json` 按 package/目录 × 四维登记；任一维较基线
+  下降超过 0.5 个百分点失败；基线外的 0% 覆盖新文件失败——新文件必须被测试
+  或 harness 装载；`--write-baseline` 重建）。P1 起上述检查由
+  `scripts/local-gate.mjs` 串行编排为 `verify:quick` / `verify:full`
+  （fail-fast，报告 `reports/local-gate.json`，缺无头浏览器时 e2e 记 SKIP）。
+  P9 起 `verify:full` 以**最终阻塞段**收口：tests（`npm test` 等价）→
+  coverage-ratchet → integration → e2e → check-file-size / check-import-cycles
+  / check-release 复跑（三门在 quick 前缀照常早跑，再在全量测试后作为最后
+  阻塞项收口——测试阶段动过的树不得以不一致状态绿收，P9 D-309）。
+- **重构批次登记纪律（P9 D-309）**：每批重构的交付 / PR 描述必须写明
+  **状态 owner**（是否触碰 §2 归属表，新增状态先登记）、**预算变化**
+  （行数预算只许降）、**e2e 基线零变化**；**不允许用 `--update-baselines`
+  迁就拆分**——拆分是 move-only，基线必须零变化，静态 UI 变更只能按手册
+  §7 逐 case 重建（`.github/pull_request_template.md` 同款条款）。
 
 ## 4. 迁移状态表（P0–P9）
 
@@ -73,8 +85,8 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | P5 | `queue-download.js` 提交/预检拆分（业主任务书，行为等价）：独立顶层 `YTVDLTQueueDownload` 工厂（ctx 9 键——gated call 过界保 D-239 等待逻辑零改动，getUrl/awaitPrivateMode 零调用点不传已裁定；payload 零改动核实）；choice 控件与无痕开关留守；三薄委托保 YTVDLTQueue 表面逐字不变；queue.js 1822→1546（download 441 / index.html 373 登记）；7 张 queue DOM 基线各 +1 行 script、PNG 零变化 | ✅（D-301） |
 | P6 | `m4-host.ts` 拆分（业主任务书两批次，行为等价）：**6A** defaults/format/paths → `m4-defaults.ts`（readDefaults + D-254/D-279 拒绝错误族）/ `m4-format.ts`（applyFormatChoice）/ `m4-paths.ts`（resolveTempDirFor/withExpandedPaths/resolveAria2cPath），旧公开导出从 m4-host 再导出保留，m4-host 878→550 ✅（D-302）；**6B** 三条 intake → `m4-intake-{single,playlist,txt}.ts` 共享只读 `M4IntakeContext`（readDefaults 唯一 config 读点、single/TXT 序列经 `nextSharedSeq`、playlistSeq 留模块域），createM4Host 返回形状不变，m4-host 550→**265**（目标 200-300 命中）✅（D-303） | ✅（D-302 / D-303） |
 | P7 | `electron-entry.ts` 启动阶段拆分（业主任务书两批次，行为等价）：**7A** 启动环境 11 项 → `startup/environment.ts`（逐字搬移，`app` 五值访问器注入、模块不 import electron，electron-entry 926→909）✅（D-304）；**7B** createHost 装配 → `startup/host.ts`（shell/clipboard/nativeTheme/dialog/app 经结构切片注入）+ 退出管线（before-quit / D-247 取消 / D-252 私有清理 / D-257 quit gate）→ `startup/shutdown.ts`（五可变引用 `refs` 留 electron-entry 函数作用域显式传递、退出顺序/取消预算/清理时序逐字不变；D-257 钉点随迁 + entry 接线钉），electron-entry 909→**262** ✅（D-305）。原占位主题（`thumbnail-cache.ts` / `app-update-service.ts` 拆分）未执行，待业主任务书 | ✅（D-304 / D-305） |
-| P8 | `bootstrap.ts` 预算收紧（原 P8 的 m4-host 部分已由 P6 执行、electron-entry 部分已由 P7 执行） | ⬜ 待任务书 |
-| P9 | 收尾：豁免清零，预算整体下调，`request.ts` 冻结解除评估 | ⬜ 待任务书 |
+| P8 | 纯函数抽取（业主任务书三独立批次，行为等价）：**8A** task-queue 三核 → `artifact-acceptance` / `copy-suffix` / `subtitle-ownership` + 各配单测，task-queue 1650→1333 ✅（D-306）；**8B** thumbnail-cache → `thumbnail-index`（index DTO 层）+ `thumbnail-report`（报告形状）+ 各配单测，thumbnail-cache 1227→1068 ✅（D-307）；**8C** app-update-service → `app-update-artifacts`（safeFileName/sidecar/isolateFile/installBaseline）+ 配单测，app-update-service 839→779 ✅（D-308） | ✅（D-306 / D-307 / D-308） |
+| P9 | 本地门禁收口与发版检查（业主任务书，不碰云端 CI）：`check-coverage-ratchet.mjs` + `coverage-baseline.json`（per-package/目录 × 四维棘轮，降 >0.5pp 失败，0% 新文件拦截）；`verify:full` 最终阻塞段（coverage-ratchet 紧随 tests，file-size / import-cycles / release 在 e2e 后复跑收口）；PR 模板与 §3 重构批次登记纪律；发版一致性 0.3.3 全过（版本一致 / release-notes / CHANGELOG / BUILD-HISTORY / latest.yml 点号资产名 / cleanup 白名单）。ARCHITECTURE §4 原 P9 占位主题（豁免清零 / 预算整体下调 / `request.ts` 冻结解除）**不在业主 P9 任务书内**：豁免五个维持（state owner 仍内聚，见 budgets 理由）、预算已随 P2–P8 各批实际下降、`request.ts` 依 D-50 维持逐字节冻结 | ✅（D-309） |
 
 > P1 起是占位主题（来源：手册 D-225 / D-226 与 P0 豁免清单），**不是承诺**——
 > 每阶段的范围由业主 / 任务书定义后再动工；一次任务只做一个阶段、一个批次。
