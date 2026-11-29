@@ -12,21 +12,37 @@
  *
  * The desktop entry (`app-host.ts`, which imports `electron`) should pass
  * `createAppHost()` ports into this function once a window exists (M5-4).
+ *
+ * P6 拆分 (D-302/D-303): the defaults assembly lives in m4-defaults.ts, the
+ * format folding in m4-format.ts, the path helpers in m4-paths.ts and the
+ * three intake flows in m4-intake-{single,playlist,txt}.ts — this file stays
+ * the composition root and re-exports the moved public surface unchanged.
  */
 import type {
-  CorePorts, DownloadEngine, DownloadKind, DownloadRequest, FormatDomain, SubtitleDomain,
-  PathsDomain, NetworkDomain, AdvancedDomain, PlaylistInfo, TaskRecord, MediaInfo,
+  CorePorts, DownloadEngine, DownloadRequest, FormatDomain, SubtitleDomain,
+  PlaylistInfo, TaskRecord,
 } from '@ytvdlt/shared';
 import {
   CommandTemplateStore, NotificationCenter, TaskDetailService,
-  buildDownloadRequest, buildErrorReport, buildPlaylistBatchRecordsByUrl, expandEnvVars, formatErrorReport,
-  hasUnresolvedEnvToken, PRIVATE_OUTPUT_DIR, resolveDownloadTempDir, toRateLimit,
-  DEFAULT_PATH_TOKENS,
+  buildDownloadRequest, buildErrorReport, buildPlaylistBatchRecordsByUrl, formatErrorReport,
   type ClipboardPort, type IArtifactVerifier, type DesktopNotification,
 } from '@ytvdlt/core';
 import { createTaskHost, type TaskHost } from './task-host.js';
 import { createIpcGateway, type IpcGateway } from './ipc-gateway.js';
 import type { TxtBatchRequest, TxtBatchResult, TxtBatchFailure } from './txt-import-service.js';
+// P6A (D-302): the defaults / format / path helpers moved to their
+// single-purpose modules; the re-exports below keep every old public surface
+// of this file byte-identical for its consumers.
+import { applyFormatChoice, type SingleEnqueueInput } from './m4-format.js';
+import { dirUnresolvableCode, dirUnresolvableReason, readDefaults } from './m4-defaults.js';
+import { resolveTempDirFor } from './m4-paths.js';
+export {
+  PRIVATE_DIR_UNRESOLVABLE, DOWNLOAD_DIR_UNRESOLVABLE,
+  isPrivateDirUnresolvableError, isDownloadDirUnresolvableError, dirUnresolvableCode,
+} from './m4-defaults.js';
+export { applyFormatChoice } from './m4-format.js';
+export type { SingleEnqueueInput } from './m4-format.js';
+export { resolveAria2cPath } from './m4-paths.js';
 
 export interface M4HostOptions {
   ports: CorePorts;
@@ -129,350 +145,6 @@ export interface M4Host {
   readonly restore: TaskHost['restore'];
   /** Detach the queue listener (tests / hot reload). */
   dispose(): void;
-}
-
-/**
- * D-83: a single download now carries the user's choice.
- *
- * Until 0.1.6 `kind` was written into the `TaskRecord` and then ignored by
- * `buildDownloadRequest()`, so "音频" produced a video file, and no field
- * existed for a resolution preset at all — every task used the config default.
- */
-export interface SingleEnqueueInput {
-  readonly url: string;
-  readonly kind: DownloadKind;
-  readonly quality?: FormatDomain['quality'];
-  readonly audioQuality?: FormatDomain['audioQuality'];
-  readonly audioFormat?: 'auto' | 'mp3' | 'm4a';
-  /**
-   * Stage 3: the subtitle domain patch produced by `mergeSubtitleChoice()`.
-   *
-   * Already validated against a consumed preview — this layer only merges it
-   * over the config defaults; it never re-derives availability and never writes
-   * a global setting.
-   */
-  readonly subtitlePatch?: Partial<SubtitleDomain>;
-  /**
-   * Stage 3: `MediaInfo` obtained from a consumed preview ticket.
-   *
-   * Prefilling `TaskRecord.mediaInfo` is the ONLY thing that makes `TaskQueue`
-   * skip its own probe (`task-queue.ts`: `if (record.mediaInfo === null)`).
-   */
-  readonly mediaInfo?: MediaInfo;
-}
-
-/**
- * D-254: stable refusal code for a private-output directory that could not be
- * expanded to an absolute path. `expandEnvVars` keeps an unresolvable token
- * verbatim, so on a box where `%LOCALAPPDATA%` is missing (or an injected
- * expander that does not know the token) the private dir would degrade to the
- * LITERAL string `%LOCALAPPDATA%/YTVDLT/private` — a relative path that spawn
- * would turn into a real folder named `%LOCALAPPDATA%` (D-79 failure mode, pit
- * 3/43) and that the artifact containment gate would refuse wholesale. The
- * intake refuses BEFORE any request is built: no tokened path ever reaches
- * argv, an output root, or a TaskRecord.
- */
-export const PRIVATE_DIR_UNRESOLVABLE = 'PRIVATE_DIR_UNRESOLVABLE';
-
-/** D-254: the user-facing sentence carried by the refusal (renderer shows it verbatim). */
-const PRIVATE_DIR_UNRESOLVABLE_MESSAGE =
-  '无痕下载目录无法展开（系统缺少 %LOCALAPPDATA% 环境变量），已取消本次下载，避免文件写入字面量目录';
-
-/** D-254: the tagged refusal error — stable code on the object, Chinese message inside. */
-function privateDirUnresolvableError(): Error {
-  const error = new Error(PRIVATE_DIR_UNRESOLVABLE_MESSAGE);
-  (error as Error & { code?: string }).code = PRIVATE_DIR_UNRESOLVABLE;
-  return error;
-}
-
-/**
- * D-254: type guard for the refusal above. The DOWNLOAD_START handler uses it
- * to answer the renderer with `{code, reason}` instead of letting the error
- * surface as a raw IPC rejection (`IPC_ERROR` + an Electron-prefixed sentence).
- */
-export function isPrivateDirUnresolvableError(error: unknown): error is Error {
-  return error instanceof Error
-    && (error as Error & { code?: string }).code === PRIVATE_DIR_UNRESOLVABLE;
-}
-
-/**
- * D-279: the SAME fail-closed rule, now for the ordinary download roots.
- *
- * `expandEnvVars()` keeps an unresolvable `%NAME%` verbatim ON PURPOSE (a typo
- * stays visible in the settings field). D-254 already refused to let that reach
- * `-P` for the private directory; the configured `videoDir` / `audioDir` had no
- * such gate. A hand-edited or imported config carrying `%FOO%/Videos` therefore
- * spawned yt-dlp with a RELATIVE, literal `-P` (spawn never goes through a
- * shell, D-79): the app created a folder literally named `%FOO%` and every
- * artifact then failed the containment gate — a download that "worked" but
- * landed nowhere the app would accept, with no explanation.
- *
- * Refuse at intake instead, exactly like the private root: nothing is
- * enqueued, and the renderer receives a stable code it can localise.
- */
-export const DOWNLOAD_DIR_UNRESOLVABLE = 'DOWNLOAD_DIR_UNRESOLVABLE';
-
-const DOWNLOAD_DIR_UNRESOLVABLE_MESSAGE =
-  '下载目录无法展开（配置里仍有无法识别的 %变量%），已取消本次下载，避免文件写入字面量目录；请在设置中重新选择下载位置';
-
-function downloadDirUnresolvableError(): Error {
-  const error = new Error(DOWNLOAD_DIR_UNRESOLVABLE_MESSAGE);
-  (error as Error & { code?: string }).code = DOWNLOAD_DIR_UNRESOLVABLE;
-  return error;
-}
-
-export function isDownloadDirUnresolvableError(error: unknown): error is Error {
-  return error instanceof Error
-    && (error as Error & { code?: string }).code === DOWNLOAD_DIR_UNRESOLVABLE;
-}
-
-/**
- * D-279: both refusals mean "a configured root still carries an unresolved
- * `%VAR%`". The batch paths only need the code (they build `<code>：<reason>`
- * rows), so one accessor keeps them from listing the two guards every time.
- */
-export function dirUnresolvableCode(error: unknown): string | null {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (code === PRIVATE_DIR_UNRESOLVABLE || code === DOWNLOAD_DIR_UNRESOLVABLE) {
-    return String(code);
-  }
-  return null;
-}
-
-function dirUnresolvableReason(error: Error, code: string): string {
-  return `${code}：${error.message}`;
-}
-
-function readDefaults(
-  config: TaskHost['config'],
-  bundledAria2cPath?: string,
-  expandPath?: (raw: string) => string,
-): {
-  format: Partial<FormatDomain>;
-  subtitle: Partial<SubtitleDomain>;
-  paths: Partial<PathsDomain>;
-  network: Partial<NetworkDomain>;
-  advanced: Partial<AdvancedDomain>;
-} {
-  const cast = <T>(domain: 'format' | 'subtitle' | 'paths' | 'network' | 'advanced'): T =>
-    config.getDomain(domain) as unknown as T;
-  const rawNetwork = config.getDomain('network') as Record<string, unknown>;
-  const network = cast<Partial<NetworkDomain>>('network');
-  // D-118: `paths.tempDir` stays EXACTLY as the user stored it (usually '').
-  // Resolving it to a concrete directory is the per-task job of
-  // `resolveTempDirFor()` — filling it here would make an internal default
-  // indistinguishable from a user decision and defeat the volume check.
-  //
-  // D-229 (audit P1): private mode has ONE source — `general.privateMode`, the
-  // key the queue toolbar writes through SETTINGS_SET and SETTINGS_GET reads
-  // back. `paths.privateMode` is a legacy schema key that no writer ever set,
-  // so reading it here silently produced `false` while the UI said "on": the
-  // task went to the normal folder AND history.add() persisted it. The overlay
-  // below is the only place config becomes a request, so every intake path
-  // (single / playlist / TXT) now inherits the same answer.
-  const general = config.getDomain('general') as Record<string, unknown>;
-  const privateMode = general['privateMode'] === true;
-  const expandedPaths = withExpandedPaths(cast<Partial<PathsDomain>>('paths'), expandPath);
-  // D-279: the ordinary roots get the same fail-closed check as the private
-  // one below, but ONLY for values the user actually changed. The shipped
-  // defaults (`%USERVIDEOS%/…`) are resolved by the host contract — the
-  // Electron entry injects `USERVIDEOS` before any request exists (D-117) —
-  // and an environment that does not inject it (unit harnesses, CLI smoke)
-  // must not be turned into "every download is refused", which is exactly what
-  // an unconditional check did. Anything else still carrying a `%NAME%` after
-  // expansion is a typo or an imported config: refuse at intake instead of
-  // spawning a literal relative `-P` whose artifacts the containment gate then
-  // rejects one by one.
-  if (!privateMode) {
-    const shippedDefaults = new Set<string>([DEFAULT_PATH_TOKENS.videoDir, DEFAULT_PATH_TOKENS.audioDir]);
-    for (const root of [expandedPaths.videoDir, expandedPaths.audioDir]) {
-      if (typeof root !== 'string' || root === '' || shippedDefaults.has(root)) continue;
-      if (hasUnresolvedEnvToken(root)) throw downloadDirUnresolvableError();
-    }
-  }
-  // D-229 part 2: the private ROOT is resolved HERE, not in the planner. The
-  // request is the only place the engine and the artifact-containment gate both
-  // look, so writing the expanded directory into `videoDir` / `audioDir` keeps
-  // three things true at once: `-P` is absolute (no `%LOCALAPPDATA%` literal —
-  // spawn never goes through a shell, D-79), the recorded artifacts stay inside
-  // the request's own roots (D-184/D-203), and "open folder" points at where the
-  // file really is.
-  const privateDir = privateMode
-    ? (expandPath ?? ((raw: string): string => expandEnvVars(raw, process.env)))(PRIVATE_OUTPUT_DIR)
-      .replace(/[\\/]+$/, '')
-    : '';
-  // D-254: fail-closed. `expandEnvVars` leaves a missing variable verbatim, so
-  // when the token cannot resolve the string above is STILL a `%…%` token —
-  // relative, never absolute. Writing it into the request would put the literal
-  // directory into `-P` (spawn has no shell, D-79) and every artifact would be
-  // judged outside the request's own roots (D-184/203). Refuse HERE, before the
-  // request exists: callers answer with `PRIVATE_DIR_UNRESOLVABLE` instead of
-  // silently enqueuing a download that cannot land where promised.
-  if (privateMode && hasUnresolvedEnvToken(privateDir)) {
-    throw privateDirUnresolvableError();
-  }
-  const paths: Partial<PathsDomain> = {
-    ...expandedPaths,
-    privateMode,
-    ...(privateMode ? { videoDir: privateDir, audioDir: privateDir } : {}),
-  };
-  return {
-    format: cast<Partial<FormatDomain>>('format'),
-    subtitle: cast<Partial<SubtitleDomain>>('subtitle'),
-    paths,
-    // D-111: configured downloader only — '' / unset means "use yt-dlp's own",
-    // a path means "the user's exe", and 'bundled' opts into the shipped one.
-    // D-165: `maxRate` (KB/s) becomes the plan's `rateLimit` here — this is the
-    // one place config turns into a request, so the translation lives here and
-    // nowhere else.
-    network: {
-      ...network,
-      rateLimit: toRateLimit(rawNetwork['maxRate']),
-      aria2cPath: resolveAria2cPath(network.aria2cPath, bundledAria2cPath),
-    },
-    advanced: cast<Partial<AdvancedDomain>>('advanced'),
-  };
-}
-
-/**
- * D-83: fold the renderer's choice into the format domain.
- *
- * Two rules that are easy to get wrong:
- *  - `kind: 'audio'` MUST set `extractAudio`: `buildDownloadRequest()` never
- *    derives it from `kind`, which is exactly why 0.1.6's "音频" produced a
- *    video file — the flag stayed `false` and `-x` was never emitted.
- *  - an explicit preset must clear `formatId` / `sortingFields`, otherwise the
- *    P3 priority chain (explicit id > preset) silently ignores the dropdown.
- */
-export function applyFormatChoice(
-  base: Partial<FormatDomain> | undefined,
-  input: SingleEnqueueInput,
-): Partial<FormatDomain> {
-  const format: Partial<FormatDomain> = { ...base };
-  if (input.kind === 'audio') {
-    format.extractAudio = true;
-    format.audioFormat = input.audioFormat === 'mp3' || input.audioFormat === 'm4a'
-      ? input.audioFormat
-      : null;
-    if (input.audioQuality !== undefined) format.audioQuality = input.audioQuality;
-    // A video resolution preset means nothing for an audio task.
-    format.quality = 'best';
-    format.formatId = null;
-    format.sortingFields = null;
-    return format;
-  }
-  format.extractAudio = false;
-  format.audioFormat = null;
-  if (input.quality !== undefined) {
-    format.quality = input.quality;
-    format.formatId = null;
-    format.sortingFields = null;
-  }
-  return format;
-}
-
-/**
- * D-118: resolve THIS task's temp directory and write it into the request.
- *
- * The request is the only place the engine and the plan both read, so resolving
- * it once here keeps three things in lockstep: `-P temp:` (argv), the child's
- * cwd/TEMP, and the artifact manifest. Every branch returns a directory that is
- * on the same volume as the final media, except an explicit user setting.
- *
- * `''` means "no safe directory" — callers must then fall back to yt-dlp's own
- * behaviour rather than inventing a path.
- */
-function resolveTempDirFor(
-  request: DownloadRequest,
-  taskId: string,
-  expandPath: ((raw: string) => string) | undefined,
-  internalWorkDir: string | undefined,
-): string {
-  const expand = expandPath ?? ((raw: string) => expandEnvVars(raw, process.env));
-  const paths = request.paths;
-  // Private mode writes into %LOCALAPPDATA%; comparing volumes against the
-  // user's Videos folder would be wrong there.
-  const privateDir = paths.privateMode === true ? expand(PRIVATE_OUTPUT_DIR) : '';
-  const outputDir = privateDir !== ''
-    ? privateDir
-    : (request.format.extractAudio ? paths.audioDir : paths.videoDir);
-  /**
-   * D-291: a private-mode task must NOT park its `.part` files in the shared
-   * `<dataDir>/work` tree. Partial names are derived from the video title, so
-   * a cancelled private download left a title-bearing file OUTSIDE the private
-   * directory — exactly the residue private mode exists to avoid. Routing the
-   * work root under the private directory keeps it on the same volume (the
-   * final move stays a rename) and inside the tree the private close purges.
-   */
-  const internalWork = privateDir !== ''
-    ? `${privateDir.replace(/[\\/]+$/, '')}/work`
-    : (internalWorkDir ?? '');
-  const resolved = resolveDownloadTempDir({
-    outputDir,
-    configuredTempDir: typeof paths.tempDir === 'string' ? paths.tempDir : '',
-    internalWorkDir: internalWork,
-    taskId,
-  });
-  return resolved ?? '';
-}
-
-/**
- * D-79: expand `%USERPROFILE%`-style tokens in the user-facing directories.
- *
- * The shipped defaults carry those tokens, and a spawned `yt-dlp` never expands
- * them: the download landed in a literal `%USERPROFILE%` folder and the artifact
- * manifest was empty, so every fresh install failed with `ARTIFACT_INCOMPLETE`.
- * The stored config keeps the author's original string — only the request gets
- * the absolute path — so the settings UI still shows what the user typed.
- *
- * D-117: the expander is injected so `%USERVIDEOS%` (the real Windows Videos
- * folder, which is NOT an environment variable) resolves to the same path the
- * settings page shows and the engine writes to.
- */
-function withExpandedPaths(
-  paths: Partial<PathsDomain>,
-  expandPath?: (raw: string) => string,
-): Partial<PathsDomain> {
-  const expand = expandPath ?? ((raw: string): string => expandEnvVars(raw, process.env));
-  const expanded: Partial<PathsDomain> = { ...paths };
-  const keys = ['videoDir', 'audioDir', 'commandDir', 'tempDir'] as const;
-  for (const key of keys) {
-    const value = expanded[key];
-    if (typeof value === 'string') {
-      (expanded as Record<string, unknown>)[key] = expand(value);
-    }
-  }
-  return expanded;
-}
-
-/**
- * D-111: which external downloader (if any) a request may use.
- *
- * Three cases, deliberately:
- *   ''        = explicitly OFF (same as the default now);
- *   'bundled' = explicit opt-in to the shipped `aria2c.exe`;
- *   a path    = the user's own `aria2c.exe`.
- *
- * Anything else — including "not configured" — resolves to `null`: yt-dlp uses
- * its own downloader. Until 0.2.4 the bundled binary was selected implicitly
- * for every task, and that silently broke the progress bar: with
- * `--downloader aria2c` yt-dlp gets no byte counters for single-file formats,
- * so `--progress-template` emits nothing and the queue card can only show the
- * indeterminate "preparing" animation until the task jumps to Completed.
- * The native downloader (with `--concurrent-fragments`) reports
- * downloaded/total/speed/ETA continuously and measured ~3.7x faster on HLS
- * downloads, so aria2c is now an explicit choice instead of the default.
- */
-export function resolveAria2cPath(
-  configured: NetworkDomain['aria2cPath'] | undefined,
-  bundled: string | undefined,
-): NetworkDomain['aria2cPath'] {
-  if (configured === '') return null;
-  if (configured === 'bundled') {
-    return bundled !== undefined && bundled.trim() !== '' ? bundled : null;
-  }
-  if (typeof configured === 'string' && configured.trim() !== '') return configured;
-  return null;
 }
 
 /**

@@ -3181,3 +3181,14 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 验证 | 定向 smoke 45 项全绿（34 模块 boot + P3 两条 + P4A 三条 + P4B 三条 + P5 三条守卫）；全量 unit+contract **176 文件 / 3179 过 / 6 skipped / 0 failed**（覆盖率四维最低 86.55%，门限由 vitest.config 强制）；`verify:quick` **7/7**（import-cycles **240 模块 = +1 queue-download**，0 环）；全量 e2e `--negative-checks` **31/31 + 反例 5/5、像素全 0px**（`git diff -- tests/e2e/baselines` = 7 个 DOM 文件各 +1 行 script、0 删、PNG 未触碰）；handoff-check exit 0。 |
 | 未覆盖 | 打包版真机未复验（铁律 9：打包需业主点名）；dispose() 生产路径无调用点（页面生命周期即控制器生命周期）；verify:full 未整轮复跑（integration 假红按坑 45 隔离复跑判定的既定规程）；过程记录——首轮实现 startDownload 内 `refresh()` 漏 ctx 前缀，被 subtitle-picker 套件 14 个 unhandled rejection 当场抓获（迁移笔误非设计缺陷），修正为 `ctx.refresh` 后全绿：move-only 迁移期的这类笔误会被既有套件的真实下载流量立刻暴露，构成本任务的额外安全网。 |
 
+
+## D-302 · 2026-11-29 · P6A m4-host defaults/format/paths 拆分：m4-defaults / m4-format / m4-paths 单职责模块（业主任务书 P6 批次 6A，行为等价）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | m4-host.ts 878 行分饰多角（组装根 + defaults 装配 + D-254/D-279 拒绝错误族 + 格式折叠 + 三个路径助手 + 三条 intake）；业主 P6 任务书两批次拆分，6A 先行：readDefaults/目录错误/默认值 → m4-defaults.ts，applyFormatChoice → m4-format.ts，resolveTempDirFor/withExpandedPaths/resolveAria2cPath → m4-paths.ts。 |
+| 决策 | ① 三个新单职责模块（apps/desktop/src/main/）：`m4-defaults.ts`（203 行：readDefaults + M4Defaults 类型 + D-254/D-279 拒绝错误族——PRIVATE_DIR_UNRESOLVABLE/DOWNLOAD_DIR_UNRESOLVABLE 及其 error/guard/code；dirUnresolvableReason 由模块私有改为导出，intake 模块要拼 `<code>：<reason>` 行）；`m4-format.ts`（76 行：applyFormatChoice + SingleEnqueueInput 类型随迁——它只引用 @ytvdlt/shared 类型，自包含）；`m4-paths.ts`（123 行：resolveTempDirFor/withExpandedPaths 增加导出（intake 消费）+ resolveAria2cPath 原样导出）。逐字搬移。② **旧公开导出保留**（m4-host 再导出）：PRIVATE_DIR_UNRESOLVABLE/DOWNLOAD_DIR_UNRESOLVABLE/isPrivateDirUnresolvableError/isDownloadDirUnresolvableError/dirUnresolvableCode/applyFormatChoice/resolveAria2cPath + `export type { SingleEnqueueInput }`——消费方实查（m5-download-handlers 只运行时用 dirUnresolvableCode；m5-channels/bootstrap/测试只用类型与 createM4Host），全部继续从 m4-host 导入零改动。③ m4-host.ts 878→550：只留组装根（createM4Host、M4Host/M4HostOptions/Playlist* 类型、resolvePlaylist）+ 三条 intake（6B 再迁）；core 导入清单随之收窄（expandEnvVars/hasUnresolvedEnvToken/PRIVATE_OUTPUT_DIR/resolveDownloadTempDir/toRateLimit/DEFAULT_PATH_TOKENS 六项随迁出删除）。④ 语义零变化：readDefaults 每次提交新读 config 的行为、D-229 无痕单源、D-279 普通根 fail-closed、D-118 tempDir 留白、D-165 rateLimit 折算、D-111 aria2c 三态、D-83 extractAudio/preset 清 formatId——全部逐字在原处。 |
+| 边界 | 只动 m4-host 及其三个新模块；task-host/ipc-gateway/m5-*/electron-entry 零接触；不加依赖；import 图 243 模块（+3）、351 runtime 边全部单向（m4-host→三模块、m4-defaults→m4-paths），0 环。 |
+| 验证 | desktop 包 tsc 单独过；`verify:quick` **7/7**（import-cycles 243 模块 0 环；file-size 0 violations）；全量 unit+contract **176 文件 / 3179 过 / 6 skipped / 0 failed**；integration **13 文件 / 43 过 / 0 failed**（真实随包引擎 L2，含 download-local 播放列表/TXT 链路）。 |
+| 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（纯主进程重构、UI 零接触，基线面不受影响——P0 §6「动了 UI 才需要」）；M4IntakeContext 与三条 intake 迁出属 6B，本轮三处 intake 仍在 m4-host 内原地调用新模块函数。 |
+
