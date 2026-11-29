@@ -12,8 +12,14 @@
  * without the `YTVDLT*` collaborators an earlier import attached to the
  * previous window. The fake timers keep boot intervals/paint loops inert.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installUiGlobals, loadUiModule, type UiGlobals } from './helpers/ui-harness.js';
+
+// P3 (D-298): source-level contract guard for the card renderer.
+const UI_SRC = fileURLToPath(new URL('../../packages/ui/src', import.meta.url));
 
 const MODULES: string[] = [
   // Page script order matters: the shared `YTVDLT` namespace (shell, dialog
@@ -32,6 +38,10 @@ const MODULES: string[] = [
   'dialogs/subtitle-selector.js',
   'dialogs/playlist-selector.js',
   'pages/queue/queue-model.js',
+  // P3 (D-298): the card renderer loads between the model and the page —
+  // same order as index.html. It attaches the `YTVDLTQueueFeatures` surface
+  // (card factory + exported actionsFor) BEFORE queue.js boots.
+  'pages/queue/queue-card.js',
   'pages/queue/queue.js',
   'pages/queue/playlist-batch.js',
   // P2 (D-297): the settings page loads its five panels BEFORE settings.js —
@@ -107,4 +117,21 @@ describe('D-187 · UI modules boot under the import harness', () => {
       }
     });
   }
+});
+
+describe('P3 (D-298) · queue-card.js contract guards', () => {
+  it('exposes the card factory and the exported actionsFor before queue.js boots', () => {
+    const features = (globals?.window as any)?.YTVDLTQueueFeatures ?? {};
+    expect(typeof features.card, 'createQueueCard factory must be registered').toBe('function');
+    expect(typeof features.actionsFor, 'exported button matrix for openContextMenu').toBe('function');
+  });
+
+  it('never reads the page state: no model.selected / live.active in its source', () => {
+    const source = readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-card.js'), 'utf8');
+    expect(source, 'selection must go through ctx.isSelected/onSelect')
+      .not.toContain('model.selected');
+    expect(source, 'the live flag must be injected (actionsFor arg / ctx.isLive)')
+      .not.toContain('live.active');
+    expect(source).toContain('YTVDLTQueueFeatures');
+  });
 });

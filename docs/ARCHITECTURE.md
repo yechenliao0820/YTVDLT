@@ -27,7 +27,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 
 | 状态 | 唯一 owner | 只读视图 / 边界 |
 |---|---|---|
-| 队列页面状态（DOM / 事件 / 轮询 / 视图） | `ui/src/pages/queue/queue.js` | `queue-model.js` 纯显示模型（禁 DOM / bridge，先于 queue.js 装载） |
+| 队列页面状态（DOM / 事件 / 轮询 / 视图） | `ui/src/pages/queue/queue.js` | `queue-model.js` 纯显示模型（禁 DOM / bridge，先于 queue.js 装载）；卡片纯渲染 `queue-card.js`（`YTVDLTQueueFeatures` 契约，P3 D-298：ctx 过界、加载零 DOM/零状态、不读页面可变状态） |
 | 下载提交（单链接 / TXT / 播放列表批量） | `m5-download-handlers.ts` → `m4-host.ts` | 预览票据在 `core/src/playlist/preview-cache.ts` / `txt-import-service.ts`，单次消费 |
 | Star 引导 | `core/src/star-prompt/policy.ts`（纯策略）→ `main/star-prompt-service.ts` | `queue.js` 只画 live-only 弹窗，计数与动作只由主进程读写 |
 | 任务操作（取消 / 重试 / 删除 / 打开） | `m5-task-handlers.ts::TASK_ACTION` → `core/src/task-detail/task-detail.ts` | 产物封链双门 + 回收站预检（D-182/D-203/D-207/D-221/D-223），删除回收 temp 走 `task-temp-cleanup.ts` |
@@ -66,8 +66,8 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | P0 | 维护性基线与门禁：本文、`check-file-size.mjs` + 行数预算（冻结现状，只许降）、`check-import-cycles.mjs` + 循环基线（现树 0 环）、`check-release.mjs`、`.github/pull_request_template.md` | ✅（D-295） |
 | P1 | 本地门禁编排（业主任务书）：`scripts/local-gate.mjs`（`--quick` / `--full` 串行、fail-fast、写 `reports/local-gate.json`、缺浏览器时 e2e 记 SKIP）+ `verify:quick` / `verify:full` npm scripts。frozen-gate 规则零改动——verify:* 经「先提交、后验证」满足门禁，提交前工作树含未提交 package.json 改动时红是设计行为 | ✅（D-296） |
 | P2 | `settings.js` 面板拆分（业主任务书，行为等价）：五个 `panels/*.js`（`YTVDLTSettingsPanels` 工厂契约、加载零 DOM/零 bridge、settings.js 固定序 install + 注册缺一报错；whatsnew 因读 THEME_STATE.locale 保留在 settings.js）；settings.js 1071→415（预算同步收缩，index.html 随业主裁定的 5 行脚本 476→481）；e2e 基线 +5 行×2（D-58/D-225 先例，手工）、PNG 零变化 | ✅（D-297） |
-| P3 | `subtitle-picker.js` 拆分（D-225 缓拆；959 行） | ⬜ 待任务书 |
-| P4 | `queue.js` 再拆（2277 行；`queue-model.js` 已是先例，拆出的纯显示继续下沉） | ⬜ 待任务书 |
+| P3 | `queue-card.js` 卡片纯渲染拆分（业主任务书，行为等价）：`YTVDLTQueueFeatures.card` 工厂（ctx 10 键）+ `actionsFor` 导出 + boot 注册检查 fail-loud；queue.js 2277→2066（预算收缩，queue-card 367 / index.html 370 登记）；进度文案唯一来源 `queue.js::cardText` 经 ctx 下发（零复制）；7 张 queue DOM 基线各 +1 行 script（D-58/D-297 判例，手工）、PNG 零变化 | ✅（D-298） |
+| P4 | `queue.js` 再拆（`queue-model.js` / `queue-card.js` 已是先例，拆出的纯显示继续下沉） | ⬜ 待任务书 |
 | P5 | `task-queue.ts` 豁免解除路径（可变字段继续收窄进纯函数模块） | ⬜ 待任务书 |
 | P6 | `yt-dlp-engine.ts` 豁免解除路径 | ⬜ 待任务书 |
 | P7 | `thumbnail-cache.ts` / `app-update-service.ts` 拆分 | ⬜ 待任务书 |

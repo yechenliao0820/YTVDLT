@@ -26,6 +26,9 @@ const sources = {
   // Task 5: the pure display model loads BEFORE the page, exactly like
   // index.html does (`<script src="./queue-model.js">` precedes `queue.js`).
   model: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-model.js'), 'utf8'),
+  // P3 (D-298): the card renderer loads between the model and the page —
+  // same order as index.html.
+  card: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-card.js'), 'utf8'),
   queue: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue.js'), 'utf8'),
 };
 
@@ -214,6 +217,8 @@ export function harness(options: {
   }
   new Function('window', sources.shell)(sandbox);
   new Function('window', sources.model)(sandbox);
+  // P3 (D-298): card renderer before the page, exactly like index.html.
+  new Function('window', sources.card)(sandbox);
 
   if (options.live === true) {
     sandbox.ytvdltBridge = {

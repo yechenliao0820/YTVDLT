@@ -229,6 +229,9 @@ beforeAll(async () => {
   await loadUiModule('app-shell.js', globals);
   // Task 5：index.html 在 queue.js 之前装载纯显示模型，导入路线保持一致。
   await loadUiModule('pages/queue/queue-model.js', globals);
+  // P3 (D-298)：卡片渲染器在模型与页面之间装载（与 index.html 同序）；
+  // queue.js boot 的 assertQueueCardRegistered 依赖它先行。
+  await loadUiModule('pages/queue/queue-card.js', globals);
   await loadUiModule('pages/queue/queue.js', globals);
   queue = win().YTVDLTQueue;
   harnessBridge = win().ytvdltBridge;

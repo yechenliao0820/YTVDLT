@@ -25,6 +25,9 @@ const sources = {
   // Task 5: the queue page now delegates its pure display model to
   // queue-model.js; load it before the page exactly like index.html does.
   model: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-model.js'), 'utf8'),
+  // P3 (D-298): the card renderer loads between the model and the page,
+  // same order as index.html.
+  card: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-card.js'), 'utf8'),
   queue: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue.js'), 'utf8'),
 };
 
@@ -253,6 +256,8 @@ export function subtitleHarness(options: {
   }
 
   new Function('window', sources.model)(sandbox);
+  // P3 (D-298): card renderer before the page, exactly like index.html.
+  new Function('window', sources.card)(sandbox);
   new Function('window', sources.queue)(sandbox);
   const queue = sandbox['YTVDLTQueue'];
   const picker = queue.subtitlePicker();
