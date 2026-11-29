@@ -3192,3 +3192,14 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 验证 | desktop 包 tsc 单独过；`verify:quick` **7/7**（import-cycles 243 模块 0 环；file-size 0 violations）；全量 unit+contract **176 文件 / 3179 过 / 6 skipped / 0 failed**；integration **13 文件 / 43 过 / 0 failed**（真实随包引擎 L2，含 download-local 播放列表/TXT 链路）。 |
 | 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（纯主进程重构、UI 零接触，基线面不受影响——P0 §6「动了 UI 才需要」）；M4IntakeContext 与三条 intake 迁出属 6B，本轮三处 intake 仍在 m4-host 内原地调用新模块函数。 |
 
+
+## D-303 · 2026-11-29 · P6B m4-host 三条 intake 拆分：m4-intake-{single,playlist,txt} 共享只读 M4IntakeContext（业主任务书 P6 批次 6B，行为等价）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 6A 后 m4-host.ts 余 550 行，仍内联三条 intake（enqueueSingle / runPlaylistBatch+双包装 / enqueueTxtBatch）与 Playlist* 类型；业主 6B 任务书：三条 intake 拆三文件、共享一个只读 M4IntakeContext、不要各自重复读 config、createM4Host 返回对象形状完全不变、批量顺序/失败汇总/taskIds 形状零变化、m4-host 目标 200-300 行。 |
+| 决策 | ① 三个新模块（逐字搬移 + ctx 换线）：`m4-intake-single.ts`（77 行：createSingleIntake(ctx) → enqueueSingle）；`m4-intake-playlist.ts`（213 行：createPlaylistIntake(ctx) → {enqueuePlaylistBatch, enqueuePlaylistBatchWithReport}，**PlaylistEnqueueInput/PlaylistBatchFailure/PlaylistBatchReport 类型随迁**，`playlistSeq` 按其 D-130 注释**留模块域**（进程全局、跨 host 唯一，绝不放进 per-host context）；`m4-intake-txt.ts`（121 行：createTxtIntake(ctx) → enqueueTxtBatch）。② **M4IntakeContext**（m4-host.ts 定义并组装，intake 侧 `import type` 引用——类型边豁免，运行时边全部单向）：`{queue: TaskHost['queue'], readDefaults(): M4Defaults, nowIso(), expandPath?, internalWorkDir?, resolvePlaylist, nextSharedSeq()}`——**readDefaults 是唯一 config 读点**（context 闭包绑定 task.config+options，每次提交调用一次、新鲜读取，设置变更次提交生效与拆分前逐字一致），三条 intake 各自不再触碰 config/ports/clock；`nextSharedSeq` 把原 `singleSeq` per-host 闭包计数器暴露为访问器（single 与 TXT 共享同一序列的既有语义保真，pre-increment 值不变）；`resolvePlaylist`（D-69 单视频回退）留在组装根（engine 装配胶水）、只被 playlist intake 经 context 消费。③ createM4Host 返回对象形状逐键不变：解构 `const { enqueuePlaylistBatch, enqueuePlaylistBatchWithReport } = createPlaylistIntake(intake)` 使 gateway 接线与 return 对象的本地名全部原样；批量顺序（enqueueBatch 逐条 + halfway 失败回查）、失败汇总（UNKNOWN_ENTRY_ID / `<code>：<reason>` / ENQUEUE_FAILED 行）、taskIds 返回形状零变化。④ 旧公开导出保留：Playlist* 三类型从 m4-host `export type` 再导出（m5-channels / bootstrap / playlist-batch-ipc.test 消费方零改动）。⑤ 预算：m4-host 550→**265**（任务书 200-300 命中）；intake 三文件按当日行数登记（77/213/121）。 |
+| 边界 | 只动 m4-host 及三个 intake 新模块；task-host/ipc-gateway/m5-*/electron-entry 零接触；不加依赖；import 图 246 模块（+3）、365 runtime 边单向、0 环。 |
+| 验证 | desktop 包 tsc 单独过；`verify:quick` **7/7**（import-cycles 246 模块 0 环；file-size 0 violations）；全量 unit+contract **176 文件 / 3179 过 / 6 skipped / 0 failed**（m4-host.test / playlist-batch-m4 / txt-import-batch / playlist-batch-ipc 套件原样钉死三条 intake）；integration **13 文件 / 43 过 / 0 failed**（真实随包引擎 L2：单条下载 / 播放列表批量 / TXT 批量链路全走通）。 |
+| 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（纯主进程重构、UI 零接触——P0 §6「动了 UI 才需要」）；resolvePlaylist 留在组装根属裁定（任务书未点名搬它，它只被 playlist intake 消费、经 context 暴露，engine 不进 context）。 |
+
