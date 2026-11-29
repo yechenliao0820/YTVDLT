@@ -20,8 +20,8 @@
       "reason": "engine adapter owner: spawn environment, stream handling and artifact handover are one process lifecycle (D-118/D-133/D-144)"
     },
     "apps/desktop/src/main/app-update-service.ts": {
-      "baseline": 839,
-      "reason": "app-update state machine: check/download/verify/install chain shares one phase model (D-93/D-104/D-219)"
+      "baseline": 779,
+      "reason": "app-update state machine: check/download/verify/install chain shares one phase model (D-93/D-104/D-219); P8 8C (D-308) moved the file-artifact helpers (safeFileName/sidecar/isolateFile/installBaseline) to app-update-artifacts.ts"
     }
   },
   "budgets": {
@@ -44,6 +44,7 @@
     "apps/desktop/src/main/m4-intake-playlist.ts": 213,
     "apps/desktop/src/main/m4-intake-txt.ts": 121,
     "apps/desktop/src/main/bootstrap.ts": 763,
+    "apps/desktop/src/main/app-update-artifacts.ts": 83,
     "apps/desktop/src/main/thumbnail-index.ts": 129,
     "apps/desktop/src/main/thumbnail-report.ts": 70,
     "packages/core/src/task-queue/artifact-acceptance.ts": 77,

@@ -551,6 +551,8 @@ const M3_TEST_FILE_MAP = {
   // P8 8B (D-307): thumbnail-cache's pure index DTO layer + report shapes.
   'thumbnail-index.test.ts': ['A-D307'],
   'thumbnail-report.test.ts': ['A-D307'],
+  // P8 8C (D-308): app-update-service's pure file-artifact helpers.
+  'app-update-artifacts.test.ts': ['A-D308'],
   'artifact-containment-actions.test.ts': ['A-D184'],
   'ui-module-load-smoke.test.ts': ['A-D187'],
   // A-D187 的静态半边：HTML 引用的本地 script/href 必须存在（不构建、不起浏览器）。
@@ -1496,6 +1498,12 @@ const M5_ASSERTIONS = [
   // （index/byTask/failedUntil、write chain、prune/purge passes）零移动，行为由
   // 既有 thumbnail-cache 套件钉死。
   { id: 'A-D307', layer: 'L0', subject: 'P8 8B thumbnail-cache 纯函数抽取：thumbnail-index（parseIndex 顶层抛错备份 / 元素级隔离 / 字段兜底、isSafeCacheName 只放行缓存图名、signatureOf 图像签名）与 thumbnail-report（emptyReport 零值形状、D-258 记账恒等示例）各自直测', tests: ['thumbnail-index', 'thumbnail-report'], needs: ['vitest'], evidence: ['reports/vitest-results.json::thumbnail-index.test.ts,thumbnail-report.test.ts', 'apps/desktop/src/main/{thumbnail-index,thumbnail-report}.ts', 'docs/DECISIONS.md::D-307'] },
+  // P8 8C（D-308）：app-update-service 的文件工件助手独立成模块并配单测——
+  // safeFileName（资产名清洗）、D-104/D-219 诊断 sidecar（原子写 + 守卫读，永不
+  // 作为信任根）、isolateFile（隔离不删除）、D-219/D-253 installBaseline（只有
+  // verified bytes 与发布 digest 两腿、无 sidecar 第三腿）；更新状态机（phase /
+  // installerPath / verifiedSha256）零移动，行为由既有 app-update 套件钉死。
+  { id: 'A-D308', layer: 'L0', subject: 'P8 8C app-update-service 纯函数抽取：app-update-artifacts（safeFileName 路径字符清洗与兜底、sidecar 原子写/守卫读/缺文件静默 null、isolateFile 隔离不删、installBaseline 两腿基线 fail-closed）直测', tests: ['app-update-artifacts'], needs: ['vitest'], evidence: ['reports/vitest-results.json::app-update-artifacts.test.ts', 'apps/desktop/src/main/app-update-artifacts.ts', 'docs/DECISIONS.md::D-308'] },
   // D-247 · 外部在线审计：菜单「退出」/Alt+F4 不检查活跃下载——退出直接结束
   // 进程，yt-dlp 子进程变孤儿继续跑。修复后：真退出（before-quit 首段）先经
   // TaskQueue 公开 cancel API 取消在跑/排队任务，再有界等待（总预算 5s）队列

@@ -3243,3 +3243,13 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 边界 | 只动 thumbnail-cache.ts + 两个新模块 + 两个新测试文件 + acceptance 登记 + 预算/手册/ARCHITECTURE 对账；ThumbnailCache 接口、createThumbnailCache 状态机、m5-channels 消费方零改动；不加依赖。 |
 | 验证 | desktop 包 tsc 单独过；`verify:quick` **7/7**；全量 unit+contract **181 文件 / 3225 过 / 6 skipped / 0 failed**（+2 文件 / +13 例；既有 thumbnail-cache 套件零断言改动钉死行为等价）；integration **13 文件 / 43 过 / 0 failed**。 |
 | 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（主进程重构、UI 零接触——P0 §6）；缓存策略纯规则仍由 `core/src/thumbnail-cache-policy/` 既有覆盖（本批不触碰）。 |
+
+## D-308 · 2026-11-29 · P8C app-update-service 纯函数抽取：app-update-artifacts（safeFileName / sidecar / isolateFile / installBaseline）（业主任务书 P8 批次 8C，行为等价）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | `app-update-service.ts` 839 行（exempt 基线），`safeFileName` / `sidecarPath` / `readSidecar` / `writeSidecar` / `isolateFile` / `installBaseline` 六个自由函数内联在更新状态机文件里；业主 8C 任务书：抽到 `app-update-artifacts.ts`，不拆更新状态机、不移 phase/installerPath/verifiedSha256、旧导出保留、新纯函数写单测、文件预算下降。 |
+| 决策 | ① `app-update-artifacts.ts`（83 行）：六函数 + 全部 D-104/D-219/D-253 文档注释逐字搬移（原本就是模块级自由函数、零类状态，无换线语义风险）；`installBaseline` 两腿信任链（verified bytes → 发布 digest → null）与「无第三腿」（签名不收路径与 sidecar，物理不可达 D-219）契约随迁。② service 只改 import + `export { installBaseline } from './app-update-artifacts.js'` 再导出——`tests/unit/app-update-service.test.ts` 的既有 import 路径零改动（旧公开导出保留）；`readFile`/`writeFile` 导入随迁（service 保留 `rename` 供 D-243 `renameForPublish`）。③ 状态机零移动：phase / latest / installerPath / verifiedSha256 / readyPaths 与 check → download → verify → install 链全部留守；六函数 11 个调用点经 import 同名调用。④ 新测试 `app-update-artifacts.test.ts`（12 例：safeFileName 路径字符清洗 + 点名不重写 + 空名兜底、sidecar 原子写/守卫读/缺文件静默 null——真实临时目录 + D-181 自有 scratch 清理纪律、isolateFile 隔离不删 + 缺目标吞错、installBaseline 两腿 fail-closed）；acceptance 登记该文件 + 新断言 A-D308。⑤ 预算：app-update-service.ts exempt 基线 **839→779**（文件预算下降，exempt 理由注明 P8 8C 迁出）；新文件登记 83。 |
+| 边界 | 只动 `app-update-service.ts` + 新模块 + 新测试文件 + acceptance 登记 + 预算/手册/ARCHITECTURE 对账；`AppUpdateService` 接口、状态机字段、m5-channels / app-update-cleanup 消费方零改动；不加依赖。 |
+| 验证 | desktop 包 tsc 单独过；`verify:quick` **7/7**；全量 unit+contract **182 文件 / 3237 过 / 6 skipped / 0 failed**（+1 文件 / +12 例；既有 app-update-service / app-update-service-cache 套件零断言改动钉死行为等价）；integration **13 文件 / 43 过 / 0 failed**；handoff-check 覆盖率四维最低较 P7 收尾（86.57%）不降反升。 |
+| 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（主进程重构、UI 零接触——P0 §6）；`core/src/app-update/` 纯规则（selectInstallerAsset / notes 聚合）既有覆盖不变（本批不触碰）。 |
