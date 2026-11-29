@@ -33,7 +33,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | 任务操作（取消 / 重试 / 删除 / 打开） | `m5-task-handlers.ts::TASK_ACTION` → `core/src/task-detail/task-detail.ts` | 产物封链双门 + 回收站预检（D-182/D-203/D-207/D-221/D-223），删除回收 temp 走 `task-temp-cleanup.ts` |
 | 主题 / 外观全局态 | `ui/src/theme/theme.js`（set/sync/listen） | 持久化只走 `SETTINGS_SET` → `general.*`；settings 页视图已拆五面板（P2 D-297，`panels/*.js` 只拿 ctx、不碰 THEME_STATE），theme.js 仍是状态 owner |
 | 更新面板 | `ui/src/updates/update-dialog.js`（live-only） | 状态只读 `APP_UPDATE_STATUS` 纯内存轮询，不加主进程推送 |
-| TaskQueue 状态机 | `core/src/task-queue/task-queue.ts`（唯一可变字段 owner） | 纯函数在 `{concurrency, snapshot-projection, history-entry, app-error}.ts` |
+| TaskQueue 状态机 | `core/src/task-queue/task-queue.ts`（唯一可变字段 owner） | 纯函数在 `{concurrency, snapshot-projection, history-entry, app-error}.ts` + `{artifact-acceptance, copy-suffix, subtitle-ownership}.ts`（P8 8A D-306） |
 | 字幕规划与清理 | `core/src/subtitle-planner/` + `task-queue.ts`（清理分支） | 选择规则在 `ui/src/dialogs/subtitle-picker.js`（未拆，D-225） |
 | 缩略图缓存 | `main/thumbnail-cache.ts`（index / 冷却 / purge / 预标记） | 纯策略在 `core/src/thumbnail-cache-policy/` |
 | 应用更新状态机 | `main/app-update-service.ts`（check / download / verify / install） | 纯规则在 `core/src/app-update/`；清理在 `app-update-cleanup.ts`；等待器在 `installer-waiter.ts` |

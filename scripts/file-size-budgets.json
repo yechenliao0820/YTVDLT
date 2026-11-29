@@ -4,8 +4,8 @@
   "hardLimitNewFile": 600,
   "exempt": {
     "packages/core/src/task-queue/task-queue.ts": {
-      "baseline": 1650,
-      "reason": "sole mutable-state owner of the queue state machine (D-226); pure functions already split out, the class body is cohesive"
+      "baseline": 1333,
+      "reason": "sole mutable-state owner of the queue state machine (D-226); pure functions already split out (concurrency/snapshot-projection/history-entry/app-error + P8 8A artifact-acceptance/copy-suffix/subtitle-ownership, D-306), the class body is cohesive"
     },
     "packages/ui/src/i18n/messages.js": {
       "baseline": 1333,
@@ -44,6 +44,9 @@
     "apps/desktop/src/main/m4-intake-playlist.ts": 213,
     "apps/desktop/src/main/m4-intake-txt.ts": 121,
     "apps/desktop/src/main/bootstrap.ts": 763,
+    "packages/core/src/task-queue/artifact-acceptance.ts": 77,
+    "packages/core/src/task-queue/copy-suffix.ts": 274,
+    "packages/core/src/task-queue/subtitle-ownership.ts": 100,
     "apps/desktop/src/main/adapters/electron-update-network.ts": 738,
     "apps/desktop/src/main/adapters/node-ports.ts": 664,
     "apps/desktop/src/main/m5-download-handlers.ts": 627,
@@ -248,7 +251,7 @@
     "packages/engine-ytdlp/src/aria2c-dir.ts": 19,
     "packages/core/src/playlist/index.ts": 15,
     "apps/desktop/src/preload/index.ts": 13,
-    "packages/core/src/task-queue/index.ts": 13,
+    "packages/core/src/task-queue/index.ts": 17,
     "packages/core/src/command-template/index.ts": 10,
     "packages/core/src/artifact-classify/index.ts": 9,
     "packages/core/src/config-store/index.ts": 9,
