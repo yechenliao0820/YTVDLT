@@ -31,6 +31,9 @@ const sources = {
   // P4A (D-299): the Star-prompt controller loads between the card renderer
   // and the page, same order as index.html.
   starPrompt: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-star-prompt.js'), 'utf8'),
+  // P4B (D-300): the task-action controller loads between the star-prompt
+  // controller and the page, same order as index.html.
+  taskActions: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-task-actions.js'), 'utf8'),
   queue: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue.js'), 'utf8'),
 };
 
@@ -264,6 +267,9 @@ export function subtitleHarness(options: {
   // P4A (D-299): Star-prompt controller between the card renderer and the
   // page, exactly like index.html (queue.js boot asserts this order).
   new Function('window', sources.starPrompt)(sandbox);
+  // P4B (D-300): task-action controller between the star-prompt controller
+  // and the page, exactly like index.html (queue.js boot asserts this order).
+  new Function('window', sources.taskActions)(sandbox);
   new Function('window', sources.queue)(sandbox);
   const queue = sandbox['YTVDLTQueue'];
   const picker = queue.subtitlePicker();

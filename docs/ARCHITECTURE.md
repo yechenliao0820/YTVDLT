@@ -27,7 +27,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 
 | 状态 | 唯一 owner | 只读视图 / 边界 |
 |---|---|---|
-| 队列页面状态（DOM / 事件 / 轮询 / 视图） | `ui/src/pages/queue/queue.js` | `queue-model.js` 纯显示模型（禁 DOM / bridge，先于 queue.js 装载）；卡片纯渲染 `queue-card.js`（`YTVDLTQueueFeatures` 契约，P3 D-298：ctx 过界、加载零 DOM/零状态、不读页面可变状态）；星标引导控制器 `queue-star-prompt.js`（独立顶层 `YTVDLTQueueStarPrompt` 工厂，P4A D-299：加载零 DOM/零 timer，timer/对话框/每会话一次 CHECK 的状态随控制器走） |
+| 队列页面状态（DOM / 事件 / 轮询 / 视图） | `ui/src/pages/queue/queue.js` | `queue-model.js` 纯显示模型（禁 DOM / bridge，先于 queue.js 装载）；卡片纯渲染 `queue-card.js`（`YTVDLTQueueFeatures` 契约，P3 D-298：ctx 过界、加载零 DOM/零状态、不读页面可变状态）；星标引导控制器 `queue-star-prompt.js`（独立顶层 `YTVDLTQueueStarPrompt` 工厂，P4A D-299：加载零 DOM/零 timer，timer/对话框/每会话一次 CHECK 的状态随控制器走）；任务操作控制器 `queue-task-actions.js`（独立顶层 `YTVDLTQueueTaskActions` 工厂，P4B D-300：contextTask/pending/右键菜单/D-116 模态随控制器走，选择经 `getSelectedIds`/`forgetSelection` 回调过界；select-all/排序/无痕开关留在 queue.js） |
 | 下载提交（单链接 / TXT / 播放列表批量） | `m5-download-handlers.ts` → `m4-host.ts` | 预览票据在 `core/src/playlist/preview-cache.ts` / `txt-import-service.ts`，单次消费 |
 | Star 引导 | `core/src/star-prompt/policy.ts`（纯策略）→ `main/star-prompt-service.ts` | 渲染层弹窗在 `queue-star-prompt.js`（P4A D-299 起；queue.js 只经首个真实 `TASK_LIST` 回复调度并保留测试面委托），频率计数与动作只由主进程读写 |
 | 任务操作（取消 / 重试 / 删除 / 打开） | `m5-task-handlers.ts::TASK_ACTION` → `core/src/task-detail/task-detail.ts` | 产物封链双门 + 回收站预检（D-182/D-203/D-207/D-221/D-223），删除回收 temp 走 `task-temp-cleanup.ts` |
@@ -67,7 +67,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | P1 | 本地门禁编排（业主任务书）：`scripts/local-gate.mjs`（`--quick` / `--full` 串行、fail-fast、写 `reports/local-gate.json`、缺浏览器时 e2e 记 SKIP）+ `verify:quick` / `verify:full` npm scripts。frozen-gate 规则零改动——verify:* 经「先提交、后验证」满足门禁，提交前工作树含未提交 package.json 改动时红是设计行为 | ✅（D-296） |
 | P2 | `settings.js` 面板拆分（业主任务书，行为等价）：五个 `panels/*.js`（`YTVDLTSettingsPanels` 工厂契约、加载零 DOM/零 bridge、settings.js 固定序 install + 注册缺一报错；whatsnew 因读 THEME_STATE.locale 保留在 settings.js）；settings.js 1071→415（预算同步收缩，index.html 随业主裁定的 5 行脚本 476→481）；e2e 基线 +5 行×2（D-58/D-225 先例，手工）、PNG 零变化 | ✅（D-297） |
 | P3 | `queue-card.js` 卡片纯渲染拆分（业主任务书，行为等价）：`YTVDLTQueueFeatures.card` 工厂（ctx 10 键）+ `actionsFor` 导出 + boot 注册检查 fail-loud；queue.js 2277→2066（预算收缩，queue-card 367 / index.html 370 登记）；进度文案唯一来源 `queue.js::cardText` 经 ctx 下发（零复制）；7 张 queue DOM 基线各 +1 行 script（D-58/D-297 判例，手工）、PNG 零变化 | ✅（D-298） |
-| P4 | `queue.js` 再拆（业主任务书两批次，行为等价）：**4A** 星标引导 `queue-star-prompt.js`（独立顶层 `YTVDLTQueueStarPrompt` 工厂，ctx 5 键 `hasActiveTask→isLive+getTasks` 偏差已裁定，返回含 `dispose`；合并 boot 注册检查 `assertQueueModulesRegistered`；queue.js 2066→1960，star-prompt 221 / index.html 371 登记；7 张 queue DOM 基线各 +1 行 script、PNG 零变化）✅（D-299）；**4B** 任务操作 `queue-task-actions.js` 待做 | 🔄 4A ✅（D-299）· 4B ⬜ |
+| P4 | `queue.js` 再拆（业主任务书两批次，行为等价）：**4A** 星标引导 `queue-star-prompt.js`（独立顶层 `YTVDLTQueueStarPrompt` 工厂，ctx 5 键 `hasActiveTask→isLive+getTasks` 偏差已裁定，返回含 `dispose`；合并 boot 注册检查 `assertQueueModulesRegistered`；queue.js 2066→1960，star-prompt 221 / index.html 371 登记；7 张 queue DOM 基线各 +1 行 script、PNG 零变化）✅（D-299）；**4B** 任务操作 `queue-task-actions.js`（独立顶层 `YTVDLTQueueTaskActions` 工厂，ctx 11 键方案 A——select-all/排序/无痕开关留守 queue.js，HISTORY_STATES 读共享 queueModel，folder 判定复用 P3 `actionsFor`；queue.js 1960→1822，task-actions 347 / index.html 372 登记；基线再 +1 行×7、PNG 零变化）✅（D-300） | ✅（D-299 / D-300） |
 | P5 | `task-queue.ts` 豁免解除路径（可变字段继续收窄进纯函数模块） | ⬜ 待任务书 |
 | P6 | `yt-dlp-engine.ts` 豁免解除路径 | ⬜ 待任务书 |
 | P7 | `thumbnail-cache.ts` / `app-update-service.ts` 拆分 | ⬜ 待任务书 |

@@ -37,11 +37,17 @@
   // its timer / dialog / one-CHECK-per-session state; this page only arms it
   // from the first real TASK_LIST reply and mirrors its state for the smoke
   // driver.
+  // P4B (D-300): the task-action controller (context menu / D-116 delete
+  // dialog / requestDelete / performRemoval / clearHistory) lives in
+  // `queue-task-actions.js` — loaded between the star-prompt controller and
+  // this file. It owns contextTask/pending and the action wiring; this page
+  // keeps the view-state and enqueue-gate wiring (select-all / sort /
+  // private-mode) plus the two single-entry delegates the tests and the card
+  // ctx consume.
   var MODEL = global.YTVDLT.queueModel;
   var SAMPLE = MODEL.SAMPLE;
   var TABS = MODEL.TABS;
   var CONCURRENCY = MODEL.CONCURRENCY;
-  var HISTORY_STATES = MODEL.HISTORY_STATES;
   var QUALITY_OPTIONS = MODEL.QUALITY_OPTIONS;
   function toTask(item) { return MODEL.toTask(item); }
   function isStage(value) { return MODEL.isStage(value); }
@@ -55,6 +61,8 @@
   function toFileUrl(path) { return MODEL.toFileUrl(path); }
   // P3 (D-298): the isFailureKind / fileStateKey / failureKeyOf / waitPhase
   // delegates moved with their only callers into queue-card.js.
+  // P4B (D-300): the HISTORY_STATES delegate moved likewise, with its only
+  // caller (clearHistory) into queue-task-actions.js.
 
   var choice = { kind: 'video', videoQuality: 'best', audioQuality: 'best', audioFormat: 'auto' };
   var model = { tab: 'all', query: '', sort: 'newest', selected: {} };
@@ -1392,192 +1400,31 @@
   }
 
   // ---- D-87: right-click menu + delete / clear confirmation ---------------
-  var contextTask = null;
-  var pending = { mode: 'delete', ids: [] };
+  // P4B (D-300): the whole action domain (contextTask/pending, the context
+  // menu, the D-116 dialog and requestDelete/performRemoval/clearHistory)
+  // moved into queue-task-actions.js. This file keeps the two single-entry
+  // delegates below (the YTVDLTQueue surface and the card ctx stay
+  // byte-identical) plus the selection helpers the controller's ctx consumes;
+  // the view-state / enqueue-gate wiring remains in installTaskManagement.
 
-  function openContextMenu(task, x, y) {
-    var menu = doc.getElementById('queue-context-menu');
-    if (menu === null) return;
-    contextTask = task;
-    var folder = menu.querySelector('[data-ctx="folder"]');
-    // P3 (D-298): the matrix is owned by queue-card.js (single copy, exported);
-    // the live flag is injected here, never read inside the module.
-    if (folder !== null) setHidden(folder, !global.YTVDLTQueueFeatures.actionsFor(task, live.active).folder);
-    setHidden(menu, false);
-    var width = menu.offsetWidth || 180;
-    var height = menu.offsetHeight || 120;
-    var maxX = Math.max(0, (global.innerWidth || 1280) - width - 8);
-    var maxY = Math.max(0, (global.innerHeight || 800) - height - 8);
-    menu.style.left = Math.min(x, maxX) + 'px';
-    menu.style.top = Math.min(y, maxY) + 'px';
+  /** D-300: single delete entry — the card ctx (`onDelete`) and the
+   *  YTVDLTQueue surface both keep pointing HERE, never straight at the
+   *  controller. */
+  function requestDelete(ids) { return taskActions.requestDelete(ids); }
+
+  /** D-300: same single-entry rule for clear-history. */
+  function clearHistory() { return taskActions.clearHistory(); }
+
+  /** D-300 (ctx.getSelectedIds): the selected ids for the "delete selected"
+   *  button — the controller reads them, the page owns the selection. */
+  function getSelectedIds() {
+    return Object.keys(model.selected).filter(function (id) { return model.selected[id] === true; });
   }
 
-  function closeContextMenu() {
-    var menu = doc.getElementById('queue-context-menu');
-    setHidden(menu, true);
-  }
-
-  function installContextMenu() {
-    var menu = doc.getElementById('queue-context-menu');
-    if (menu !== null) {
-      menu.addEventListener('click', function (event) {
-        var node = event && event.target;
-        var target = node && typeof node.closest === 'function' ? node.closest('[data-ctx]') : null;
-        if (target === null || contextTask === null) return;
-        var action = target.getAttribute('data-ctx');
-        closeContextMenu();
-        if (action === 'delete') { requestDelete([contextTask.id]); return; }
-        if (action === 'folder') { act('folder', contextTask); return; }
-        act('detail', contextTask);
-      });
-    }
-    doc.addEventListener('click', function (event) {
-      if (menu === null) return;
-      if (event && event.target && menu.contains(event.target)) return;
-      closeContextMenu();
-    });
-    doc.addEventListener('keydown', function (event) {
-      if (event && event.key === 'Escape') { closeContextMenu(); closeModal(); }
-    });
-  }
-
-  function setModalText(id, text) {
-    var node = doc.getElementById(id);
-    if (node === null) return;
-    node.removeAttribute('data-i18n');
-    node.textContent = text;
-  }
-
-  /**
-   * D-116: one destructive dialog for every entry point (single card, batch
-   * selection, clear-history).
-   *
-   * The old dialog offered TWO primary buttons — "only the record" and "also
-   * the files" — with the destructive one permanently red. That is a coin flip
-   * next to the mouse, not a decision. Now the default action is always the
-   * safe one and file deletion needs an explicit tick.
-   */
-  function openModal(mode, ids) {
-    pending.mode = mode;
-    pending.ids = ids.slice();
-    var box = doc.getElementById('queue-modal-with-files');
-    var note = doc.getElementById('queue-modal-note');
-    if (mode === 'clear') {
-      setModalText('queue-modal-title', t('queue.clear.title'));
-      setModalText('queue-modal-message', t('queue.clear.message'));
-      setModalText('queue-modal-count', t('queue.delete.count', { n: ids.length }));
-      setModalText('queue-modal-note', t('queue.clear.filesHint'));
-      setHidden(box, false);
-      setHidden(note, false);
-    } else {
-      setModalText('queue-modal-title', t('queue.delete.title'));
-      setModalText('queue-modal-message', t('queue.delete.message'));
-      setModalText('queue-modal-count', t('queue.delete.count', { n: ids.length }));
-      setModalText('queue-modal-note', t('queue.delete.filesHint'));
-      setHidden(box, false);
-      setHidden(note, false);
-    }
-    // D-116: EVERY open starts unticked — a remembered tick is how a user
-    // deletes files they meant to keep on the second pass.
-    if (box !== null) box.checked = false;
-    syncDeleteRisk();
-    setHidden(doc.getElementById('queue-modal'), false);
-  }
-
-  /**
-   * D-116: reflect the tick in the confirm button. The button is the only
-   * element that changes colour, so "blue = records only / red = records AND
-   * files" stays unambiguous in both themes.
-   */
-  function syncDeleteRisk() {
-    var box = doc.getElementById('queue-modal-with-files');
-    var label = doc.getElementById('queue-modal-check');
-    var confirm = doc.getElementById('queue-modal-confirm');
-    var withFiles = box !== null && box.checked === true;
-    if (label !== null) label.setAttribute('data-risk', withFiles ? 'true' : 'false');
-    var risk = doc.getElementById('queue-modal-risk');
-    if (risk !== null) setHidden(risk, !withFiles);
-    if (confirm === null) return;
-    confirm.className = withFiles ? 'danger' : 'primary';
-    confirm.removeAttribute('data-i18n');
-    if (pending.mode === 'clear') {
-      confirm.textContent = t(withFiles ? 'queue.clear.confirmFiles' : 'queue.clear.confirm');
-    } else {
-      confirm.textContent = t(withFiles ? 'queue.delete.confirmFiles' : 'queue.delete.confirm');
-    }
-  }
-
-  function closeModal() {
-    setHidden(doc.getElementById('queue-modal'), true);
-    pending.ids = [];
-    // D-116: never carry the tick to the next dialog.
-    var box = doc.getElementById('queue-modal-with-files');
-    if (box !== null) box.checked = false;
-  }
-
-  function requestDelete(ids) {
-    if (ids.length === 0) { notify(t('queue.notify.noSelection')); return; }
-    if (!live.active) { emit('remove', { id: ids[0] }); return; }
-    openModal('delete', ids);
-  }
-
-  /** Iterate the existing `remove` action; `withFiles` is a main-process flag. */
-  function performRemoval(ids, withFiles) {
-    var done = 0;
-    var failed = 0;
-    var filesMissing = 0;
-    var filesTrashed = 0;
-    var sharedKept = 0;
-    var failureReason = '';
-    var chain = Promise.resolve();
-    ids.forEach(function (id) {
-      chain = chain.then(function () {
-        var payload = { taskId: id, action: 'remove' };
-        if (withFiles) payload.withFiles = true;
-        return call('TASK_ACTION', payload).then(function (result) {
-          if (result && result.ok !== false) {
-            done += 1;
-            if (typeof result.filesMissing === 'number') filesMissing += result.filesMissing;
-            if (typeof result.filesTrashed === 'number') filesTrashed += result.filesTrashed;
-            if (typeof result.sharedSkipped === 'number') sharedKept += result.sharedSkipped;
-          } else {
-            failed += 1;
-            if (failureReason === '') {
-              failureReason = (result && (result.reason || result.message || result.code)) || t('queue.notify.ipc');
-            }
-          }
-        });
-      });
-    });
-    chain.then(function () {
-      pending.ids.forEach(function (id) { delete model.selected[id]; });
-      closeModal();
-      var count = failed + ' / ' + ids.length;
-      if (failed > 0) {
-        // D-120: a REAL filesystem failure says why and how to fall back to
-        // "history only". A missing file is not a failure and never lands here.
-        notify(withFiles
-          ? t('queue.delete.filesFailed', { reason: failureReason || count })
-          : t('queue.status.failed', { reason: failureReason || count }));
-      } else if (sharedKept > 0) {
-        notify(t('queue.delete.filesShared'));
-      } else if (withFiles && filesMissing > 0 && filesTrashed === 0) {
-        notify(t('queue.delete.filesAlreadyGone'));
-      } else if (withFiles) notify(t('queue.status.filesRemoved', { n: done }));
-      else if (pending.mode === 'clear') notify(t('queue.status.cleared'));
-      else notify(t('queue.status.removed', { n: done }));
-      pending.mode = 'delete';
-      refresh(true);
-    });
-  }
-
-  function clearHistory() {
-    var ids = tasks()
-      .filter(function (task) { return HISTORY_STATES.indexOf(task.state) !== -1; })
-      .map(function (task) { return task.id; });
-    if (ids.length === 0) { notify(t('queue.clear.empty')); return; }
-    if (!live.active) { emit('clear-history', null); return; }
-    openModal('clear', ids);
+  /** D-300 (ctx.forgetSelection): drop the just-removed ids from the
+   *  selection — the exact mutation the pre-split performRemoval inlined. */
+  function forgetSelection(ids) {
+    ids.forEach(function (id) { delete model.selected[id]; });
   }
 
   function installTaskManagement() {
@@ -1604,35 +1451,14 @@
         render();
       });
     }
-    var remove = doc.getElementById('queue-delete-selected');
-    if (remove !== null) {
-      remove.addEventListener('click', function () {
-        var ids = Object.keys(model.selected).filter(function (id) { return model.selected[id] === true; });
-        requestDelete(ids);
-      });
-    }
-    var clear = doc.getElementById('queue-clear-history');
-    if (clear !== null) clear.addEventListener('click', clearHistory);
-
-    var cancel = doc.getElementById('queue-modal-cancel');
-    if (cancel !== null) cancel.addEventListener('click', closeModal);
-    var backdrop = doc.getElementById('queue-modal');
-    if (backdrop !== null) {
-      backdrop.addEventListener('click', function (event) {
-        if (event && event.target === backdrop) closeModal();
-      });
-    }
-    // D-116: one confirm button; the checkbox decides whether the artifacts are
-    // recycled too. No second destructive button exists any more.
-    var confirm = doc.getElementById('queue-modal-confirm');
-    if (confirm !== null) {
-      confirm.addEventListener('click', function () {
-        var box = doc.getElementById('queue-modal-with-files');
-        performRemoval(pending.ids, box !== null && box.checked === true);
-      });
-    }
-    var withFilesBox = doc.getElementById('queue-modal-with-files');
-    if (withFilesBox !== null) withFilesBox.addEventListener('change', syncDeleteRisk);
+    // P4B (D-300): the action wiring (delete-selected / clear-history entry
+    // points, the D-116 modal controls and the context menu) lives in
+    // queue-task-actions.js — installed here, where it used to begin. What
+    // remains in this function mutates only page view state (`model.*`) or
+    // the D-239 enqueue gate (the private-mode switch below): element
+    // listeners on disjoint elements, and the boot SETTINGS_GET call keeps
+    // its position, so the net order is unchanged.
+    taskActions.install();
 
     // D-88: private mode is persisted by the host and honoured on window close.
     // D-239: the switch is only "on" once the host confirmed the write — the
@@ -1685,20 +1511,19 @@
         });
       });
     }
-    installContextMenu();
   }
 
   /**
-   * P3 (D-298) + P4A (D-299, 业主裁定): every split module must load before
-   * this file (static <script> order in index.html:
-   * queue-model -> queue-card -> queue-star-prompt -> queue.js). Boot fails
-   * loud (P2 assertPanelsRegistered style): a missing script is a named
-   * error, not an "undefined is not a function" white screen. The factory
-   * globals are checked first; the controller is then created HERE and its
-   * full contract surface is verified before the first paint (the method-set
-   * check from the owner ruling — the factory global itself is never
-   * overwritten, so each module's load-time surface stays stable). Runs
-   * exactly once per boot, never per render.
+   * P3 (D-298) + P4 (D-299/D-300, 业主裁定): every split module must load
+   * before this file (static <script> order in index.html:
+   * queue-model -> queue-card -> queue-star-prompt -> queue-task-actions ->
+   * queue.js). Boot fails loud (P2 assertPanelsRegistered style): a missing
+   * script is a named error, not an "undefined is not a function" white
+   * screen. The factory globals are checked first; each controller is then
+   * created HERE and its full contract surface is verified before the first
+   * paint (the method-set check from the owner ruling — the factory globals
+   * themselves are never overwritten, so each module's load-time surface
+   * stays stable). Runs exactly once per boot, never per render.
    */
   function assertQueueModulesRegistered() {
     var features = global.YTVDLTQueueFeatures;
@@ -1709,11 +1534,16 @@
     if (typeof global.YTVDLTQueueStarPrompt !== 'function') {
       throw new Error('queue-star-prompt.js must load before queue.js: YTVDLTQueueStarPrompt missing');
     }
+    if (typeof global.YTVDLTQueueTaskActions !== 'function') {
+      throw new Error('queue-task-actions.js must load before queue.js: YTVDLTQueueTaskActions missing');
+    }
     var starPrompt = global.YTVDLTQueueStarPrompt({
       doc: doc,
       t: t,
       call: call,
       isLive: isLive,
+      // D-299: the RAW live list (null while unknown) — the busy check must
+      // reason about real data, never the screenshot fixture.
       getTasks: function () { return live.tasks; }
     });
     if (!starPrompt || typeof starPrompt.schedule !== 'function'
@@ -1724,7 +1554,32 @@
       || typeof starPrompt.dispose !== 'function') {
       throw new Error('queue-star-prompt.js must expose schedule/maybeCheck/show/close/state/dispose');
     }
-    return starPrompt;
+    var taskActions = global.YTVDLTQueueTaskActions({
+      doc: doc,
+      t: t,
+      call: call,
+      notify: notify,
+      refresh: refresh,
+      isLive: isLive,
+      emit: emit,
+      // D-300 (方案 A): the PAGE view list (fixture fallback included —
+      // clearHistory counts what the user can see), the page-owned selection
+      // as getters/callbacks, and the page's act() for the context menu.
+      getTasks: tasks,
+      getSelectedIds: getSelectedIds,
+      forgetSelection: forgetSelection,
+      onAction: act
+    });
+    if (!taskActions || typeof taskActions.install !== 'function'
+      || typeof taskActions.openContextMenu !== 'function'
+      || typeof taskActions.requestDelete !== 'function'
+      || typeof taskActions.performRemoval !== 'function'
+      || typeof taskActions.clearHistory !== 'function'
+      || typeof taskActions.state !== 'function'
+      || typeof taskActions.dispose !== 'function') {
+      throw new Error('queue-task-actions.js must expose install/openContextMenu/requestDelete/performRemoval/clearHistory/state/dispose');
+    }
+    return { starPrompt: starPrompt, taskActions: taskActions };
   }
 
   // ---- wiring ----
@@ -1809,6 +1664,15 @@
   setKind(param('kind', 'video') === 'audio' ? 'audio' : 'video');
   installLanguageSwitch();
   installFullscreen();
+  // P4B (D-300): the combined registration check now also verifies
+  // queue-task-actions.js and returns BOTH controllers. The creation point
+  // moved above installTaskManagement because the task-actions controller
+  // owns the action wiring its install() consumes; both factories are
+  // side-effect free, so nothing observable changes. (P4A note: starPrompt
+  // is armed by the first real TASK_LIST reply and mirrored in the exports.)
+  var controllers = assertQueueModulesRegistered();
+  var starPrompt = controllers.starPrompt;
+  var taskActions = controllers.taskActions;
   installTaskManagement();
   restoreView();
   viewReady = true;
@@ -1835,10 +1699,8 @@
   // the mutation and the toolbar refresh; the card mirrors the attribute
   // locally afterwards (refreshToolbar reads no card attribute, so the net
   // order is unchanged).
-  // P4A (D-299): the same combined check now also verifies queue-star-prompt.js
-  // and returns its created controller — armed by the first real TASK_LIST
-  // reply (refresh above) and mirrored for the smoke driver in the exports.
-  var starPrompt = assertQueueModulesRegistered();
+  // P4B (D-300): the card's context-menu hop now goes through the controller
+  // (`onDelete` stays on the page-level delegate — single entry for both).
   var queueCard = global.YTVDLTQueueFeatures.card({
     doc: doc,
     t: t,
@@ -1851,7 +1713,7 @@
       else delete model.selected[id];
       refreshToolbar();
     },
-    onContextMenu: openContextMenu,
+    onContextMenu: taskActions.openContextMenu,
     isLive: function () { return live.active; },
     cardText: cardText
   });

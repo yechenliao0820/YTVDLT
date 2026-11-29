@@ -235,6 +235,9 @@ beforeAll(async () => {
   // P4A (D-299)：星标引导控制器在卡片渲染器与页面之间装载（与 index.html
   // 同序），挂独立顶层全局 YTVDLTQueueStarPrompt；boot 注册检查依赖它先行。
   await loadUiModule('pages/queue/queue-star-prompt.js', globals);
+  // P4B (D-300)：任务操作控制器在星标引导控制器与页面之间装载（与
+  // index.html 同序），挂独立顶层全局 YTVDLTQueueTaskActions。
+  await loadUiModule('pages/queue/queue-task-actions.js', globals);
   await loadUiModule('pages/queue/queue.js', globals);
   queue = win().YTVDLTQueue;
   harnessBridge = win().ytvdltBridge;

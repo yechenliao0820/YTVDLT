@@ -48,6 +48,10 @@ const MODULES: string[] = [
   // namespace entry: the per-module boot assertion below reads top-level
   // keys, and a shared surface would let a broken module pass unseen).
   'pages/queue/queue-star-prompt.js',
+  // P4B (D-300): the task-action controller loads between the star-prompt
+  // controller and the page — same order as index.html, same independent
+  // top-level `YTVDLTQueueTaskActions` factory global.
+  'pages/queue/queue-task-actions.js',
   'pages/queue/queue.js',
   'pages/queue/playlist-batch.js',
   // P2 (D-297): the settings page loads its five panels BEFORE settings.js —
@@ -212,5 +216,52 @@ describe('P4A (D-299) · queue-star-prompt.js contract guards', () => {
     expect(source, 'the star prompt reasons about the RAW live list via ctx.getTasks')
       .not.toContain('model.selected');
     expect(source).toContain('YTVDLTQueueStarPrompt');
+  });
+});
+
+describe('P4B (D-300) · queue-task-actions.js contract guards', () => {
+  it('exposes the independent top-level factory before queue.js boots', () => {
+    const factory = (globals?.window as any)?.YTVDLTQueueTaskActions;
+    expect(typeof factory, 'createTaskActions factory must be registered on its own top-level global')
+      .toBe('function');
+  });
+
+  it('returns the full controller contract: install/openContextMenu/closeContextMenu/requestDelete/performRemoval/clearHistory/state/dispose', () => {
+    const factory = (globals?.window as any)?.YTVDLTQueueTaskActions;
+    const noop = () => undefined;
+    // The factory is side-effect free: creating an instance with stubs only
+    // closes over the ctx and returns the method set (no DOM, no listeners).
+    const controller = factory({
+      doc: {},
+      t: (key: string) => key,
+      call: () => Promise.resolve({}),
+      notify: noop,
+      refresh: noop,
+      isLive: () => false,
+      emit: noop,
+      getTasks: () => [],
+      getSelectedIds: () => [],
+      forgetSelection: noop,
+      onAction: noop,
+    });
+    for (const method of [
+      'install', 'openContextMenu', 'closeContextMenu', 'requestDelete',
+      'performRemoval', 'clearHistory', 'state', 'dispose',
+    ] as const) {
+      expect(typeof controller[method], `controller.${method} must be a function`).toBe('function');
+    }
+    expect(controller.state()).toEqual({ contextTask: null, pending: { mode: 'delete', ids: [] } });
+    // dispose() without a prior install() removes nothing and must not throw.
+    expect(() => controller.dispose()).not.toThrow();
+  });
+
+  it('never reads the page state: no model.selected / live.active / privateModePending in its source', () => {
+    const source = readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-task-actions.js'), 'utf8');
+    expect(source, 'selection must go through ctx.getSelectedIds/forgetSelection')
+      .not.toContain('model.selected');
+    expect(source, 'the live flag must come from ctx.isLive').not.toContain('live.active');
+    expect(source, 'the enqueue gate is page state (D-239) and stays in queue.js')
+      .not.toContain('privateModePending');
+    expect(source).toContain('YTVDLTQueueTaskActions');
   });
 });
