@@ -548,6 +548,9 @@ const M3_TEST_FILE_MAP = {
   'artifact-acceptance.test.ts': ['A-D184', 'A-D306'],
   'task-queue-copy-suffix.test.ts': ['A-D306'],
   'subtitle-ownership.test.ts': ['A-D131', 'A-D306'],
+  // P8 8B (D-307): thumbnail-cache's pure index DTO layer + report shapes.
+  'thumbnail-index.test.ts': ['A-D307'],
+  'thumbnail-report.test.ts': ['A-D307'],
   'artifact-containment-actions.test.ts': ['A-D184'],
   'ui-module-load-smoke.test.ts': ['A-D187'],
   // A-D187 的静态半边：HTML 引用的本地 script/href 必须存在（不构建、不起浏览器）。
@@ -1487,6 +1490,12 @@ const M5_ASSERTIONS = [
   // D-209 roots fail-closed + 回收失败/零移除不改产物）；有状态边（logSink 写、
   // transition、claims/records 字段）全部留在 TaskQueue，行为由既有套件钉死。
   { id: 'A-D306', layer: 'L0', subject: 'P8 8A task-queue 纯函数抽取：artifact-acceptance / copy-suffix / subtitle-ownership 三核各自直测（验收门判定、副本命名队列策略、字幕归属校验），TaskQueue 行为套件零断言改动', tests: ['task-queue-copy-suffix', 'artifact-acceptance', 'subtitle-ownership'], needs: ['vitest'], evidence: ['reports/vitest-results.json::task-queue-copy-suffix.test.ts,artifact-acceptance.test.ts,subtitle-ownership.test.ts', 'packages/core/src/task-queue/{artifact-acceptance,copy-suffix,subtitle-ownership}.ts', 'docs/DECISIONS.md::D-306'] },
+  // P8 8B（D-307）：thumbnail-cache 的纯 index DTO 层（D-103/D-276 解析与元素级
+  // 隔离、isSafeCacheName 回收站名守卫、图像签名嗅探）与报告形状（D-258 记账恒等
+  // 的 purge 报告 + prune 空报告工厂）独立成模块并各配单测；缓存状态机
+  // （index/byTask/failedUntil、write chain、prune/purge passes）零移动，行为由
+  // 既有 thumbnail-cache 套件钉死。
+  { id: 'A-D307', layer: 'L0', subject: 'P8 8B thumbnail-cache 纯函数抽取：thumbnail-index（parseIndex 顶层抛错备份 / 元素级隔离 / 字段兜底、isSafeCacheName 只放行缓存图名、signatureOf 图像签名）与 thumbnail-report（emptyReport 零值形状、D-258 记账恒等示例）各自直测', tests: ['thumbnail-index', 'thumbnail-report'], needs: ['vitest'], evidence: ['reports/vitest-results.json::thumbnail-index.test.ts,thumbnail-report.test.ts', 'apps/desktop/src/main/{thumbnail-index,thumbnail-report}.ts', 'docs/DECISIONS.md::D-307'] },
   // D-247 · 外部在线审计：菜单「退出」/Alt+F4 不检查活跃下载——退出直接结束
   // 进程，yt-dlp 子进程变孤儿继续跑。修复后：真退出（before-quit 首段）先经
   // TaskQueue 公开 cancel API 取消在跑/排队任务，再有界等待（总预算 5s）队列

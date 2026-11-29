@@ -84,6 +84,18 @@ import type { HttpPort } from '@ytvdlt/shared';
 import { isPublicHttpsUrl } from './adapters/http-policy.js';
 import { upgradeThumbnailUrl } from './thumbnail-url.js';
 import {
+  emptyIndex, isSafeCacheName, parseIndex, signatureOf, INDEX_NAME,
+  type IndexFile,
+} from './thumbnail-index.js';
+import {
+  emptyReport, type ThumbnailCoverPurgeReport, type ThumbnailPruneReport,
+} from './thumbnail-report.js';
+
+// P8 8B (D-307): the index DTO layer and the report shapes moved to
+// thumbnail-index.ts / thumbnail-report.ts; the types stay importable from
+// this module so every existing consumer keeps its import path.
+export type { ThumbnailCoverPurgeReport, ThumbnailPruneReport } from './thumbnail-report.js';
+import {
   coverNamesOwnedOnlyBy, isMissingFileError,
   normalizeThumbnailCachePolicy, planThumbnailPrune,
   type ThumbnailCacheEntry, type ThumbnailCachePolicy, type ILogger,
@@ -166,56 +178,6 @@ export interface ThumbnailCacheStatus {
   readonly recycleBinAvailable: boolean;
 }
 
-export interface ThumbnailPruneReport {
-  readonly ok: boolean;
-  readonly reason: string;
-  readonly filesBefore: number;
-  readonly bytesBefore: number;
-  readonly filesAfter: number;
-  readonly bytesAfter: number;
-  readonly freedBytes: number;
-  readonly removed: number;
-  readonly failed: number;
-  readonly removedByReason: Readonly<Record<'purge-pending' | 'lost-reference' | 'expired' | 'over-budget', number>>;
-  readonly truncated: boolean;
-  readonly lastPrunedAt: string | null;
-}
-
-/**
- * What `purgeCovers()` reports to the caller (the close / quit path). The
- * accounting is complete (D-258): every name the exclusivity rule identified
- * is either recycled, honestly reported as still owed, kept because a
- * reference appeared after the proof, or deferred to the next prune pass —
- * `marked === removed + failed + keptReferenced + deferred` always holds.
- */
-export interface ThumbnailCoverPurgeReport {
-  /** Cover names the exclusivity rule identified for the given task ids. */
-  readonly marked: number;
-  /** Names actually handed to the recycle bin in this pass. */
-  readonly removed: number;
-  /**
-   * Names that still owe a recycle after this pass because THIS pass could not
-   * do it: the recycle-bin port was absent, a trash call failed / refused, or
-   * (D-258) the `purgePending` marker could not be written so the deletion was
-   * skipped. They stay in the index for the next prune pass — bytes are never
-   * touched without their marker.
-   */
-  readonly failed: number;
-  /**
-   * D-258: names skipped at DELETE time because a reference outside the purge
-   * appeared after the exclusivity proof (another task or a live task
-   * re-ensured the cover). Their stale marker is cleared and the regular
-   * retention rules own them again.
-   */
-  readonly keptReferenced: number;
-  /**
-   * D-258: names beyond this pass's `pruneBatch` cap. They stay marked and the
-   * next prune pass (boot included, switch-independent) continues the recycle —
-   * the same truncate semantics as `planThumbnailPrune`.
-   */
-  readonly deferred: number;
-}
-
 /**
  * Options for `ensure()` (D-267).
  */
@@ -272,8 +234,6 @@ export interface ThumbnailCache {
 }
 
 const DEFAULT_MAX_BYTES = 6 * 1024 * 1024;
-const INDEX_NAME = 'index.json';
-const IMAGE_EXTENSIONS: readonly string[] = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
 const CANDIDATE_EXTENSIONS: readonly string[] = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
 const AUTO_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const TOUCH_INTERVAL_MS = 60 * 1000;
@@ -284,125 +244,6 @@ const TOUCH_INTERVAL_MS = 60 * 1000;
  * re-hit the network for the whole download.
  */
 const FAILED_RETRY_MS = 5 * 60 * 1000;
-
-interface IndexEntry {
-  bytes: number;
-  lastUsedAt: number;
-  taskIds: string[];
-  /** Disk scan found this file but no index record (pre-D-103 cache). */
-  untracked?: boolean;
-  /**
-   * D-252: a private-mode close proved this entry is owned only by tasks the
-   * purge removed. Pure boolean, no private data — but it makes the next prune
-   * pass recycle the file even with the auto-clean switch off.
-   */
-  purgePending?: true;
-  /**
-   * D-267: the `purgePending` mark above came from the
-   * private-ensure PRE-mark (`ensure(..., { privateCover: true })`), not from
-   * a close-time purge proof. Sticky: a plain ensure must not clear the mark
-   * (privacy outranks the cache lifecycle — the live guard protects the file
-   * while referenced, and once unreferenced it recycles regardless of the
-   * switch). Lifted only when a prune pass really removes the entry. Pure
-   * boolean, no private data. A CLOSE-time mark (D-252) never sets this and
-   * keeps its "live re-attach clears it" semantics unchanged.
-   */
-  purgeSticky?: true;
-}
-
-interface IndexFile {
-  version: 1;
-  entries: Record<string, IndexEntry>;
-  lastPrunedAt: string | null;
-}
-
-interface ImageSignature {
-  readonly ext: string;
-  readonly test: (bytes: Uint8Array) => boolean;
-}
-
-const SIGNATURES: readonly ImageSignature[] = [
-  { ext: 'jpg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  { ext: 'png', test: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
-  {
-    ext: 'webp',
-    test: (b) => b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46
-      && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50,
-  },
-  { ext: 'gif', test: (b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 },
-];
-
-function signatureOf(bytes: Uint8Array): string | null {
-  if (bytes.length < 12) return null;
-  for (const signature of SIGNATURES) {
-    if (signature.test(bytes)) return signature.ext;
-  }
-  return null;
-}
-
-function emptyIndex(): IndexFile {
-  return { version: 1, entries: {}, lastPrunedAt: null };
-}
-
-/**
- * Only cache images inside `dir` may ever be passed to the trash port. A video
- * file, a path traversal or a sibling directory can never satisfy this test.
- */
-function isSafeCacheName(name: string): boolean {
-  if (!/^[A-Za-z0-9._-]+$/.test(name) || name === INDEX_NAME) return false;
-  const dot = name.lastIndexOf('.');
-  if (dot <= 0) return false;
-  return IMAGE_EXTENSIONS.includes(name.slice(dot + 1).toLowerCase());
-}
-
-function parseIndex(raw: string): IndexFile {
-  const parsed: unknown = JSON.parse(raw);
-  // D-276: a TOP-LEVEL unusable file (unparsable JSON, or JSON that is not an
-  // object) must reach the caller as a failure so the raw bytes get backed up
-  // before recovery — silently returning an empty index here was exactly the
-  // "markers evaporated without a trace" path. Per-ENTRY problems below stay
-  // quarantined: one malformed entry never poisons the rest of the file.
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('thumbnail index: not a JSON object');
-  }
-  const record = parsed as Record<string, unknown>;
-  const rawEntries = record['entries'];
-  const entries: Record<string, IndexEntry> = {};
-  if (rawEntries !== null && typeof rawEntries === 'object' && !Array.isArray(rawEntries)) {
-    for (const [name, value] of Object.entries(rawEntries as Record<string, unknown>)) {
-      if (!isSafeCacheName(name) || value === null || typeof value !== 'object') continue;
-      const item = value as Record<string, unknown>;
-      const bytes = typeof item['bytes'] === 'number' && Number.isFinite(item['bytes']) ? item['bytes'] : 0;
-      const lastUsedAt = typeof item['lastUsedAt'] === 'number' && Number.isFinite(item['lastUsedAt'])
-        ? item['lastUsedAt'] : Date.now();
-      const taskIds = Array.isArray(item['taskIds'])
-        ? item['taskIds'].filter((id): id is string => typeof id === 'string') : [];
-      entries[name] = {
-        bytes: Math.max(0, bytes),
-        lastUsedAt,
-        taskIds,
-        ...(item['untracked'] === true ? { untracked: true } : {}),
-        ...(item['purgePending'] === true ? { purgePending: true } : {}),
-        ...(item['purgeSticky'] === true ? { purgeSticky: true } : {}),
-      };
-    }
-  }
-  return {
-    version: 1,
-    entries,
-    lastPrunedAt: typeof record['lastPrunedAt'] === 'string' ? record['lastPrunedAt'] : null,
-  };
-}
-
-function emptyReport(reason: string, lastPrunedAt: string | null): ThumbnailPruneReport {
-  return {
-    ok: false, reason,
-    filesBefore: 0, bytesBefore: 0, filesAfter: 0, bytesAfter: 0, freedBytes: 0,
-    removed: 0, failed: 0,
-    removedByReason: { 'purge-pending': 0, 'lost-reference': 0, expired: 0, 'over-budget': 0 },
-    truncated: false, lastPrunedAt,
-  };
-}
 
 export function createThumbnailCache(options: ThumbnailCacheOptions): ThumbnailCache {
   const { dir, http, logger } = options;

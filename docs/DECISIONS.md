@@ -3233,3 +3233,13 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 边界 | 只动 task-queue.ts + 三个新模块 + barrel + 新测试三文件 + acceptance 登记 + 预算/手册/ARCHITECTURE 对账；TaskQueueDeps 接口、类状态机、ports 契约零改动；不加依赖。 |
 | 验证 | core 包 tsc 单独过；`verify:quick` **7/7**（file-size 0 violations）；全量 unit+contract **179 文件 / 3212 过 / 6 skipped / 0 failed**（+3 文件 / +33 例全过；既有 task-queue-containment / subtitle-discard / copy-suffix 套件零断言改动钉死行为等价）；integration **13 文件 / 43 过 / 0 failed**。 |
 | 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（纯 core 重构、UI 零接触——P0 §6）；`nextCopySuffix`/`applyCopySuffix` 原语本身仍由既有 `copy-suffix.test.ts` 覆盖（path-resolver 层，本批不触碰）。 |
+
+## D-307 · 2026-11-29 · P8B thumbnail-cache 纯函数抽取：thumbnail-index（index DTO 层）+ thumbnail-report（报告形状）（业主任务书 P8 批次 8B，行为等价）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | `thumbnail-cache.ts` 1227 行（exempt 基线），`index.json` 的解析/校验/DTO（IndexEntry/IndexFile/parseIndex/isSafeCacheName/signatureOf/emptyIndex）与报告形状（ThumbnailPruneReport/ThumbnailCoverPurgeReport/emptyReport）内联在缓存状态机文件里；业主 8B 任务书：拆 `thumbnail-index.ts`（parse/validate/index DTO）与 `thumbnail-report.ts`（报告形状），不拆缓存状态机、不移动 index/byTask/failedUntil、旧导出保留、新纯函数写单测、文件预算下降。 |
+| 决策 | ① `thumbnail-index.ts`（129 行）：`INDEX_NAME`/`IMAGE_EXTENSIONS` + `IndexEntry`/`IndexFile` DTO + `parseIndex`（D-276 顶层不可用整文件抛错→字节级备份、元素级隔离逐条丢弃、字段级兜底 bytes/lastUsedAt/taskIds/三旗标逐字保持）+ `isSafeCacheName`（唯一可进回收站的缓存图名守卫）+ `signatureOf`/`SIGNATURES`（jpg/png/webp/gif 魔数嗅探）+ `emptyIndex`——零状态纯层。② `thumbnail-report.ts`（70 行）：`ThumbnailPruneReport` + `ThumbnailCoverPurgeReport`（D-258 记账恒等 `marked === removed+failed+keptReferenced+deferred` 随类型迁）+ `emptyReport` 工厂；**thumbnail-cache.ts `export type { … } from './thumbnail-report.js'` 再导出**——m5-channels 等旧导入路径零改动（外部消费方仅此一处，已核实）。③ 缓存状态机零移动：`index`/`byTask`/`failedUntil`/`forgottenTasks`/write chain/冷却/prune/purge passes 全留原处，只改为 import 消费（`signatureOf`×1、`isSafeCacheName`×3、`emptyIndex`×4、`parseIndex`×1、`emptyReport`×1、`INDEX_NAME`×1、`IndexFile` 类型×4）；`CANDIDATE_EXTENSIONS`/`DEFAULT_MAX_BYTES` 等状态机常量留守。④ 新测试两文件直测纯层：`thumbnail-index.test.ts`（8 例：合法往返、五种顶层不可用抛错、八种坏条目隔离、字段兜底含 Date.now 回退、entries 容器降级、名守卫 13 例、签名嗅探 6 例）/ `thumbnail-report.test.ts`（2 例：emptyReport 全零形状、D-258 恒等示例）；acceptance 登记两文件 + 新断言 A-D307。⑤ 预算：thumbnail-cache.ts exempt 基线 **1227→1068**（文件预算下降，exempt 理由注明 P8 8B 迁出）；新文件登记 129/70。 |
+| 边界 | 只动 thumbnail-cache.ts + 两个新模块 + 两个新测试文件 + acceptance 登记 + 预算/手册/ARCHITECTURE 对账；ThumbnailCache 接口、createThumbnailCache 状态机、m5-channels 消费方零改动；不加依赖。 |
+| 验证 | desktop 包 tsc 单独过；`verify:quick` **7/7**；全量 unit+contract **181 文件 / 3225 过 / 6 skipped / 0 failed**（+2 文件 / +13 例；既有 thumbnail-cache 套件零断言改动钉死行为等价）；integration **13 文件 / 43 过 / 0 failed**。 |
+| 未覆盖 | 打包版真机未复验（铁律 9）；e2e 未跑（主进程重构、UI 零接触——P0 §6）；缓存策略纯规则仍由 `core/src/thumbnail-cache-policy/` 既有覆盖（本批不触碰）。 |

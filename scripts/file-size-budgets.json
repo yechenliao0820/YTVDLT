@@ -12,8 +12,8 @@
       "reason": "bilingual dictionary (zh/en key catalogue must stay in lockstep, D-100); splitting by page would break the shared-key test"
     },
     "apps/desktop/src/main/thumbnail-cache.ts": {
-      "baseline": 1227,
-      "reason": "thumbnail cache state machine: index persistence, purge marks and cooldown rules are one lifecycle (D-103/D-252/D-258/D-267)"
+      "baseline": 1068,
+      "reason": "thumbnail cache state machine: index persistence, purge marks and cooldown rules are one lifecycle (D-103/D-252/D-258/D-267); P8 8B (D-307) moved the pure index DTO layer (thumbnail-index.ts) and the report shapes (thumbnail-report.ts) out"
     },
     "packages/engine-ytdlp/src/yt-dlp-engine.ts": {
       "baseline": 987,
@@ -44,6 +44,8 @@
     "apps/desktop/src/main/m4-intake-playlist.ts": 213,
     "apps/desktop/src/main/m4-intake-txt.ts": 121,
     "apps/desktop/src/main/bootstrap.ts": 763,
+    "apps/desktop/src/main/thumbnail-index.ts": 129,
+    "apps/desktop/src/main/thumbnail-report.ts": 70,
     "packages/core/src/task-queue/artifact-acceptance.ts": 77,
     "packages/core/src/task-queue/copy-suffix.ts": 274,
     "packages/core/src/task-queue/subtitle-ownership.ts": 100,

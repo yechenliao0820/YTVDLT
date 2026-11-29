@@ -35,7 +35,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | 更新面板 | `ui/src/updates/update-dialog.js`（live-only） | 状态只读 `APP_UPDATE_STATUS` 纯内存轮询，不加主进程推送 |
 | TaskQueue 状态机 | `core/src/task-queue/task-queue.ts`（唯一可变字段 owner） | 纯函数在 `{concurrency, snapshot-projection, history-entry, app-error}.ts` + `{artifact-acceptance, copy-suffix, subtitle-ownership}.ts`（P8 8A D-306） |
 | 字幕规划与清理 | `core/src/subtitle-planner/` + `task-queue.ts`（清理分支） | 选择规则在 `ui/src/dialogs/subtitle-picker.js`（未拆，D-225） |
-| 缩略图缓存 | `main/thumbnail-cache.ts`（index / 冷却 / purge / 预标记） | 纯策略在 `core/src/thumbnail-cache-policy/` |
+| 缩略图缓存 | `main/thumbnail-cache.ts`（index / 冷却 / purge / 预标记） | 纯策略在 `core/src/thumbnail-cache-policy/`；index DTO 层与报告形状在 `main/{thumbnail-index,thumbnail-report}.ts`（P8 8B D-307） |
 | 应用更新状态机 | `main/app-update-service.ts`（check / download / verify / install） | 纯规则在 `core/src/app-update/`；清理在 `app-update-cleanup.ts`；等待器在 `installer-waiter.ts` |
 | 私有关窗清理 | `startup/shutdown.ts::clearPrivateHistory`（P7 D-305 起；可变引用 `refs` 留 electron-entry 显式传递）→ `core private-cleanup.ts` | 封面回收 + 记录移除 + `onRemoved` temp 回收（D-252/D-292） |
 
