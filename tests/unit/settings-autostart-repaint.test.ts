@@ -7,43 +7,79 @@ import { describe, expect, it } from 'vitest';
  * SETTINGS_GET snapshot (`autostart`), but the settings page only repainted
  * theme / paths / the two update switches from it — the checkbox stayed at its
  * `__YTVDLT_SETTINGS__` fallback, which the packaged app never injects. This
- * drives the SAME source slice the page runs and asserts the checkbox follows
+ * drives the SAME source slices the page runs and asserts the checkbox follows
  * the snapshot. Live-only by construction: without a bridge the callback never
  * runs, so the frozen static baselines are untouched.
+ *
+ * P2 (D-297): the snapshot repaint split with its panels — settings.js keeps
+ * paintTheme + the autostart checkbox and fans the snapshot out to the panels
+ * via `ctx.notify`; each panel owns its `repaint…OnSnapshot` handler. The
+ * harness below therefore runs FOUR slices against ONE shared context (the
+ * same handlers, registered in the page's install order), so every assertion
+ * from the pre-split file is preserved verbatim.
  */
 // Handbook pit 33 / D-158: windows-latest checks sources out with CRLF
 // (.gitattributes pins *.mjs only), and the multi-line endMarker below spans
 // lines — a `\n` marker never matches a `\r\n` file, so the slice collapses
 // and every case in this file would fail on CI only. Normalize at the input
 // boundary; the assertions themselves are untouched.
-const source = readFileSync('packages/ui/src/pages/settings/settings.js', 'utf8').replace(/\r\n/g, '\n');
+const settingsSource = readFileSync('packages/ui/src/pages/settings/settings.js', 'utf8').replace(/\r\n/g, '\n');
+const panelSource = (name: string): string =>
+  readFileSync(`packages/ui/src/pages/settings/panels/${name}`, 'utf8').replace(/\r\n/g, '\n');
 
 function harness(snapshot: unknown, initial: { autostart: boolean; appAuto: boolean; engineAuto: boolean }) {
   const autostart = { checked: initial.autostart };
   const appAuto = { checked: initial.appAuto };
   const engineAuto = { checked: initial.engineAuto };
   // D-286: the snapshot callback now also repaints the installer-cleanup
-  // switch. This harness runs a SLICE of settings.js, so every local the slice
-  // touches has to exist in the context — a missing one aborts the callback
-  // and silently keeps the defaults (exactly what happened before this line).
+  // switch. This harness runs SLICES of settings.js and the panels, so every
+  // local a slice touches has to exist in the context — a missing one aborts
+  // the callback and silently keeps the defaults (exactly what happened
+  // before the D-286 line).
   const cleanupAuto = { checked: true };
   const paintedPaths: unknown[] = [];
   let themePaints = 0;
+  const nodes: Record<string, { checked: boolean }> = {
+    'settings-app-auto': appAuto,
+    'settings-update-cleanup': cleanupAuto,
+    'settings-engine-auto': engineAuto,
+  };
+  const snapshotHandlers: Array<(value: unknown) => void> = [];
   const context: Record<string, unknown> = {
     invokeBridge: () => (snapshot === undefined ? null : Promise.resolve(snapshot)),
     paintTheme: () => { themePaints += 1; },
     paintPaths: (value: unknown) => { paintedPaths.push(value); },
-    appAuto,
-    engineAuto,
     autostart,
-    cleanupAuto,
+    snapshotHandlers,
+    doc: { getElementById: (id: string) => nodes[id] ?? null },
   };
-  const start = source.indexOf('var pendingSettings = invokeBridge');
+  // settings.js: the page-level callback — paintTheme + autostart + fan-out.
+  const start = settingsSource.indexOf('var pendingSettings = invokeBridge');
   const endMarker = '}).catch(function () { /* keep the defaults */ });\n    }';
-  const end = source.indexOf(endMarker, start) + endMarker.length;
+  const end = settingsSource.indexOf(endMarker, start) + endMarker.length;
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
-  runInNewContext(source.slice(start, end), context);
+  runInNewContext(settingsSource.slice(start, end), context);
+  // The three panels: their `repaint…OnSnapshot` handlers, sliced out of the
+  // factory (each is self-contained: it re-reads its own nodes from `doc`).
+  const handlerEndMarker = '    /* --- wiring (P2 D-297)';
+  for (const [name, panel] of [
+    ['paths-panel.js', panelSource('paths-panel.js')],
+    ['engine-panel.js', panelSource('engine-panel.js')],
+    ['app-update-panel.js', panelSource('app-update-panel.js')],
+  ] as const) {
+    const handlerStart = panel.indexOf('function repaint');
+    const handlerEnd = panel.indexOf(handlerEndMarker, handlerStart);
+    expect(handlerStart, `${name} must define its snapshot handler`).toBeGreaterThan(-1);
+    expect(handlerEnd, `${name} handler slice end marker`).toBeGreaterThan(handlerStart);
+    runInNewContext(panel.slice(handlerStart, handlerEnd), context);
+  }
+  // P2 install order: paths → engine → appUpdate (cache/template register none).
+  snapshotHandlers.push(
+    context.repaintPathsOnSnapshot as (value: unknown) => void,
+    context.repaintEngineSwitchOnSnapshot as (value: unknown) => void,
+    context.repaintUpdateSwitchesOnSnapshot as (value: unknown) => void,
+  );
   return { autostart, appAuto, engineAuto, cleanupAuto, paintedPaths, themePaints: () => themePaints };
 }
 

@@ -46,6 +46,7 @@ const MESSAGES: Record<string, string> = {
   'settings.paths.failed': '无法保存：{reason}',
   'settings.cache.filesUnit': '{n} 个',
   'settings.cache.offline': '离线：未连接主进程，无法读取缓存',
+  'settings.offlineCheck': '离线：未连接主进程，无法检查更新',
   'settings.cache.unavailable': '此构建未启用封面缓存',
   'settings.cache.hint': '仅清理封面图片；被下载任务使用的封面不会删除，文件移入回收站可还原。',
   'settings.cache.pruning': '正在清理…',
@@ -136,7 +137,16 @@ beforeAll(async () => {
         },
       },
       YTVDLTAppVersion: { query: () => '9.9.9' },
-      YTVDLT_I18N: { DEFAULT_LOCALE: 'zh-CN', MESSAGES: { 'zh-CN': MESSAGES } },
+      YTVDLT_I18N: {
+        DEFAULT_LOCALE: 'zh-CN',
+        MESSAGES: {
+          'zh-CN': MESSAGES,
+          // P2 (D-297): the language-switch case flips the page to `en` and
+          // asserts the offline copy follows; the real catalogue has both
+          // tables, so the stub mirrors the keys those assertions read.
+          'en': { 'settings.offlineCheck': 'Offline: main process not connected' },
+        },
+      },
       YTVDLT: { shell: { boot: (map: Record<string, () => void>) => { bootShellCalls.push(map); } } },
       ResizeObserver: ResizeObserverStub,
     },
@@ -150,6 +160,14 @@ beforeAll(async () => {
   buildDom();
   patchDocumentLookups();
 
+  // P2 (D-297): the page loads its five panels BEFORE settings.js — same
+  // order as index.html — and settings.js installs them from the shared
+  // `YTVDLTSettingsPanels` registry during boot.
+  await loadUiModule('pages/settings/panels/app-update-panel.js', globals);
+  await loadUiModule('pages/settings/panels/cache-panel.js', globals);
+  await loadUiModule('pages/settings/panels/template-panel.js', globals);
+  await loadUiModule('pages/settings/panels/paths-panel.js', globals);
+  await loadUiModule('pages/settings/panels/engine-panel.js', globals);
   await loadUiModule('pages/settings/settings.js', globals);
   settings = globals.attached.YTVDLTSettings;
   // SETTINGS_GET 快照故意挂起：先抓“注入兜底”下的 autostart 初值，再放行快照。

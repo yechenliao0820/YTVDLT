@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
-const source = readFileSync('packages/ui/src/pages/settings/settings.js', 'utf8');
+/**
+ * P2 (D-297): the app-update panel moved verbatim from settings.js into
+ * `panels/app-update-panel.js` — the slices below follow the code; every
+ * assertion is unchanged. The slice runs OUTSIDE the panel factory, so the
+ * context still supplies the collaborators the factory header would bind
+ * (doc / t / setHidden / invokeBridge), exactly as before the split.
+ */
+const source = readFileSync('packages/ui/src/pages/settings/panels/app-update-panel.js', 'utf8');
 
 function harness(phase: string, ok = true) {
   const nodes = new Map<string, any>();
@@ -29,8 +36,8 @@ function harness(phase: string, ok = true) {
       return new Promise((resolve) => { complete = resolve; });
     },
   };
-  const section = source.slice(source.indexOf('  var APP_CHANNELS'), source.indexOf('  /* --- 0.2.1 (D-98)'));
-  const wire = source.slice(source.indexOf("    var appCheck ="), source.indexOf("    var appPage ="));
+  const section = source.slice(source.indexOf('    var APP_CHANNELS'), source.indexOf('    /* --- wiring (P2 D-297)'));
+  const wire = source.slice(source.indexOf('      var appCheck ='), source.indexOf('      var appPage ='));
   runInNewContext(section + '\n' + wire + '\nthis.paint = paintApp;', context);
   context.paint(state);
   return { calls, button: node('settings-app-update'), status: node('settings-app-state'),

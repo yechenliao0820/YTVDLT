@@ -43,14 +43,24 @@ const NODE_VERSION = 'v24.22.2';
 const NODE_ZIP_URL = `https://nodejs.org/dist/${NODE_TAG}/node-${NODE_TAG}-win-x64.zip`;
 const NODE_ZIP_ENTRY = `node-${NODE_TAG}-win-x64/node.exe`;
 
-const FFMPEG_TAG = 'latest';
-const FFMPEG_ASSET = 'ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip';
-const FFMPEG_URL = `https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_TAG}/${FFMPEG_ASSET}`;
-const FFMPEG_FALLBACK_TAG = 'autobuild-2026-11-04-12-51';
-const FFMPEG_FALLBACK_ASSET = 'ffmpeg-n9.0.2-47-gb204e94e90-win64-lgpl-shared-9.0.zip';
-const FFMPEG_FALLBACK_URL = `https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_FALLBACK_TAG}/${FFMPEG_FALLBACK_ASSET}`;
-const FFMPEG_EXPECTED_SIZE = 76_568_576;
-const FFMPEG_FALLBACK_SIZE = 76_577_144;
+// D-312: BtbN/FFmpeg-Builds was transferred to the FFmpeg-Builds org (old-slug
+// release asset URLs now 404) AND renamed its builds (n9.0 dropped; master
+// unversioned + n8.1/n9.1 version lines). A static asset name can never be
+// trusted here: the release tag is rolling (assets are re-uploaded, sizes
+// drift) and dated autobuild pins get pruned upstream within weeks. The
+// fetcher therefore resolves the asset LIVE from the release asset list
+// (exact pin first, then any current version-line/master shared build) and
+// takes the byte size straight from the API; the pinned URL/size below is
+// only the offline fallback, and a size mismatch falls back to a
+// bounds-checked download instead of failing.
+const FFMPEG_REPO = 'FFmpeg-Builds/FFmpeg-Builds';
+const FFMPEG_LATEST_API = `https://api.github.com/repos/${FFMPEG_REPO}/releases/tags/latest`;
+const FFMPEG_LATEST_BASE = `https://github.com/${FFMPEG_REPO}/releases/download/latest`;
+const FFMPEG_PINNED_ASSET = 'ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip';
+const FFMPEG_PINNED_SIZE = 82_785_738;
+const FFMPEG_ASSET_PATTERN = /^ffmpeg-(?:n\d+\.\d+-latest|master-latest)-win64-lgpl-shared(?:-\d+\.\d+)?\.zip$/;
+const FFMPEG_SIZE_MIN = 50_000_000;
+const FFMPEG_SIZE_MAX = 150_000_000;
 
 function log(...args) { console.log(...args); }
 function fail(message) { console.error(`[fetch-runtime] ERROR: ${message}`); process.exitCode = 3; }
@@ -79,7 +89,7 @@ async function resolveLatestRelease() {
   try {
     const { stdout } = await execFileAsync(
       process.execPath,
-      ['-e', `fetch('https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest',{headers:{'User-Agent':'YTVDLT-M1'}}).then(r=>r.json()).then(j=>process.stdout.write(JSON.stringify({tag:j.tag_name,published:j.published_at,name:j.name,assets:(j.assets||[]).map(a=>a.name)}))).catch(()=>process.stdout.write('{}'))`],
+      ['-e', `fetch('${FFMPEG_LATEST_API}',{headers:{'User-Agent':'YTVDLT-M1'}}).then(r=>r.json()).then(j=>process.stdout.write(JSON.stringify({tag:j.tag_name,published:j.published_at,name:j.name,assets:(j.assets||[]).map(a=>({name:a.name,size:a.size}))}))).catch(()=>process.stdout.write('{}'))`],
       { windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024 },
     );
     const parsed = JSON.parse(stdout || '{}');
@@ -131,40 +141,53 @@ async function fetchNode() {
 /** Fetch BtbN LGPL shared zip and place the ENTIRE bin/ verbatim. */
 async function fetchFfmpeg() {
   const zipPath = join(CACHE_DIR, 'ffmpeg-lgpl-shared.zip');
-  let sourceUrl = FFMPEG_URL;
-  let releaseTag = `latest/${FFMPEG_ASSET}`;
-  let expectedSize = FFMPEG_EXPECTED_SIZE;
-
+  // Resolve the asset LIVE from the release asset list (D-312): the exact pin
+  // first, then any current version-line / master shared build (highest
+  // version first). The byte size comes straight from the API so the
+  // exact-size integrity check survives rolling re-uploads; without the API
+  // the pinned URL/size below is used as-is.
   const meta = await resolveLatestRelease();
-  if (meta) {
-    const hasAsset = Array.isArray(meta.assets) && meta.assets.includes(FFMPEG_ASSET);
-    releaseTag = `${meta.tag}/${FFMPEG_ASSET}/published:${meta.published ?? 'unknown'}`;
-    if (!hasAsset) {
-      // Rolling tag moved on: use the reproducible autobuild pin instead.
-      sourceUrl = FFMPEG_FALLBACK_URL;
-      releaseTag = `${FFMPEG_FALLBACK_TAG}/${FFMPEG_FALLBACK_ASSET}`;
-      expectedSize = FFMPEG_FALLBACK_SIZE;
-    }
+  const assets = Array.isArray(meta?.assets) ? meta.assets : [];
+  const byName = (name) => assets.find((a) => a.name === name);
+  const picked =
+    byName(FFMPEG_PINNED_ASSET) ??
+    assets.filter((a) => FFMPEG_ASSET_PATTERN.test(a.name))
+      .sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))[0] ??
+    null;
+  if (meta && picked === null) {
+    throw new Error(`no win64-lgpl-shared build among ${meta.tag} assets (D-312): ${assets.map((a) => a.name).join(', ') || 'empty'}`);
+  }
+  const assetName = picked?.name ?? FFMPEG_PINNED_ASSET;
+  const sourceUrl = `${FFMPEG_LATEST_BASE}/${assetName}`;
+  const expectedSize = picked && typeof picked.size === 'number' && picked.size > 0
+    ? picked.size
+    : (picked ? null : FFMPEG_PINNED_SIZE);
+  const releaseTag = `${meta?.tag ?? 'latest'}/${assetName}`;
+
+  // A cached zip from a previous resolution must never be extracted when it
+  // cannot be proven current (size changed upstream, or size unknown).
+  const cachedSize = await fileSize(zipPath);
+  if (cachedSize !== null && (expectedSize === null || cachedSize !== expectedSize)) {
+    await rm(zipPath, { force: true });
   }
 
-  let downloaded = false;
   try {
-    await downloadFile(sourceUrl, zipPath, { label: 'ffmpeg LGPL shared zip', expectedSize });
-    downloaded = true;
+    await downloadFile(sourceUrl, zipPath, { label: `ffmpeg LGPL shared zip (${assetName})`, expectedSize });
   } catch (error) {
-    if (sourceUrl === FFMPEG_URL) {
-      log(`[fetch-runtime] latest asset unavailable (${error.message}); using pinned autobuild`);
-      sourceUrl = FFMPEG_FALLBACK_URL;
-      releaseTag = `${FFMPEG_FALLBACK_TAG}/${FFMPEG_FALLBACK_ASSET}`;
-      expectedSize = FFMPEG_FALLBACK_SIZE;
+    if (expectedSize !== null) {
+      // Upstream re-uploaded the rolling tag with a new size: retry unbound,
+      // then validate against sanity bounds instead of failing the gate.
+      log(`[fetch-runtime] exact size unavailable (${error.message}); retrying with sanity bounds only`);
       await rm(zipPath, { force: true });
-      await downloadFile(sourceUrl, zipPath, { label: 'ffmpeg LGPL shared zip (pinned)', expectedSize });
-      downloaded = true;
+      await downloadFile(sourceUrl, zipPath, { label: `ffmpeg LGPL shared zip (${assetName}, size unbound)` });
     } else {
       throw error;
     }
   }
-  if (!downloaded) throw new Error('ffmpeg download did not complete');
+  const zipSize = await fileSize(zipPath);
+  if (zipSize === null || zipSize < FFMPEG_SIZE_MIN || zipSize > FFMPEG_SIZE_MAX) {
+    throw new Error(`ffmpeg zip sanity bounds failed: ${zipSize ?? 'missing'} bytes (expected ${FFMPEG_SIZE_MIN}-${FFMPEG_SIZE_MAX})`);
+  }
 
   const buffer = await readFile(zipPath);
   const entries = listZipEntries(buffer);

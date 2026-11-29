@@ -3,7 +3,7 @@
 # 触发：push 到 main + 所有 Pull Request。Runner：windows-latest（本项目是
 # Windows 专项：随包 yt-dlp.exe / NSIS / Electron 45 均按 Windows 假设构建）。
 #
-# 步骤顺序 = 维护手册 §7 的本地改动流程（typecheck → npm test → 分层门禁 → 冻结门禁）。
+# 步骤顺序 = 维护手册 §7 的本地改动流程（typecheck → pnpm test → 分层门禁 → 冻结门禁）。
 #
 # D-161 / 外部审计：本 workflow 会自动运行，但「合并前必须通过」由 GitHub
 # 仓库的分支保护 / ruleset 决定，本地 workflow 文件无法自我强制。配置步骤与
@@ -13,13 +13,14 @@
 # 1) e2e 截图基线（scripts/run-e2e.mjs + tests/e2e/baselines）：需要
 #    chrome-headless-shell（D-105 对构建版本门槛严格）与显示环境，像素级
 #    基线在无显示器 CI 上的光栅化结果不可信 —— 后续项，不进本轮 CI。
-# 2) 在线测试 vitest.online.config.ts（npm run test:online，D-132）：真实国际网
+# 2) 在线测试 vitest.online.config.ts（pnpm run test:online，D-132）：真实国际网
 #    真实下载；默认 vitest.config.ts 已把 tests/integration/online/** 排除在
-#    默认套件之外，`npm test` 本身不联网。
-# 3) 离线集成用例（npm run test:integration:offline）：整套仍不跑。但**默认
+#    默认套件之外，`pnpm test` 本身不联网。
+# 3) 离线集成用例（pnpm run test:integration:offline）：整套仍不跑。但**默认
 #    套件内的 L2 单测**确实会 spawn 随包 node.exe、读取 yt-dlp.exe 的真实哈希
 #    （.gitignore 明确不入库），故本 workflow 在 Tests 之前用 fetch-runtime
-#    只取这两项（--only=ytdlp / --only=node，不下载 ffmpeg 的 76 MB 包）。
+#    取回所需资产（--only=ytdlp / --only=node；D-311 起增补 --only=ffmpeg——
+#    离线集成套件的 ffprobe 校验 / SRT→ASS 转码 / MKV 封装判据依赖它）。
 #    D-157：首次推送的 CI run #1 就是因缺这两类资产 + 未入库的 .log fixture
 #    而红；修复后仍不放宽任何断言与覆盖率门限。
 # 4) 安装包打包（约 5 分钟且属业主点名项，手册 §0 铁律 9）：见同目录
@@ -28,7 +29,7 @@
 # ── 本轮追加说明（A-D206 安全轮）：Security suite 步骤的存在理由 ──────────
 # 上方 1)-4) 的排除清单维持不变，本条不是排除项。新增的「Security suite
 # (fail-closed · links · registry i18n)」步骤（Tests 之后、门禁之前）：
-# 7 个安全边界测试文件本就在 npm test 全量套件内，该步骤把它们【点名单独
+# 7 个安全边界测试文件本就在 pnpm test 全量套件内，该步骤把它们【点名单独
 # 重跑】（显式纳入：每个文件对应本轮安全要求 1-6 之一，映射见步骤注释），
 # 并带一个跳过守卫（要求 7 · D-208 语义：符号链接权限类用例在管理员 runner
 # 上必须实跑，非 allowlist 的 skipped 一律失败；UNC 管理员共享跳过为显式
@@ -40,6 +41,31 @@
 # —— runner 以管理员运行可用；本地无开发者模式时按能力探测显式 skip，
 # 本地覆盖范围以 A-D206 能力探测输出为准（详见该步骤注释与
 # tests/unit/win-fs-link-security.test.ts 头注释）。
+#
+# ── P10（D-310）门禁收口增补 ─────────────────────────────────────────────
+# 业主任务书 P10：云端 CI 复用本地 verify 门禁入口，在一个文件里加步骤、
+# 去重复（不新建 workflow / 不拆 job / 不加 matrix / 不做 reusable workflow）：
+#   1) 新增「Local gates (verify:quick)」一步承接本地七门（typecheck /
+#      build-desktop / check-layering / frozen-gate / check-file-size /
+#      check-import-cycles / check-release），其下原「Typecheck / Layering
+#      check / Frozen gate」三个独立步骤删除 —— 同一脚本同一判据，不重复跑。
+#   2) Tests 由原 npm 系命令改为 pnpm test（同一 package.json script）。
+#   3) 新增 Coverage ratchet 与 Integration 两步。verify:full 整体不上 CI
+#      （其内含 e2e —— 排除项 1) 的理由对 runner 延伸成立：windows-latest
+#      预装 Chrome 会被 scripts/lib/find-browser.mjs 命中），故采用任务书
+#      允许的「verify:quick + 明确补齐」形态覆盖其全部非 e2e / 非在线 /
+#      非打包项。
+#   4) 排除项 3) 自本轮起修正：离线集成用例【已纳入 CI】（见 Integration
+#      步骤；真实随包 yt-dlp + 127.0.0.1 fixture，不联网，fetch-runtime
+#      两步已备齐依赖）。其余排除项（e2e / 在线 / 打包）维持不变。
+#   5) job id（ci）与 job 名（= required status check「typecheck · tests ·
+#      gates (windows-latest)」）零改动；触发器保留 push main + pull_request，
+#      新增 workflow_dispatch；windows-latest / Node 22 / pnpm 9.15.9（读
+#      packageManager）/ concurrency / permissions contents:read /
+#      timeout 30 / 全部 uses 的 SHA pin 原样不动。
+#   6) P10 追记（D-311）：fetch-runtime 由两项增为三项（--only=ffmpeg）——
+#      Integration 套件的 ffprobe/ffmpeg 判据在 runner 上缺资产整批失败
+#      （17/43 红，签名见 fetch 步骤注释），修环境不改任何判据。
 
 name: CI
 
@@ -47,6 +73,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # P10（D-310）：手动触发入口（业主从 Actions 页面点 Run workflow 用）。
+  # 不把 dev 加入 push 触发器——那需要业主单独批准；不引入带写权限语义的
+  # PR 触发器变体、不加任何 secrets / write 权限。
+  workflow_dispatch:
 
 # 同一分支/PR 的旧 run 被新 push 取代时取消旧 run，省 runner 时间。
 concurrency:
@@ -92,10 +122,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # 照抄根 package.json scripts："typecheck": "turbo run typecheck"
-      # （五个 workspace 包各自执行 tsc --noEmit -p tsconfig.json）。
-      - name: Typecheck
-        run: pnpm typecheck
+      # P10（D-310）：本地七门收口 —— 一步承接 scripts/local-gate.mjs --quick
+      # （串行 + fail-fast）：typecheck（五个 workspace 包各自 tsc --noEmit，
+      # 即原独立 Typecheck 步骤同判据）→ build-desktop → check-layering →
+      # frozen-gate → check-file-size → check-import-cycles → check-release。
+      # 原「Typecheck / Layering check / Frozen gate」三个独立步骤删除
+      # （同一脚本同一判据，不重复跑）；file-size / import-cycles /
+      # release 为 P0 建立的门，此前未上 CI，本轮一并收口。
+      # release-check 无 tag/release 依赖：版本一致性、release-notes、
+      # CHANGELOG、BUILD-HISTORY 均读提交内文件；latest.yml 在 CI 无
+      # dist-<version> 时自动 SKIP（scripts/check-release.mjs 设计行为），
+      # PR job 可跑，无需挪到 push main。
+      - name: Local gates (verify:quick — typecheck · build · layering · frozen · file-size · cycles · release)
+        run: pnpm run verify:quick
 
       # 照抄根 package.json scripts："test": "node scripts/run-tests.mjs all --coverage"
       #   - all = tests/unit + tests/contract（v8 覆盖率）；
@@ -110,20 +149,28 @@ jobs:
       #     旧证据（单文件 unlink），无历史 reports/ 产物也能跑通。
       # D-157: the default suite contains L2 cases that spawn the bundled
       # node.exe and hash the real yt-dlp.exe. Those binaries are NOT committed
-      # (架构 §2.7 / O-05), so a clean runner must fetch them before `npm test`.
-      # Only these two keys: ffmpeg is neither needed by the gates nor stable
-      # enough as a rolling `latest` asset. The fetcher verifies yt-dlp against
-      # the official SHA2-256SUMS and has bounded retries + timeouts.
+      # (架构 §2.7 / O-05), so a clean runner must fetch them before `pnpm test`.
+      # The fetcher verifies yt-dlp against the official SHA2-256SUMS and has
+      # bounded retries + timeouts.
+      # D-311: the offline INTEGRATION suite (new in CI since D-310) additionally
+      # spawns resources/runtime/win-x64/ffmpeg/ffprobe.exe — its C3–C7
+      # verification criteria, SRT→ASS conversion and MKV muxing all require
+      # ffmpeg/ffprobe; without it the runner fails 17/43 cases with
+      # `spawn ...\ffmpeg\ffprobe.exe ENOENT`. Same fetcher, same pinned asset
+      # (with a pinned fallback + expected-size check) the local runtime was
+      # built from — CI 补的是环境，不是放宽任何判据。
       - name: Fetch bundled yt-dlp.exe for L2 tests
         run: node scripts/fetch-runtime.mjs --only=ytdlp
       - name: Fetch bundled node.exe for L2 tests
         run: node scripts/fetch-runtime.mjs --only=node
+      - name: Fetch bundled ffmpeg/ffprobe for integration verification
+        run: node scripts/fetch-runtime.mjs --only=ffmpeg
 
       - name: Tests (unit + contract with coverage gate)
-        run: npm test
+        run: pnpm test
 
       # ── Security suite（A-D206 安全轮 · 本轮安全边界测试的显式纳入，要求 9）──
-      # 以下 7 个文件已被上面的 npm test 全量套件覆盖；这里【点名单独重跑】，
+      # 以下 7 个文件已被上面的 pnpm test 全量套件覆盖；这里【点名单独重跑】，
       # 让本轮安全要求（1-6）在 CI 报告里有步骤级、可定位的证据，而不是混在
       # 全量结果里。文件 ↔ 本轮安全要求映射：
       #   - tests/unit/artifact-containment-actions.test.ts → 要求 3/5
@@ -175,13 +222,20 @@ jobs:
           # 全绿 —— 一律 exit 2 拒绝放行。
           node scripts/check-security-suite-results.mjs reports/vitest-security-results.json
 
-      # 分层依赖检查（core 禁 import node:*/electron；结果写 reports/layering.json，
-      # 目录不存在时脚本自建，gitignore 不影响）。
-      - name: Layering check
-        run: node scripts/check-layering.mjs
+      # P10（D-310）：coverage 基线棘轮 —— 即 verify:full 的 stage 9。
+      # verify:full 含 e2e 不能整体上 CI（见头部排除项 1) 与 P10 增补说明），
+      # 本步直调同一脚本承接该门：读 Tests 步骤写出的
+      # coverage/coverage-summary.json，与提交内 scripts/coverage-baseline.json
+      # （wrapper 管线口径锁定，见 docs/DECISIONS.md D-309 更正注记）比对：
+      # 任一 package/目录任一维度下降 >0.5pp、或出现基线外 0% 覆盖新文件
+      # 即失败。
+      - name: Coverage ratchet (baseline · max drop 0.5pp · no 0% new file)
+        run: node scripts/check-coverage-ratchet.mjs
 
-      # 冻结门禁（D-50 request.ts 逐字节 / D-61 devDependencies 白名单 / 锁文件
-      # 无依赖消失）。脚本对 HEAD 做 git diff / git show —— actions/checkout 的
-      # 浅克隆含 HEAD，满足其比较基准。
-      - name: Frozen gate
-        run: node scripts/frozen-gate.mjs
+      # P10（D-310）：离线集成用例纳入 CI（头部排除项 3) 自本轮起修正，
+      # 增补说明见文件头）—— 13 文件 / 43 用例，真实随包 yt-dlp +
+      # 127.0.0.1 fixture，不联网；上方 fetch-runtime 两步已备齐其依赖的
+      # yt-dlp.exe / node.exe。package.json scripts：
+      # "test:integration:offline": "node scripts/run-tests.mjs integration"。
+      - name: Integration (offline · real bundled yt-dlp · 127.0.0.1 fixtures)
+        run: pnpm run test:integration:offline

@@ -177,20 +177,29 @@ describe('D-257 · shutdown quit gate', () => {
   });
 });
 
-describe('D-257 · electron-entry wiring pin', () => {
-  it('electron-entry installs the gate; the old unconditional pass-through is gone', async () => {
+describe('D-257 · production quit-pipeline wiring pin', () => {
+  it('the quit-time pipeline installs the gate; the old unconditional pass-through is gone', async () => {
     // Wiring pin (source gate, same style as app-update-service.test.ts D-253):
-    // reverting electron-entry to the inline `if (cleanupStarted) return;`
+    // reverting the quit-time pipeline to the inline `if (cleanupStarted) return;`
     // latch would quietly reopen the audited bypass while this module keeps
-    // passing — the production wiring itself must be pinned too.
-    const source = await readFile(
-      new URL('../../apps/desktop/src/main/electron-entry.ts', import.meta.url), 'utf8',
+    // passing — the production wiring itself must be pinned too. P7B (D-305)
+    // moved the pipeline verbatim from electron-entry.ts to startup/shutdown.ts,
+    // so the pin follows the wiring: the gated cleanup body (gate install,
+    // D-247/D-255 cancel, 3 s purge race) is pinned in startup/shutdown.ts, and
+    // electron-entry.ts must still wire the pipeline in.
+    const pipeline = await readFile(
+      new URL('../../apps/desktop/src/main/startup/shutdown.ts', import.meta.url), 'utf8',
     );
-    expect(source).toContain('installShutdownQuitGate(app');
-    expect(source).not.toContain('if (cleanupStarted) return;');
+    expect(pipeline).toContain('installShutdownQuitGate(app');
+    expect(pipeline).not.toContain('if (cleanupStarted) return;');
     // D-247/D-255 cancel and the D-247/D-252 3 s purge race stay INSIDE the
     // gated cleanup body (budget semantics unchanged by D-257).
-    expect(source).toContain('cancelRunningTasksForShutdown(queue)');
-    expect(source).toContain('setTimeout(resolve, 3000)');
+    expect(pipeline).toContain('cancelRunningTasksForShutdown(queue)');
+    expect(pipeline).toContain('setTimeout(resolve, 3000)');
+    // The composition root wires the moved pipeline (holders stay in scope).
+    const entry = await readFile(
+      new URL('../../apps/desktop/src/main/electron-entry.ts', import.meta.url), 'utf8',
+    );
+    expect(entry).toContain('installShutdownPipeline({');
   });
 });

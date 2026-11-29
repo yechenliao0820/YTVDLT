@@ -26,26 +26,50 @@
   // exposed as `YTVDLT.queueModel`. This page remains the SINGLE state owner:
   // model / live / choice / selection and every timer + listener stay here. The
   // delegates below keep every internal call site byte-identical.
+  // P3 (D-298): the card renderer (card / thumbNode / the progress-bar family /
+  // actionsFor) lives in `queue-card.js` — loaded between the model and this
+  // file and wired below through the 10-key `YTVDLTQueueFeatures.card` ctx.
+  // The ownership statement above is unchanged: selection, live data, choice
+  // and every timer stay here; the card only ever sees them via callbacks.
+  // P4A (D-299): the "Star on GitHub" prompt controller lives in
+  // `queue-star-prompt.js` — loaded between the card renderer and this file
+  // and wired below through the 5-key `YTVDLTQueueStarPrompt` ctx. It owns
+  // its timer / dialog / one-CHECK-per-session state; this page only arms it
+  // from the first real TASK_LIST reply and mirrors its state for the smoke
+  // driver.
+  // P4B (D-300): the task-action controller (context menu / D-116 delete
+  // dialog / requestDelete / performRemoval / clearHistory) lives in
+  // `queue-task-actions.js` — loaded between the star-prompt controller and
+  // this file. It owns contextTask/pending and the action wiring; this page
+  // keeps the view-state and enqueue-gate wiring (select-all / sort /
+  // private-mode) plus the two single-entry delegates the tests and the card
+  // ctx consume.
+  // P5 (D-301): the submission/pre-check controller (payload build, pre-check
+  // bar + confirm dialog, startDownload/enqueueSingleDownload/
+  // startRealDownload) lives in `queue-download.js` — loaded between the
+  // task-action controller and this file. It owns the enqueueing flag and the
+  // transient overlays; this page keeps `choice`, the D-239 enqueue gate
+  // inside call(), the subtitle picker and the playlist selector, and the
+  // three single-entry delegates the tests and the other components consume.
   var MODEL = global.YTVDLT.queueModel;
   var SAMPLE = MODEL.SAMPLE;
   var TABS = MODEL.TABS;
   var CONCURRENCY = MODEL.CONCURRENCY;
-  var HISTORY_STATES = MODEL.HISTORY_STATES;
   var QUALITY_OPTIONS = MODEL.QUALITY_OPTIONS;
   function toTask(item) { return MODEL.toTask(item); }
   function isStage(value) { return MODEL.isStage(value); }
-  function isFailureKind(value) { return MODEL.isFailureKind(value); }
   function isFileStatus(value) { return MODEL.isFileStatus(value); }
-  function fileStateKey(task) { return MODEL.fileStateKey(task); }
-  function failureKeyOf(task) { return MODEL.failureKeyOf(task); }
   function tabOf(state) { return MODEL.tabOf(state); }
   function filterTasks(list, tab, query) { return MODEL.filterTasks(list, tab, query); }
   function counts(list) { return MODEL.counts(list); }
   function progressMode(state, hasValue, stage) { return MODEL.progressMode(state, hasValue, stage); }
   function hasPercent(task) { return MODEL.hasPercent(task); }
   function percentLabel(value) { return MODEL.percentLabel(value); }
-  function waitPhase(id) { return MODEL.waitPhase(id); }
   function toFileUrl(path) { return MODEL.toFileUrl(path); }
+  // P3 (D-298): the isFailureKind / fileStateKey / failureKeyOf / waitPhase
+  // delegates moved with their only callers into queue-card.js.
+  // P4B (D-300): the HISTORY_STATES delegate moved likewise, with its only
+  // caller (clearHistory) into queue-task-actions.js.
 
   var choice = { kind: 'video', videoQuality: 'best', audioQuality: 'best', audioFormat: 'auto' };
   var model = { tab: 'all', query: '', sort: 'newest', selected: {} };
@@ -344,9 +368,10 @@
       // D-115: `working` has no numbers to patch, but merging → finalizing
       // changes the copy, so it is patched here instead of forcing a re-render.
       if (mode === 'working') {
-        // D-190: the full-render `card()` path writes the stage on the CARD
-        // root. Keep the in-place patch in sync, otherwise merging -> verifying
-        // leaves `data-stage` stale until the next full repaint.
+        // D-190: the full-render `card()` path (queue-card.js since D-298)
+        // writes the stage on the CARD root. Keep the in-place patch in sync,
+        // otherwise merging -> verifying leaves `data-stage` stale until the
+        // next full repaint.
         if (isStage(task.stage)) node.setAttribute('data-stage', task.stage);
         var stageLine = findByClass(node, 'card-progress');
         if (stageLine !== null) {
@@ -370,7 +395,11 @@
     lastProgress = progressKey(list);
   }
 
-  /** D-112: is anything still in flight? Drives the poll cadence. */
+  /** D-112: is anything still in flight? Drives the poll cadence.
+   *  D-299: this "anything not settled counts" shape is the POLL cadence rule
+   *  only — the Star-prompt busy red line (D-148) must NOT reuse it (a queued
+   *  or restored task must not block the ask); queue-star-prompt.js keeps its
+   *  own Running/FetchingInfo check over the raw live list. */
   function hasActiveTask() {
     if (!live.active || !Array.isArray(live.tasks)) return false;
     return live.tasks.some(function (task) {
@@ -399,9 +428,11 @@
       live.error = false;
       live.tasks = (Array.isArray(result.items) ? result.items : []).map(toTask);
       // D-148: the FIRST real TASK_LIST reply (never fake data) is what arms
-      // the Star-prompt timer. Before this point the queue is unknown, so the
-      // "no task in flight" guard could not be honest yet.
-      if (firstReply) scheduleStarPrompt(STAR_PROMPT_DELAY_MS);
+      // the Star-prompt timer (D-299: schedule() defaults to the 45 s delay —
+      // the constant moved into queue-star-prompt.js). Before this point the
+      // queue is unknown, so the "no task in flight" guard could not be honest
+      // yet.
+      if (firstReply) starPrompt.schedule();
       // Recovering from an error must always repaint, even if the data matches.
       if (firstReply || wasError || paintKey(live.tasks) !== lastPaint) { render(); return; }
       if (progressKey(live.tasks) === lastProgress) return;
@@ -474,8 +505,6 @@
       refresh(true);
     });
   }
-
-  var enqueueing = false;
 
   // ---- Stage 5: subtitle picker wiring -----------------------------------
   // The picker lives in its own zero-dependency browser script. It is loaded
@@ -657,477 +686,28 @@
     else supportedSitesLoading = false;
   }
 
-  /** The six flat DOWNLOAD_START keys, or `null` for the untouched old flow. */
-  function currentSubtitleSelection() {
-    return subtitlePicker === null ? null : subtitlePicker.getSelection();
-  }
+  // ---- D-83 / D-137 / D-139 / D-160 / T5: submission & pre-check ----------
+  // P5 (D-301): the whole submission/pre-check domain (payload build, the
+  // enqueue-failure and verdict copy, the cancellable bar, the non-blocking
+  // confirm dialog, startDownload/enqueueSingleDownload/startRealDownload and
+  // the enqueueing flag) moved into queue-download.js — wired through the
+  // 9-key `YTVDLTQueueDownload` ctx (created in assertQueueModulesRegistered).
+  // This file keeps the three single-entry delegates below (the YTVDLTQueue
+  // surface and the playlist-import fallback wiring stay byte-identical) plus
+  // the state the controller consumes: `choice`, the D-239 enqueue gate
+  // inside call(), the subtitle picker and the playlist selector. The
+  // page-owned selection helper folded into the controller's
+  // ctx.getSubtitlePicker() accessor.
 
-  // ---- D-148: "Star on GitHub" prompt -------------------------------------
-  // Live-only, dynamic-DOM (D-139 pattern): built with createElement, appended
-  // to <body>, removed on close — index.html and the frozen screenshot
-  // baselines never gain a single node. Frequency is owned by the MAIN process
-  // (third launch of a version, max 2 asks per version, 7-day retry gap after
-  // "later", permanent silence after "star"/"never"); the renderer adds two
-  // guards of its own:
-  //   - the timer is armed by the FIRST real TASK_LIST reply (D-141: never on
-  //     fake/unknown data) and fires STAR_PROMPT_DELAY_MS later;
-  //   - at fire time the queue must have NO Running/FetchingInfo task — a task
-  //     in flight is never interrupted; the check waits for an idle moment.
-  // Exactly ONE CHECK happens per session, so the dialog can appear at most
-  // once per page load; across sessions the main-process config state decides.
-  var STAR_PROMPT_DELAY_MS = 45 * 1000;
-  var STAR_PROMPT_BUSY_RETRY_MS = 60 * 1000;
-  var starPromptTimer = null;
-  var starPromptChecked = false;
-  var starPromptShown = false;
-  var starPromptDialog = null;
+  /** D-301: single submission entries — the YTVDLTQueue surface and the
+   *  playlist-import fallback keep pointing HERE, never straight at the
+   *  controller. */
+  function downloadPayload(url) { return queueDownload.downloadPayload(url); }
 
-  /** True while a download is actually in flight (not queued, not settled). */
-  function starPromptBusy() {
-    if (!live.active || !Array.isArray(live.tasks)) return true;
-    return live.tasks.some(function (task) {
-      return task.state === 'Running' || task.state === 'FetchingInfo';
-    });
-  }
+  function enqueueSingleDownload(url) { return queueDownload.enqueueSingleDownload(url); }
 
-  function scheduleStarPrompt(delay) {
-    if (!live.active || starPromptChecked || starPromptShown) return;
-    if (starPromptTimer !== null) return;
-    starPromptTimer = global.setTimeout(function () {
-      starPromptTimer = null;
-      maybeCheckStarPrompt();
-    }, delay);
-  }
+  function startRealDownload(url) { return queueDownload.startRealDownload(url); }
 
-  function maybeCheckStarPrompt() {
-    if (!live.active || starPromptChecked || starPromptShown) return;
-    // Red line (D-148): never even ASK while a task is running. One CHECK per
-    // session, so the spend is bounded whether or not the queue is idle.
-    if (starPromptBusy()) { scheduleStarPrompt(STAR_PROMPT_BUSY_RETRY_MS); return; }
-    starPromptChecked = true;
-    call('STAR_PROMPT_CHECK', {}).then(function (result) {
-      if (starPromptShown) return;
-      if (result && result.show === true) showStarPrompt();
-    }).catch(function () { /* call() already normalizes IPC failures */ });
-  }
-
-  function starPromptEl(tag, style, text) {
-    var node = doc.createElement(tag);
-    if (style) node.style.cssText = style;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
-  }
-
-  function closeStarPrompt() {
-    if (starPromptDialog === null) return;
-    var parent = starPromptDialog.parentNode;
-    // `parent` may be `undefined` (test sandbox without real DOM linkage);
-    // the dialog is then simply dropped, never thrown over.
-    if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
-      parent.removeChild(starPromptDialog);
-    }
-    starPromptDialog = null;
-  }
-
-  function answerStarPrompt(action, controls) {
-    // The user has spoken: whatever the IPC answer says, the dialog closes.
-    if (controls && controls.length > 0) {
-      for (var index = 0; index < controls.length; index += 1) controls[index].disabled = true;
-    }
-    call('STAR_PROMPT_ACTION', { action: action }).then(closeStarPrompt).catch(closeStarPrompt);
-  }
-
-  function showStarPrompt() {
-    if (starPromptShown || starPromptDialog !== null) return;
-    // A page without a real <body> (test sandbox) cannot host the dialog.
-    if (!doc.body || typeof doc.body.appendChild !== 'function') return;
-    starPromptShown = true;
-
-    var backdrop = starPromptEl('div', [
-      'position:fixed', 'inset:0', 'z-index:96', 'display:flex',
-      'align-items:center', 'justify-content:center',
-      'background:rgba(12,22,34,.52)', 'padding:20px'
-    ].join(';'));
-    backdrop.id = 'ytvdlt-star-prompt';
-    backdrop.setAttribute('role', 'dialog');
-    backdrop.setAttribute('aria-modal', 'true');
-
-    var box = starPromptEl('div', [
-      'width:min(420px,100%)', 'padding:18px 20px', 'border-radius:14px',
-      'background:var(--panel,#fff)', 'color:var(--ink,#1b2430)',
-      'border:1px solid var(--line,#d5dde5)',
-      'box-shadow:0 24px 70px rgba(10,20,32,.34)', 'font-family:inherit'
-    ].join(';'));
-    var title = starPromptEl('strong',
-      'display:block;font-size:16px;letter-spacing:.02em;margin-bottom:8px;',
-      t('starPrompt.title'));
-    title.id = 'ytvdlt-star-prompt-title';
-    backdrop.setAttribute('aria-labelledby', title.id);
-    box.appendChild(title);
-    box.appendChild(starPromptEl('p',
-      'margin:0 0 14px;font-size:12.5px;line-height:1.7;color:var(--ink,#1b2430);',
-      t('starPrompt.body')));
-
-    var actions = starPromptEl('div', 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;');
-    var buttonStyle = [
-      'height:32px', 'padding:0 13px', 'font-size:12px', 'font-family:inherit',
-      'border-radius:6px', 'cursor:pointer', 'white-space:nowrap',
-      'border:1px solid var(--line,#d5dde5)', 'background:var(--panel,#fff)', 'color:var(--ink,#1b2430)'
-    ].join(';');
-    var primaryStyle = buttonStyle
-      + ';background:var(--accent,#1d63b8);border-color:var(--accent,#1d63b8);color:#ffffff;font-weight:700';
-
-    var star = starPromptEl('button', primaryStyle, t('starPrompt.star'));
-    star.type = 'button';
-    var later = starPromptEl('button', buttonStyle, t('starPrompt.later'));
-    later.type = 'button';
-    var never = starPromptEl('button', buttonStyle, t('starPrompt.never'));
-    never.type = 'button';
-    var controls = [star, later, never];
-    star.addEventListener('click', function () { answerStarPrompt('star', controls); });
-    later.addEventListener('click', function () { answerStarPrompt('later', controls); });
-    never.addEventListener('click', function () { answerStarPrompt('never', controls); });
-    // Clicking the dimmed background counts as "later": every showing must be
-    // answered for the main-process per-version budget to stay honest.
-    backdrop.addEventListener('click', function (event) {
-      if (event && event.target === backdrop) answerStarPrompt('later', controls);
-    });
-    actions.appendChild(star);
-    actions.appendChild(later);
-    actions.appendChild(never);
-    box.appendChild(actions);
-    backdrop.appendChild(box);
-    doc.body.appendChild(backdrop);
-    starPromptDialog = backdrop;
-  }
-
-
-  /** D-83：把界面上选好的类型/清晰度一起交给主进程。 */
-  function downloadPayload(url) {
-    var payload = { url: url, kind: choice.kind };
-    if (choice.kind === 'audio') {
-      payload.audioQuality = choice.audioQuality;
-      payload.audioFormat = choice.audioFormat;
-    } else {
-      payload.quality = choice.videoQuality;
-    }
-    // Stage 5: only when the user confirmed a still-valid selection. With no
-    // selection the payload is byte-for-byte the pre-stage-5 shape, so the old
-    // download experience is preserved (and the main process skips the ticket).
-    var selection = currentSubtitleSelection();
-    if (selection === false) return null;
-    if (selection !== null) {
-      payload.previewId = selection.previewId;
-      payload.subtitleLanguages = selection.subtitleLanguages;
-      payload.subtitleAutoCaptions = selection.subtitleAutoCaptions;
-      payload.subtitleConvertTo = selection.subtitleConvertTo;
-      payload.subtitleEmbed = selection.subtitleEmbed;
-      payload.subtitleKeepFile = selection.subtitleKeepFile;
-    }
-    return payload;
-  }
-
-  /**
-   * D-137 (F-07): the main process sends a stable CODE, never a sentence to
-   * print. An English page used to receive a hard-coded Chinese `reason` and
-   * show it verbatim; resolve the refusal in the active locale instead, and
-   * keep the raw reason only as a fallback for other failure kinds.
-   *
-   * D-260: the code -> key mapping lives in the pure display model
-   * (`MODEL.enqueueRefusalKey`, §3.0) — queue.js resolves the key through `t()`
-   * and never matches raw codes inline. Unknown codes keep the generic
-   * template with the raw `reason` as its honest fallback.
-   */
-  function enqueueFailureText(result) {
-    var code = (result && result.code) ? String(result.code) : '';
-    var refusalKey = MODEL.enqueueRefusalKey(code);
-    if (refusalKey !== null) return t(refusalKey);
-    return t('queue.notify.enqueueFailed', {
-      reason: (result && (result.reason || result.message)) || t('queue.notify.ipc')
-    });
-  }
-
-  /**
-   * D-137 (F-06): a NON-blocking verdict is now explained in one line appended
-   * to the success toast. Only live IPC carries `support`, so the frozen static
-   * previews never see this text and the screenshot baselines stay untouched.
-   */
-  function precheckNote(support) {
-    if (!support || support.blocks === true) return '';
-    var key = support.state === 'NO_MEDIA' ? 'queue.precheck.noMediaNotice'
-      : support.state === 'TIMEOUT' ? 'queue.precheck.timeoutNotice'
-        : (support.state === 'INDETERMINATE' || support.state === 'CANCELLED')
-          ? 'queue.precheck.indeterminateNotice' : '';
-    return key === '' ? '' : t(key);
-  }
-
-  /**
-   * D-139 (待改清单 #1/#2): the single-URL pre-check now has a visible
-   * lifecycle and a real caller.
-   *
-   * `URL_SUPPORT_CHECK` existed with a handler and payload validation but no
-   * production caller, so the six-state verdict only surfaced AFTER
-   * `DOWNLOAD_START` had already enqueued the task. This path asks FIRST:
-   *
-   *   SUPPORTED / unavailable  -> enqueue exactly as before;
-   *   UNSUPPORTED              -> refuse in the active locale, never enqueue;
-   *   NO_MEDIA / INDETERMINATE / TIMEOUT / CANCELLED
-   *                            -> ask the user before creating a task.
-   *
-   * `DOWNLOAD_START` keeps its own gate; this is advisory and fail-open. The
-   * modal is built on the fly, not declared in `index.html`, so the frozen DOM
-   * baselines of the static preview cases stay byte-identical.
-   */
-  var precheckConfirm = null;
-
-  /**
-   * T5: the single-URL pre-check is cancellable. The bar is built on the fly
-   * (D-139 pattern, never declared in `index.html`) and ONLY in the live
-   * pre-check path, so the frozen static baselines never see it. The cancel
-   * click fires `URL_SUPPORT_CHECK_CANCEL` with this submission's opaque
-   * `operationId` (D-160); the main process aborts ONLY the controllers bound
-   * to that id. The outcome comes back through the normal verdict / enqueue
-   * reply as `PRECHECK_CANCELLED`, which renders as「已取消，未入队」.
-   */
-  var precheckCancelBar = null;
-  var singlePrecheckCancelled = false;
-  /**
-   * D-160: one opaque id per user submission. `URL_SUPPORT_CHECK` and the
-   * `DOWNLOAD_START` gate re-check share it, so the cancel bar stops exactly
-   * this submission and can never abort another live dialog's pre-check.
-   */
-  var currentPrecheckOperationId = '';
-  function newOperationId() {
-    return 'pc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  }
-
-  function removePrecheckCancelBar() {
-    if (precheckCancelBar !== null) {
-      // Same guard as the Star prompt (D-139): a test sandbox's nodes expose
-      // `parent`, not `parentNode`, so `!== null` alone still dereferences
-      // `undefined` and turns every enqueue reply into an unhandled rejection.
-      var parent = precheckCancelBar.parentNode;
-      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
-        parent.removeChild(precheckCancelBar);
-      }
-    }
-    precheckCancelBar = null;
-  }
-
-  function showPrecheckCancelBar() {
-    if (precheckCancelBar !== null) return;
-    // A page without a real <body> (static preview / test sandbox) cannot
-    // host the bar; the cancel capability simply stays invisible there.
-    if (!doc.body || typeof doc.body.appendChild !== 'function') return;
-    var bar = doc.createElement('div');
-    bar.setAttribute('id', 'queue-precheck-bar');
-    bar.setAttribute('role', 'status');
-    bar.setAttribute('style', 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);'
-      + 'display:flex;align-items:center;gap:12px;padding:10px 16px;border-radius:8px;'
-      + 'background:var(--ytvdlt-surface, #fff);color:inherit;'
-      + 'box-shadow:0 4px 16px rgba(0,0,0,0.18);z-index:60;');
-    var text = doc.createElement('span');
-    text.setAttribute('id', 'queue-precheck-bar-text');
-    text.textContent = t('queue.precheck.checking');
-    var stop = doc.createElement('button');
-    stop.setAttribute('type', 'button');
-    stop.setAttribute('id', 'queue-precheck-cancel');
-    stop.textContent = t('queue.precheck.cancel');
-    stop.addEventListener('click', function () {
-      singlePrecheckCancelled = true;
-      stop.setAttribute('disabled', 'disabled');
-      text.textContent = t('queue.precheck.cancelling');
-      call('URL_SUPPORT_CHECK_CANCEL', { operationId: currentPrecheckOperationId });
-    });
-    bar.appendChild(text);
-    bar.appendChild(stop);
-    doc.body.appendChild(bar);
-    precheckCancelBar = bar;
-  }
-
-  function needsPrecheckConfirm(verdict) {
-    if (!verdict || verdict.blocks === true) return false;
-    // A build without the capability must behave exactly like the old path.
-    if (verdict.code === 'PREVIEW_UNAVAILABLE') return false;
-    var state = String(verdict.state || '');
-    // T5: a cancelled check is the user saying "stop", not a site verdict to
-    // reason about. It must NEVER offer "add it anyway" — that would enqueue
-    // behind the user's back when the cancel came from another live view.
-    if (verdict.code === 'PRECHECK_CANCELLED' || state === 'CANCELLED') return false;
-    return state === 'NO_MEDIA' || state === 'INDETERMINATE' || state === 'TIMEOUT';
-  }
-
-  function precheckConfirmReason(verdict) {
-    var state = String((verdict && verdict.state) || '');
-    if (state === 'NO_MEDIA') return t('queue.precheck.confirm.noMedia');
-    if (state === 'TIMEOUT') return t('queue.precheck.confirm.timeout');
-    return t('queue.precheck.confirm.indeterminate');
-  }
-
-  function closePrecheckConfirm() {
-    if (precheckConfirm !== null && precheckConfirm.parentNode !== null) {
-      precheckConfirm.parentNode.removeChild(precheckConfirm);
-    }
-    precheckConfirm = null;
-  }
-
-  function showPrecheckConfirm(verdict, onContinue) {
-    closePrecheckConfirm();
-    var backdrop = doc.createElement('div');
-    backdrop.className = 'modal-backdrop';
-    backdrop.setAttribute('role', 'dialog');
-    backdrop.setAttribute('aria-modal', 'true');
-
-    var modal = doc.createElement('div');
-    modal.className = 'modal';
-
-    var title = doc.createElement('h2');
-    title.textContent = t('queue.precheck.confirm.title');
-
-    var message = doc.createElement('p');
-    message.textContent = precheckConfirmReason(verdict);
-
-    var actions = doc.createElement('div');
-    actions.className = 'modal-actions';
-
-    var cancel = doc.createElement('button');
-    cancel.type = 'button';
-    cancel.textContent = t('queue.precheck.confirm.cancel');
-    cancel.addEventListener('click', function () {
-      closePrecheckConfirm();
-      enqueueing = false;
-    });
-
-    var proceed = doc.createElement('button');
-    proceed.type = 'button';
-    proceed.className = 'primary';
-    proceed.textContent = t('queue.precheck.confirm.continue');
-    proceed.addEventListener('click', function () {
-      closePrecheckConfirm();
-      onContinue();
-    });
-
-    actions.appendChild(cancel);
-    actions.appendChild(proceed);
-    modal.appendChild(title);
-    modal.appendChild(message);
-    modal.appendChild(actions);
-    backdrop.appendChild(modal);
-    doc.body.appendChild(backdrop);
-    precheckConfirm = backdrop;
-    proceed.focus();
-  }
-
-  /** The actual enqueue, shared by the direct and the confirmed path. */
-  function startDownload(payload) {
-    call('DOWNLOAD_START', payload).then(function (result) {
-      enqueueing = false;
-      // T5: the enqueue reply ends the cancellable pre-check window; if a
-      // cancel landed here it answers PRECHECK_CANCELLED below.
-      removePrecheckCancelBar();
-      // A one-shot ticket is spent on success; a dead ticket must be forgotten
-      // so the next download does not silently repeat a stale subtitle choice.
-      var subtitleMessage = subtitlePicker === null ? null : subtitlePicker.onEnqueueResult(result);
-      if (subtitleMessage !== null) {
-        notify(subtitleMessage);
-        return;
-      }
-      if (!result || result.accepted !== true || result.enqueued !== true) {
-        notify(enqueueFailureText(result));
-        return;
-      }
-      var field = doc.getElementById('queue-url');
-      if (field !== null) field.value = '';
-      if (subtitlePicker !== null) subtitlePicker.onUrlChanged('');
-      var note = precheckNote(result.support);
-      notify(t('queue.notify.enqueued', { n: Array.isArray(result.taskIds) ? result.taskIds.length : 0 })
-        + (note === '' ? '' : ' · ' + note));
-      refresh();
-    });
-  }
-
-  function enqueueSingleDownload(url) {
-    if (enqueueing) return;
-    if (!/^https?:\/\//i.test(url)) {
-      notify(t('queue.notify.invalidUrl'));
-      return;
-    }
-    var payload = downloadPayload(url);
-    if (payload === null) return;
-    // D-160: bind both pre-checks of this submission to ONE cancellation scope.
-    currentPrecheckOperationId = newOperationId();
-    payload.operationId = currentPrecheckOperationId;
-    enqueueing = true;
-
-    // No bridge = static preview; keep the byte-identical legacy path.
-    if (taskBridge() === null) {
-      notify(t('queue.notify.enqueuing'));
-      startDownload(payload);
-      return;
-    }
-
-    notify(t('queue.precheck.checking'));
-    // T5: the check window shows the runtime cancel bar (live only).
-    singlePrecheckCancelled = false;
-    showPrecheckCancelBar();
-    call('URL_SUPPORT_CHECK', {
-      url: url, operationId: currentPrecheckOperationId,
-    }).then(function (verdict) {
-      if (singlePrecheckCancelled) {
-        // The user pressed stop: the verdict (a CANCELLED state) is not a gate
-        // judgement — nothing may be enqueued behind their back.
-        enqueueing = false;
-        removePrecheckCancelBar();
-        notify(t('queue.precheck.cancelled'));
-        return;
-      }
-      // D-160: a CANCELLED verdict still terminates here (no confirm modal, no
-      // DOWNLOAD_START, no task). With per-submission scopes it can now only
-      // come from THIS submission's own cancel, but keeping the verdict as the
-      // authority preserves the fail-closed rule if a signal is aborted by any
-      // other means (e.g. a process-level shutdown).
-      if (verdict && (verdict.code === 'PRECHECK_CANCELLED' || verdict.state === 'CANCELLED')) {
-        enqueueing = false;
-        removePrecheckCancelBar();
-        notify(t('queue.precheck.cancelled'));
-        return;
-      }
-      if (verdict && verdict.blocks === true) {
-        enqueueing = false;
-        removePrecheckCancelBar();
-        notify(enqueueFailureText(verdict));
-        return;
-      }
-      if (needsPrecheckConfirm(verdict)) {
-        // The modal takes over; the bar must not sit behind it.
-        removePrecheckCancelBar();
-        showPrecheckConfirm(verdict, function () { startDownload(payload); });
-        return;
-      }
-      // The bar stays up through DOWNLOAD_START, whose own gate re-check is
-      // cancellable too; startDownload() removes it when the reply arrives.
-      startDownload(payload);
-    }).catch(function () {
-      // A pre-check that cannot answer must never block a download (fail-open).
-      removePrecheckCancelBar();
-      startDownload(payload);
-    });
-  }
-
-  /**
-   * Auto-detect a playlist URL on paste/submit. Everything else keeps the
-   * byte-identical single-download path above; a failed probe can still fall
-   * back to it from inside the selector.
-   */
-  function startRealDownload(url) {
-    if (enqueueing) return;
-    if (playlistImport !== null && typeof playlistImport.isPlaylistLike === 'function'
-      && playlistImport.isPlaylistLike(url)) {
-      playlistImport.open(url);
-      return;
-    }
-    enqueueSingleDownload(url);
-  }
 
   // ---- D-83: 类型 / 清晰度控件 -------------------------------------------
   var qualitySelect = doc.getElementById('queue-quality');
@@ -1220,49 +800,6 @@
     return node;
   }
 
-  function actionsFor(task) {
-    var running = task.state === 'Running' || task.state === 'FetchingInfo';
-    var retryable = task.state === 'Error' || task.state === 'Canceled';
-    if (live.active) {
-      // D-76 / D-162 / D-164 / D-209: match what the queue can actually do.
-      //  - `Running` — the transfer has a kill handle;
-      //  - `FetchingInfo` — the probe now carries an AbortSignal, so cancelling
-      //    during "解析中" really kills the child (before D-162 it refused);
-      //  - `ReadyWithInfo` — D-200 gave this state a real cancellable path: with
-      //    no handle the queue records the request and transitions to
-      //    `Canceled` itself, and the run consumes it before spawning. Leaving
-      //    the button out (D-146 rule, written before D-200) was a UI/backend
-      //    contract drift, not a capability gap (D-209);
-      //  - `pending` — parked in the FIFO, `TaskQueue.cancel()` drops it.
-      // D-209: a task restored from a snapshot keeps `Idle` / `ReadyWithInfo`
-      // but is parked in NO queue — `restore()` deliberately does not re-fill
-      // the FIFO (a boot must never start downloads by itself). Without a retry
-      // entry such a card could only be deleted; `restart()` handles both
-      // states since D-199, so offer it for exactly "not pending, not started".
-      var restored = task.pending !== true
-        && (task.state === 'Idle' || task.state === 'ReadyWithInfo');
-      return {
-        cancel: task.state === 'Running' || task.state === 'FetchingInfo'
-          || task.state === 'ReadyWithInfo' || task.pending === true,
-        retry: retryable || restored,
-        // D-120: live builds expose "open file" on the card so the freshness
-        // check is reachable where the user sees the finished task. Injected
-        // ONLY in live mode -> file:// screenshot baselines keep their DOM.
-        file: task.state === 'Completed',
-        folder: task.state === 'Completed',
-        remove: !running,
-        detail: true
-      };
-    }
-    return {
-      cancel: running || task.state === 'ReadyWithInfo',
-      retry: retryable,
-      folder: task.state === 'Completed',
-      remove: !running,
-      detail: true
-    };
-  }
-
   // ---- 0.2.1 (D-95): 进度行的构成 ---------------------------------------
   // Parts drop out independently: size unknown, speed unknown and ETA unknown
   // are three different states, and a single template cannot express all eight
@@ -1330,242 +867,27 @@
     return parts.join(' · ');
   }
 
-  // ---- 0.2.1 (D-96): 封面图 -------------------------------------------------
-  function thumbNode(task) {
-    var node = el('div', 'thumb');
-    var letter = String(task.title || '?').slice(0, 1).toUpperCase();
-    var path = task.thumbPath;
-    if (typeof path !== 'string' || path === '') {
-      node.setAttribute('data-thumb', 'letter');
-      node.textContent = letter;
-      return node;
+  // ---- 0.2.1 (D-96): 封面图 与 0.2.2 (D-102) 进度条系 ---- P3 (D-298) 起搬到
+  // queue-card.js（thumbNode / waitBar / valueBar / idleBar / doneBar /
+  // progressLine / waitHint / card 连同各自注释逐字迁出，经 10 键 ctx 接线）。
+  // 下面只留下两条渲染路径共用的进度文案来源。
+  /**
+   * P3 (D-298, 业主裁定): the ONE progress-copy source for both render paths —
+   * the full card paint (queue-card.js reads it as `ctx.cardText`) and the
+   * in-place patch (`patchProgress` above). queue-card holds no formatting
+   * helpers of its own, so first paint and patched refresh cannot drift.
+   * `complete` rebuilds the exact synthetic record the moved card() used.
+   */
+  function cardText(task, mode) {
+    if (mode === 'working') return stageText(task.stage);
+    if (mode === 'unknown') return unknownProgressText(task);
+    if (mode === 'complete') {
+      return progressText({
+        percent: 100, downloadedBytes: task.downloadedBytes,
+        totalBytes: task.totalBytes, state: 'Completed', speed: 0, eta: null
+      });
     }
-    var image = doc.createElement('img');
-    image.className = 'thumb-img';
-    image.alt = '';
-    image.setAttribute('draggable', 'false');
-    image.setAttribute('loading', 'lazy');
-    image.src = toFileUrl(path);
-    node.setAttribute('data-thumb', 'image');
-    // A deleted cache file or an unsupported codec must degrade to the badge,
-    // not leave a broken-image glyph in the middle of the card.
-    image.addEventListener('error', function () {
-      if (image.parentNode === node) node.removeChild(image);
-      node.setAttribute('data-thumb', 'letter');
-      node.textContent = letter;
-    });
-    node.appendChild(image);
-    return node;
-  }
-
-  // ---- 0.2.2 (D-102): 等待态的线性不确定进度指示器 -----------------------
-  /** 轨道与进行中卡片共用 `.bar`，只把填充条换成 CSS 动画短条。
-   *  故意不写 `aria-valuenow` / 百分比：这些状态还没有可报的数值进度。
-   *  D-115: `tone` tints the sweep. The preparing/waiting states keep the
-   *  accent colour; `work` (merging / post-processing / verifying) is yellow —
-   *  the bytes are done but the task is not, and yellow says "still working"
-   *  without pretending a number exists. */
-  function waitBar(task, tone) {
-    var bar = el('div', 'bar');
-    bar.setAttribute('data-mode', 'indeterminate');
-    bar.setAttribute('role', 'progressbar');
-    bar.setAttribute('aria-label', t(tone === 'work' ? 'queue.stage.working' : 'queue.card.waiting'));
-    if (tone) bar.setAttribute('data-tone', tone);
-    var segment = el('i');
-    segment.style.animationDelay = '-' + waitPhase(String(task.id)) + 'ms';
-    bar.appendChild(segment);
-    return bar;
-  }
-
-  /** Numeric progress: the classic filled track. Only reached when the value is a
-   *  real number (`0` included), so the width never falls back to a guess. */
-  function valueBar(task) {
-    var pct = hasPercent(task) ? Math.max(0, Math.min(100, task.percent)) : 0;
-    var bar = el('div', 'bar');
-    var fill = el('i');
-    fill.style.width = pct + '%';
-    bar.appendChild(fill);
-    bar.setAttribute('data-percent', String(task.percent));
-    return bar;
-  }
-
-  /** A terminal task that never reported a number: inert track, no animation. */
-  function idleBar() {
-    var bar = el('div', 'bar');
-    bar.setAttribute('data-mode', 'idle');
-    bar.setAttribute('aria-hidden', 'true');
-    bar.appendChild(el('i'));
-    return bar;
-  }
-
-  /** D-115: the finished track — green and full. Only ever painted for a
-   *  `Completed` record, i.e. after verification AND history succeeded. */
-  function doneBar() {
-    var bar = el('div', 'bar');
-    bar.setAttribute('data-mode', 'done');
-    bar.setAttribute('data-tone', 'done');
-    bar.setAttribute('role', 'progressbar');
-    bar.setAttribute('aria-valuemin', '0');
-    bar.setAttribute('aria-valuemax', '100');
-    bar.setAttribute('aria-valuenow', '100');
-    var fill = el('i');
-    fill.style.width = '100%';
-    bar.appendChild(fill);
-    return bar;
-  }
-
-  function progressLine(task, mode, text) {
-    var node = el('div', 'card-meta card-progress');
-    node.setAttribute('data-progress', mode === 'value' ? String(task.percent) : mode);
-    node.textContent = text;
-    return node;
-  }
-
-  /** Stage copy under the wait animation — one honest label per real phase. */
-  function waitHint(state) {
-    if (state === 'FetchingInfo') return t('queue.card.parsing');
-    if (state === 'ReadyWithInfo') return t('queue.card.ready');
-    return t('queue.card.queued');
-  }
-
-  function card(task) {
-    var node = el('article', 'card');
-    node.setAttribute('data-task-id', task.id);
-    node.setAttribute('data-state', task.state);
-    node.setAttribute('data-tab', tabOf(task.state));
-    node.setAttribute('data-selected', model.selected[task.id] === true ? 'true' : 'false');
-    var mode = progressMode(task.state, hasPercent(task), task.stage);
-    node.setAttribute('data-progress-mode', mode);
-    if (mode === 'working' && isStage(task.stage)) node.setAttribute('data-stage', task.stage);
-
-    // D-87: per-task checkbox for multi-select.
-    var check = doc.createElement('input');
-    check.type = 'checkbox';
-    check.className = 'card-check';
-    check.checked = model.selected[task.id] === true;
-    check.setAttribute('aria-label', task.title);
-    check.addEventListener('change', function () {
-      if (check.checked) model.selected[task.id] = true;
-      else delete model.selected[task.id];
-      node.setAttribute('data-selected', check.checked ? 'true' : 'false');
-      refreshToolbar();
-    });
-    node.appendChild(check);
-
-    node.appendChild(thumbNode(task));
-
-    var main = el('div', 'card-main');
-    var title = el('div', 'card-title', task.title);
-    title.setAttribute('title', task.title);
-    main.appendChild(title);
-
-    var meta = el('div', 'card-meta');
-    var badge = el('span', 'badge', shell() ? shell().stateLabel(task.state) : task.state);
-    badge.setAttribute('data-state', task.state);
-    meta.appendChild(badge);
-    meta.appendChild(doc.createTextNode(' '));
-    var suffix = task.uploader + ' · ' + (shell() ? shell().formatDuration(task.duration) : String(task.duration));
-    if (task.errorCode) suffix += ' · ' + task.errorCode;
-    meta.appendChild(doc.createTextNode(suffix));
-    // D-109: one plain-language reason for ordinary users, immediately RIGHT of
-    // the existing red failure info (the Error badge + error code) and ABOVE the
-    // progress bar. The code, the badge, retry and the detail entry are all
-    // untouched — this is an addition, never a replacement.
-    var failureKey = failureKeyOf(task);
-    if (failureKey !== null) {
-      meta.appendChild(doc.createTextNode(' · '));
-      var failure = el('span', 'card-failure', t(failureKey));
-      failure.setAttribute('data-failure-kind', isFailureKind(task.failureKind) ? task.failureKind : 'unknown');
-      meta.appendChild(failure);
-    }
-    // D-120: one small hint in the SAME meta row. It never hides the card,
-    // replaces the "已完成" badge, touches the cover/title/progress bar or
-    // deletes history. Static previews have no `fileStatus` -> no DOM change.
-    var fileKey = fileStateKey(task);
-    if (fileKey !== null) {
-      meta.appendChild(doc.createTextNode(' · '));
-      var fileState = el('span', 'card-file-state', t(fileKey));
-      fileState.setAttribute('data-file-status', task.fileStatus);
-      meta.appendChild(fileState);
-    }
-    if (task.subtitleOutcome === 'missing' || task.subtitleOutcome === 'partial') {
-      meta.appendChild(doc.createTextNode(' · '));
-      var subtitleWarning = el('span', 'card-failure', t('subtitle.outcome.' + task.subtitleOutcome));
-      subtitleWarning.setAttribute('data-subtitle-outcome', task.subtitleOutcome);
-      subtitleWarning.setAttribute('role', 'status');
-      meta.appendChild(subtitleWarning);
-    }
-    main.appendChild(meta);
-
-    if (mode === 'value') {
-      main.appendChild(valueBar(task));
-      main.appendChild(progressLine(task, 'value', progressText(task)));
-    } else if (mode === 'working') {
-      // D-115: the transfer is over, the task is not. Percent is deliberately
-      // hidden — a video+audio pair reaches 100% twice and neither means done.
-      main.appendChild(waitBar(task, 'work'));
-      main.appendChild(progressLine(task, 'working', stageText(task.stage)));
-    } else if (mode === 'complete') {
-      // D-115: green bar + the final transfer numbers. Reached only after
-      // verification passed and the history row was written (CD-12 order).
-      main.appendChild(doneBar());
-      var done = el('div', 'card-meta card-progress');
-      done.setAttribute('data-progress', '100');
-      done.textContent = progressText({ percent: 100, downloadedBytes: task.downloadedBytes, totalBytes: task.totalBytes, state: 'Completed', speed: 0, eta: null });
-      main.appendChild(done);
-    } else if (mode === 'unknown') {
-      // D-107: the D-102 animation keeps running after the state turns
-      // `Running` — a percent only appears once THIS run reported one.
-      main.appendChild(waitBar(task));
-      main.appendChild(progressLine(task, 'unknown', unknownProgressText(task)));
-    } else if (mode === 'none') {
-      // Canceled / Error before the first progress line: the terminal state must
-      // win, and "0.0%" would be an invented number.
-      main.appendChild(idleBar());
-      main.appendChild(progressLine(task, 'none', t('queue.card.noProgress')));
-    } else {
-      // 0.2.2 (D-102): 下载尚未开始（Idle / FetchingInfo / ReadyWithInfo）。
-      // 复用下载进度条的轨道，换成循环短条：大文件解析较久时也有可见反馈，
-      // 不会被当成卡死；状态文案保留，但不编造百分比。
-      main.appendChild(waitBar(task));
-      main.appendChild(el('div', 'card-meta', waitHint(task.state)));
-    }
-
-    var foot = el('div', 'card-foot');
-    var allowed = actionsFor(task);
-    var addButton = function (action, key) {
-      if (allowed[action] !== true) return;
-      var button = el('button', null, t(key));
-      button.setAttribute('type', 'button');
-      button.setAttribute('data-action', action);
-      button.setAttribute('aria-disabled', 'false');
-      if (action === 'remove') {
-        button.className = 'remove-btn';
-        button.addEventListener('click', function () { requestDelete([task.id]); });
-      } else {
-        button.addEventListener('click', function () { act(action, task); });
-      }
-      foot.appendChild(button);
-    };
-    addButton('cancel', 'queue.action.cancel');
-    addButton('retry', 'queue.action.retry');
-    addButton('file', 'detail.openFile');
-    addButton('folder', 'queue.action.open-folder');
-    addButton('remove', 'queue.action.remove');
-    foot.appendChild(el('span', 'spacer'));
-    addButton('detail', 'queue.action.detail');
-    main.appendChild(foot);
-
-    node.appendChild(main);
-
-    // D-87: right-click menu, wired once per card.
-    node.addEventListener('contextmenu', function (event) {
-      if (event && typeof event.preventDefault === 'function') event.preventDefault();
-      var x = event && typeof event.clientX === 'number' ? event.clientX : 0;
-      var y = event && typeof event.clientY === 'number' ? event.clientY : 0;
-      openContextMenu(task, x, y);
-    });
-    return node;
+    return progressText(task);
   }
 
   function emit(action, task, value) {
@@ -1641,7 +963,7 @@
     }
 
     cardsHost.textContent = '';
-    visible.forEach(function (task) { cardsHost.appendChild(card(task)); });
+    visible.forEach(function (task) { cardsHost.appendChild(queueCard.renderCard(task)); });
 
     var empty = doc.getElementById('queue-empty');
     var error = doc.getElementById('queue-error');
@@ -1774,190 +1096,31 @@
   }
 
   // ---- D-87: right-click menu + delete / clear confirmation ---------------
-  var contextTask = null;
-  var pending = { mode: 'delete', ids: [] };
+  // P4B (D-300): the whole action domain (contextTask/pending, the context
+  // menu, the D-116 dialog and requestDelete/performRemoval/clearHistory)
+  // moved into queue-task-actions.js. This file keeps the two single-entry
+  // delegates below (the YTVDLTQueue surface and the card ctx stay
+  // byte-identical) plus the selection helpers the controller's ctx consumes;
+  // the view-state / enqueue-gate wiring remains in installTaskManagement.
 
-  function openContextMenu(task, x, y) {
-    var menu = doc.getElementById('queue-context-menu');
-    if (menu === null) return;
-    contextTask = task;
-    var folder = menu.querySelector('[data-ctx="folder"]');
-    if (folder !== null) setHidden(folder, !actionsFor(task).folder);
-    setHidden(menu, false);
-    var width = menu.offsetWidth || 180;
-    var height = menu.offsetHeight || 120;
-    var maxX = Math.max(0, (global.innerWidth || 1280) - width - 8);
-    var maxY = Math.max(0, (global.innerHeight || 800) - height - 8);
-    menu.style.left = Math.min(x, maxX) + 'px';
-    menu.style.top = Math.min(y, maxY) + 'px';
+  /** D-300: single delete entry — the card ctx (`onDelete`) and the
+   *  YTVDLTQueue surface both keep pointing HERE, never straight at the
+   *  controller. */
+  function requestDelete(ids) { return taskActions.requestDelete(ids); }
+
+  /** D-300: same single-entry rule for clear-history. */
+  function clearHistory() { return taskActions.clearHistory(); }
+
+  /** D-300 (ctx.getSelectedIds): the selected ids for the "delete selected"
+   *  button — the controller reads them, the page owns the selection. */
+  function getSelectedIds() {
+    return Object.keys(model.selected).filter(function (id) { return model.selected[id] === true; });
   }
 
-  function closeContextMenu() {
-    var menu = doc.getElementById('queue-context-menu');
-    setHidden(menu, true);
-  }
-
-  function installContextMenu() {
-    var menu = doc.getElementById('queue-context-menu');
-    if (menu !== null) {
-      menu.addEventListener('click', function (event) {
-        var node = event && event.target;
-        var target = node && typeof node.closest === 'function' ? node.closest('[data-ctx]') : null;
-        if (target === null || contextTask === null) return;
-        var action = target.getAttribute('data-ctx');
-        closeContextMenu();
-        if (action === 'delete') { requestDelete([contextTask.id]); return; }
-        if (action === 'folder') { act('folder', contextTask); return; }
-        act('detail', contextTask);
-      });
-    }
-    doc.addEventListener('click', function (event) {
-      if (menu === null) return;
-      if (event && event.target && menu.contains(event.target)) return;
-      closeContextMenu();
-    });
-    doc.addEventListener('keydown', function (event) {
-      if (event && event.key === 'Escape') { closeContextMenu(); closeModal(); }
-    });
-  }
-
-  function setModalText(id, text) {
-    var node = doc.getElementById(id);
-    if (node === null) return;
-    node.removeAttribute('data-i18n');
-    node.textContent = text;
-  }
-
-  /**
-   * D-116: one destructive dialog for every entry point (single card, batch
-   * selection, clear-history).
-   *
-   * The old dialog offered TWO primary buttons — "only the record" and "also
-   * the files" — with the destructive one permanently red. That is a coin flip
-   * next to the mouse, not a decision. Now the default action is always the
-   * safe one and file deletion needs an explicit tick.
-   */
-  function openModal(mode, ids) {
-    pending.mode = mode;
-    pending.ids = ids.slice();
-    var box = doc.getElementById('queue-modal-with-files');
-    var note = doc.getElementById('queue-modal-note');
-    if (mode === 'clear') {
-      setModalText('queue-modal-title', t('queue.clear.title'));
-      setModalText('queue-modal-message', t('queue.clear.message'));
-      setModalText('queue-modal-count', t('queue.delete.count', { n: ids.length }));
-      setModalText('queue-modal-note', t('queue.clear.filesHint'));
-      setHidden(box, false);
-      setHidden(note, false);
-    } else {
-      setModalText('queue-modal-title', t('queue.delete.title'));
-      setModalText('queue-modal-message', t('queue.delete.message'));
-      setModalText('queue-modal-count', t('queue.delete.count', { n: ids.length }));
-      setModalText('queue-modal-note', t('queue.delete.filesHint'));
-      setHidden(box, false);
-      setHidden(note, false);
-    }
-    // D-116: EVERY open starts unticked — a remembered tick is how a user
-    // deletes files they meant to keep on the second pass.
-    if (box !== null) box.checked = false;
-    syncDeleteRisk();
-    setHidden(doc.getElementById('queue-modal'), false);
-  }
-
-  /**
-   * D-116: reflect the tick in the confirm button. The button is the only
-   * element that changes colour, so "blue = records only / red = records AND
-   * files" stays unambiguous in both themes.
-   */
-  function syncDeleteRisk() {
-    var box = doc.getElementById('queue-modal-with-files');
-    var label = doc.getElementById('queue-modal-check');
-    var confirm = doc.getElementById('queue-modal-confirm');
-    var withFiles = box !== null && box.checked === true;
-    if (label !== null) label.setAttribute('data-risk', withFiles ? 'true' : 'false');
-    var risk = doc.getElementById('queue-modal-risk');
-    if (risk !== null) setHidden(risk, !withFiles);
-    if (confirm === null) return;
-    confirm.className = withFiles ? 'danger' : 'primary';
-    confirm.removeAttribute('data-i18n');
-    if (pending.mode === 'clear') {
-      confirm.textContent = t(withFiles ? 'queue.clear.confirmFiles' : 'queue.clear.confirm');
-    } else {
-      confirm.textContent = t(withFiles ? 'queue.delete.confirmFiles' : 'queue.delete.confirm');
-    }
-  }
-
-  function closeModal() {
-    setHidden(doc.getElementById('queue-modal'), true);
-    pending.ids = [];
-    // D-116: never carry the tick to the next dialog.
-    var box = doc.getElementById('queue-modal-with-files');
-    if (box !== null) box.checked = false;
-  }
-
-  function requestDelete(ids) {
-    if (ids.length === 0) { notify(t('queue.notify.noSelection')); return; }
-    if (!live.active) { emit('remove', { id: ids[0] }); return; }
-    openModal('delete', ids);
-  }
-
-  /** Iterate the existing `remove` action; `withFiles` is a main-process flag. */
-  function performRemoval(ids, withFiles) {
-    var done = 0;
-    var failed = 0;
-    var filesMissing = 0;
-    var filesTrashed = 0;
-    var sharedKept = 0;
-    var failureReason = '';
-    var chain = Promise.resolve();
-    ids.forEach(function (id) {
-      chain = chain.then(function () {
-        var payload = { taskId: id, action: 'remove' };
-        if (withFiles) payload.withFiles = true;
-        return call('TASK_ACTION', payload).then(function (result) {
-          if (result && result.ok !== false) {
-            done += 1;
-            if (typeof result.filesMissing === 'number') filesMissing += result.filesMissing;
-            if (typeof result.filesTrashed === 'number') filesTrashed += result.filesTrashed;
-            if (typeof result.sharedSkipped === 'number') sharedKept += result.sharedSkipped;
-          } else {
-            failed += 1;
-            if (failureReason === '') {
-              failureReason = (result && (result.reason || result.message || result.code)) || t('queue.notify.ipc');
-            }
-          }
-        });
-      });
-    });
-    chain.then(function () {
-      pending.ids.forEach(function (id) { delete model.selected[id]; });
-      closeModal();
-      var count = failed + ' / ' + ids.length;
-      if (failed > 0) {
-        // D-120: a REAL filesystem failure says why and how to fall back to
-        // "history only". A missing file is not a failure and never lands here.
-        notify(withFiles
-          ? t('queue.delete.filesFailed', { reason: failureReason || count })
-          : t('queue.status.failed', { reason: failureReason || count }));
-      } else if (sharedKept > 0) {
-        notify(t('queue.delete.filesShared'));
-      } else if (withFiles && filesMissing > 0 && filesTrashed === 0) {
-        notify(t('queue.delete.filesAlreadyGone'));
-      } else if (withFiles) notify(t('queue.status.filesRemoved', { n: done }));
-      else if (pending.mode === 'clear') notify(t('queue.status.cleared'));
-      else notify(t('queue.status.removed', { n: done }));
-      pending.mode = 'delete';
-      refresh(true);
-    });
-  }
-
-  function clearHistory() {
-    var ids = tasks()
-      .filter(function (task) { return HISTORY_STATES.indexOf(task.state) !== -1; })
-      .map(function (task) { return task.id; });
-    if (ids.length === 0) { notify(t('queue.clear.empty')); return; }
-    if (!live.active) { emit('clear-history', null); return; }
-    openModal('clear', ids);
+  /** D-300 (ctx.forgetSelection): drop the just-removed ids from the
+   *  selection — the exact mutation the pre-split performRemoval inlined. */
+  function forgetSelection(ids) {
+    ids.forEach(function (id) { delete model.selected[id]; });
   }
 
   function installTaskManagement() {
@@ -1984,35 +1147,14 @@
         render();
       });
     }
-    var remove = doc.getElementById('queue-delete-selected');
-    if (remove !== null) {
-      remove.addEventListener('click', function () {
-        var ids = Object.keys(model.selected).filter(function (id) { return model.selected[id] === true; });
-        requestDelete(ids);
-      });
-    }
-    var clear = doc.getElementById('queue-clear-history');
-    if (clear !== null) clear.addEventListener('click', clearHistory);
-
-    var cancel = doc.getElementById('queue-modal-cancel');
-    if (cancel !== null) cancel.addEventListener('click', closeModal);
-    var backdrop = doc.getElementById('queue-modal');
-    if (backdrop !== null) {
-      backdrop.addEventListener('click', function (event) {
-        if (event && event.target === backdrop) closeModal();
-      });
-    }
-    // D-116: one confirm button; the checkbox decides whether the artifacts are
-    // recycled too. No second destructive button exists any more.
-    var confirm = doc.getElementById('queue-modal-confirm');
-    if (confirm !== null) {
-      confirm.addEventListener('click', function () {
-        var box = doc.getElementById('queue-modal-with-files');
-        performRemoval(pending.ids, box !== null && box.checked === true);
-      });
-    }
-    var withFilesBox = doc.getElementById('queue-modal-with-files');
-    if (withFilesBox !== null) withFilesBox.addEventListener('change', syncDeleteRisk);
+    // P4B (D-300): the action wiring (delete-selected / clear-history entry
+    // points, the D-116 modal controls and the context menu) lives in
+    // queue-task-actions.js — installed here, where it used to begin. What
+    // remains in this function mutates only page view state (`model.*`) or
+    // the D-239 enqueue gate (the private-mode switch below): element
+    // listeners on disjoint elements, and the boot SETTINGS_GET call keeps
+    // its position, so the net order is unchanged.
+    taskActions.install();
 
     // D-88: private mode is persisted by the host and honoured on window close.
     // D-239: the switch is only "on" once the host confirmed the write — the
@@ -2065,7 +1207,101 @@
         });
       });
     }
-    installContextMenu();
+  }
+
+  /**
+   * P3 (D-298) + P4/P5 (D-299/D-300/D-301, 业主裁定): every split module must
+   * load before this file (static <script> order in index.html:
+   * queue-model -> queue-card -> queue-star-prompt -> queue-task-actions ->
+   * queue-download -> queue.js). Boot fails loud (P2 assertPanelsRegistered
+   * style): a missing script is a named error, not an "undefined is not a
+   * function" white screen. The factory globals are checked first; each
+   * controller is then created HERE and its full contract surface is verified
+   * before the first paint (the method-set check from the owner ruling — the
+   * factory globals themselves are never overwritten, so each module's
+   * load-time surface stays stable). Runs exactly once per boot, never per
+   * render.
+   */
+  function assertQueueModulesRegistered() {
+    var features = global.YTVDLTQueueFeatures;
+    if (!features || typeof features.card !== 'function'
+      || typeof features.actionsFor !== 'function') {
+      throw new Error('queue-card.js must load before queue.js: YTVDLTQueueFeatures.card/actionsFor missing');
+    }
+    if (typeof global.YTVDLTQueueStarPrompt !== 'function') {
+      throw new Error('queue-star-prompt.js must load before queue.js: YTVDLTQueueStarPrompt missing');
+    }
+    if (typeof global.YTVDLTQueueTaskActions !== 'function') {
+      throw new Error('queue-task-actions.js must load before queue.js: YTVDLTQueueTaskActions missing');
+    }
+    var starPrompt = global.YTVDLTQueueStarPrompt({
+      doc: doc,
+      t: t,
+      call: call,
+      isLive: isLive,
+      // D-299: the RAW live list (null while unknown) — the busy check must
+      // reason about real data, never the screenshot fixture.
+      getTasks: function () { return live.tasks; }
+    });
+    if (!starPrompt || typeof starPrompt.schedule !== 'function'
+      || typeof starPrompt.maybeCheck !== 'function'
+      || typeof starPrompt.show !== 'function'
+      || typeof starPrompt.close !== 'function'
+      || typeof starPrompt.state !== 'function'
+      || typeof starPrompt.dispose !== 'function') {
+      throw new Error('queue-star-prompt.js must expose schedule/maybeCheck/show/close/state/dispose');
+    }
+    var taskActions = global.YTVDLTQueueTaskActions({
+      doc: doc,
+      t: t,
+      call: call,
+      notify: notify,
+      refresh: refresh,
+      isLive: isLive,
+      emit: emit,
+      // D-300 (方案 A): the PAGE view list (fixture fallback included —
+      // clearHistory counts what the user can see), the page-owned selection
+      // as getters/callbacks, and the page's act() for the context menu.
+      getTasks: tasks,
+      getSelectedIds: getSelectedIds,
+      forgetSelection: forgetSelection,
+      onAction: act
+    });
+    if (!taskActions || typeof taskActions.install !== 'function'
+      || typeof taskActions.openContextMenu !== 'function'
+      || typeof taskActions.requestDelete !== 'function'
+      || typeof taskActions.performRemoval !== 'function'
+      || typeof taskActions.clearHistory !== 'function'
+      || typeof taskActions.state !== 'function'
+      || typeof taskActions.dispose !== 'function') {
+      throw new Error('queue-task-actions.js must expose install/openContextMenu/requestDelete/performRemoval/clearHistory/state/dispose');
+    }
+    var queueDownload = global.YTVDLTQueueDownload({
+      doc: doc,
+      t: t,
+      call: call,
+      notify: notify,
+      refresh: refresh,
+      // D-301: the static-preview legacy path (no bridge) reads the live flag
+      // through ctx.isLive — same predicate as the moved taskBridge() check,
+      // injected (no bridge read inside the module).
+      isLive: isLive,
+      // D-301 (业主任务书 getChoice): the kind/quality/audio choices are page
+      // state — the live object, read per submission, never a snapshot.
+      getChoice: function () { return choice; },
+      // D-301: the subtitle picker and the playlist selector are page-owned
+      // components; the controller touches them only through these accessors.
+      getSubtitlePicker: function () { return subtitlePicker; },
+      getPlaylistImport: function () { return playlistImport; }
+    });
+    if (!queueDownload || typeof queueDownload.downloadPayload !== 'function'
+      || typeof queueDownload.enqueueSingleDownload !== 'function'
+      || typeof queueDownload.startRealDownload !== 'function'
+      || typeof queueDownload.state !== 'function'
+      || typeof queueDownload.dispose !== 'function') {
+      throw new Error('queue-download.js must expose downloadPayload/enqueueSingleDownload/startRealDownload/state/dispose');
+    }
+    return { starPrompt: starPrompt, taskActions: taskActions, queueDownload: queueDownload };
   }
 
   // ---- wiring ----
@@ -2150,6 +1386,17 @@
   setKind(param('kind', 'video') === 'audio' ? 'audio' : 'video');
   installLanguageSwitch();
   installFullscreen();
+  // P4B (D-300) + P5 (D-301): the combined registration check now verifies
+  // queue-task-actions.js AND queue-download.js, returning all three
+  // controllers. The creation point moved above installTaskManagement because
+  // the task-actions controller owns the action wiring its install()
+  // consumes; all factories are side-effect free, so nothing observable
+  // changes. (P4A note: starPrompt is armed by the first real TASK_LIST
+  // reply and mirrored in the exports.)
+  var controllers = assertQueueModulesRegistered();
+  var starPrompt = controllers.starPrompt;
+  var taskActions = controllers.taskActions;
+  var queueDownload = controllers.queueDownload;
   installTaskManagement();
   restoreView();
   viewReady = true;
@@ -2167,6 +1414,32 @@
   global.addEventListener('focus', markStatusStale);
   doc.addEventListener('visibilitychange', function () {
     if (doc.visibilityState !== 'hidden') markStatusStale();
+  });
+  // P3 (D-298): boot-time registration check, then wire the card renderer.
+  // 10-key ctx (业主裁定): selection and the context menu stay page-owned —
+  // the card only ever touches them through these callbacks; `isLive` is a
+  // function on purpose (no load-time snapshot); `cardText` keeps ONE copy of
+  // the progress copy shared with patchProgress. The onSelect callback folds
+  // the mutation and the toolbar refresh; the card mirrors the attribute
+  // locally afterwards (refreshToolbar reads no card attribute, so the net
+  // order is unchanged).
+  // P4B (D-300): the card's context-menu hop now goes through the controller
+  // (`onDelete` stays on the page-level delegate — single entry for both).
+  var queueCard = global.YTVDLTQueueFeatures.card({
+    doc: doc,
+    t: t,
+    toFileUrl: toFileUrl,
+    onAction: act,
+    onDelete: requestDelete,
+    isSelected: function (id) { return model.selected[id] === true; },
+    onSelect: function (id, checked) {
+      if (checked) model.selected[id] = true;
+      else delete model.selected[id];
+      refreshToolbar();
+    },
+    onContextMenu: taskActions.openContextMenu,
+    isLive: function () { return live.active; },
+    cardText: cardText
   });
   var result = render();
   if (live.active) {
@@ -2260,18 +1533,14 @@
     enqueueSingleDownload: enqueueSingleDownload,
     downloadPayload: downloadPayload,
     // D-148: test/smoke surface for the Star-prompt wiring (same idea as the
-    // subtitle-picker / txt-import exposures above).
-    starPrompt: function () {
-      return {
-        shown: starPromptShown,
-        checked: starPromptChecked,
-        dialogOpen: starPromptDialog !== null,
-        scheduled: starPromptTimer !== null
-      };
-    },
-    scheduleStarPrompt: scheduleStarPrompt,
-    maybeCheckStarPrompt: maybeCheckStarPrompt,
-    showStarPrompt: showStarPrompt,
-    closeStarPrompt: closeStarPrompt
+    // subtitle-picker / txt-import exposures above). D-299: the controller
+    // moved to queue-star-prompt.js — these delegates (and the state snapshot
+    // via `state()`) keep the surface byte-identical for tests and the
+    // packaged-app smoke driver.
+    starPrompt: function () { return starPrompt.state(); },
+    scheduleStarPrompt: function (delay) { return starPrompt.schedule(delay); },
+    maybeCheckStarPrompt: function () { return starPrompt.maybeCheck(); },
+    showStarPrompt: function () { return starPrompt.show(); },
+    closeStarPrompt: function () { return starPrompt.close(); }
   };
 })(typeof window === 'undefined' ? this : window);

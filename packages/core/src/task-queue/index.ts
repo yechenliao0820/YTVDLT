@@ -7,6 +7,10 @@ export * from './snapshot-projection.js';
 export * from './history-entry.js';
 export * from './app-error.js';
 export * from './private-cleanup.js';
+// P8 8A split (D-306): three more pure cores join the same barrel surface.
+export * from './artifact-acceptance.js';
+export * from './copy-suffix.js';
+export * from './subtitle-ownership.js';
 export {
   TaskQueue, normalizeConcurrency, DEFAULT_CONCURRENCY, MAX_CONCURRENCY,
   type TaskQueueDeps,

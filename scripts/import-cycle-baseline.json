@@ -1,0 +1,4 @@
+{
+  "$comment": "P0 import-cycle baseline (D-295). Each entry is one strongly-connected component of the RUNTIME import graph at baseline time, sorted node list joined by \" -> \". The check only fails on a cycle whose signature is NOT listed here. Shrink freely when a cycle disappears; grow only with a decision record.",
+  "cycles": []
+}

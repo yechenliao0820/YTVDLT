@@ -1,0 +1,616 @@
+/**
+ * startup/host — the createHost assembly of electron-entry (P7 7B, D-305).
+ *
+ * Moved VERBATIM from `electron-entry.ts::startApplication`: the whole
+ * `createHost` body (ports, update network, logger, runtime check, engine,
+ * subtitle preview, thumbnail cache, M5 host, component/app updaters, cover
+ * pipeline, temp-dir sweep) plus the three assembly helpers it calls
+ * (`scheduleInstallerAfterExit`, `resolveEngineUpdateSource`,
+ * `resolveComponentFeed`) and the feed constants they consume.
+ *
+ * The module stays free of runtime `electron` imports: the Electron objects
+ * the assembly touches (`shell` / `clipboard` / `nativeTheme` / `dialog` /
+ * `app.quit`, and the D-214 update-network surface factory) are injected by
+ * the composition root as the structural slices in `HostElectronSurface` —
+ * the same seam style as `ElectronShellLike` and `QuitGateApp`, so offline
+ * unit tests can fake them without loading the Electron binary (B1/D-39).
+ *
+ * The mutable holders (`refs` — hostRef / configRef / thumbnailsRef /
+ * subtitlePreviewRef / loggerRef) are OWNED by electron-entry: they are
+ * created per `startApplication` call (never module-level globals, per the
+ * P7 task book), passed in here, and filled by the assembly exactly at the
+ * points the original inline assignments ran.
+ *
+ * `createHostFactory(deps)` RETURNS the original `createHost` async function;
+ * electron-entry hands that function to `bootstrap()` unchanged, so the
+ * assembly runs at the same moment and in the same order as before.
+ */
+import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import type { CorePorts, EngineUpdateSource } from '@ytvdlt/shared';
+import {
+  ArtifactVerifier, ErrorMapper, Logger, expandEnvVars, hasUnresolvedEnvToken,
+  PRIVATE_OUTPUT_DIR,
+  type IConfigStore,
+} from '@ytvdlt/core';
+import { createEngine } from '@ytvdlt/engine-ytdlp';
+import { createNodePorts } from '../adapters/node-ports.js';
+import {
+  createElectronUpdateNetwork, type UpdateNetworkSurface,
+} from '../adapters/electron-update-network.js';
+import { createElectronShellPort } from '../adapters/electron-shell-port.js';
+import { createPathPicker } from '../adapters/path-picker.js';
+import { createLocalFileStatusPort, createTrashFilesPort } from '../adapters/local-file-status-port.js';
+import { createTempDirIo } from '../adapters/temp-dir-io.js';
+import { realInstallerWaiter } from '../installer-waiter.js';
+import { sweepEmptyTempDirs, tempDirOf } from '../task-temp-cleanup.js';
+import { createWinStartup } from '../adapters/win-startup.js';
+import {
+  checkRuntimeForApp, missingRequiredLabels, resolvedEngineVersion, runtimeCheckErrorMessage,
+} from '../runtime-resolver.js';
+import type { StartupEnvironment } from './environment.js';
+import { createQueueIntakeGate } from '../adapters/queue-intake-gate.js';
+import { LocalDirUpdateSource } from '../adapters/local-dir-update-source.js';
+import { createAppUpdateService, type AppUpdateService } from '../app-update-service.js';
+import { createThumbnailCache, type ThumbnailCache } from '../thumbnail-cache.js';
+import {
+  createComponentUpdater, allowedComponentFeed, type ComponentUpdatePort,
+} from '../component-updater.js';
+import { createM5Host, type M5Host } from '../m5-host.js';
+import { readSiteSupportNetwork } from '../site-support-network.js';
+import { createTxtFilePicker } from '../adapters/txt-file-picker.js';
+import { createSubtitlePreviewService, type SubtitlePreviewService } from '../subtitle-preview-service.js';
+import type { AppUpdatePortLike } from '../m5-channels.js';
+
+/** The public repository the updater reads (D-93). */
+export const UPDATE_REPO = Object.freeze({ owner: 'yechenliao0820', repo: 'YTVDLT' });
+
+/** yt-dlp publishes `yt-dlp.exe` + `SHA2-256SUMS` at this stable redirect. */
+export const YTDLP_COMPONENT_FEED = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download';
+export const YTDLP_VERSION_API = 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest';
+
+/**
+ * The mutable holders the assembly fills. Owned by electron-entry (created
+ * per startApplication call; the composition root and the shutdown pipeline
+ * read them through the same object), filled exactly where the original
+ * inline assignments ran.
+ */
+export interface HostRefs {
+  hostRef: M5Host | null;
+  configRef: IConfigStore | null;
+  thumbnailsRef: ThumbnailCache | null;
+  subtitlePreviewRef: SubtitlePreviewService | null;
+  loggerRef: Logger | null;
+}
+
+/**
+ * Structural slices of the Electron objects the assembly touches — the real
+ * objects from electron-entry satisfy these, and unit-test fakes can too.
+ * (Method-style declarations; no electron typings import, matching
+ * `ElectronShellLike` in electron-shell-port.ts.)
+ */
+export interface HostElectronSurface {
+  readonly shell: {
+    trashItem(path: string): Promise<void>;
+    openExternal(url: string): Promise<void>;
+    openPath(path: string): Promise<string>;
+    showItemInFolder(fullPath: string): void;
+  };
+  readonly clipboard: {
+    writeText(text: string): void;
+  };
+  readonly nativeTheme: {
+    readonly shouldUseDarkColors: boolean;
+  };
+  readonly dialog: {
+    showErrorBox(title: string, content: string): void;
+  };
+  readonly app: {
+    quit(): void;
+  };
+  /** electron-entry's `electronUpdateNetworkSurface()` — called where the original body called it. */
+  readonly updateNetworkSurface: () => UpdateNetworkSurface;
+}
+
+export interface HostAssemblyDeps {
+  readonly env: StartupEnvironment;
+  readonly refs: HostRefs;
+  readonly electron: HostElectronSurface;
+}
+
+export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host> {
+  const {
+    packaged, resourcesPath, runtimeDir, appDataDir, configDir, logsDir,
+    fixtureDir, appVersion, dataDir, pathEnv,
+  } = deps.env;
+  const refs = deps.refs;
+  const { shell, clipboard, nativeTheme, dialog, app, updateNetworkSurface } = deps.electron;
+  return async () => {
+    const ports = createNodePorts({
+      packaged,
+      resourcesPath,
+      runtimeDir,
+      appDataDir,
+      configDir,
+      logsDir,
+      appVersion,
+      shell: createElectronShellPort(shell),
+    });
+    /**
+     * D-214: ONE update-only network object shared by BOTH update chains.
+     * `readProxy` is LAZY — the ConfigStore does not exist yet at this point,
+     * and reading `network.proxy` at the start of each request means a settings
+     * change applies to the NEXT request without re-routing a download already
+     * in flight. `''` means "use the OS proxy" (never force DIRECT).
+     */
+    const updateNetwork = createElectronUpdateNetwork({
+      surface: updateNetworkSurface(),
+      readProxy: () => {
+        if (refs.configRef === null) return '';
+        const raw = refs.configRef.getDomain('network')['proxy'];
+        if (raw === undefined || raw === null) return '';
+        // A malformed non-string value must surface as an INVALID proxy error
+        // in parseUpdateProxy(), never silently degrade into "no proxy".
+        return typeof raw === 'string' ? raw : String(raw);
+      },
+    });
+    /**
+     * Update modules get their OWN ports object: even a stray `ports.http`
+     * read inside an updater lands on the update transport. Thumbnails, URL
+     * pre-checks and the rest of the host keep the original D-143-pinned ports.
+     */
+    const updatePorts: CorePorts = { ...ports, http: updateNetwork.httpPort };
+    const logger = new Logger({ ports, appVersion });
+    refs.loggerRef = logger;
+    // D-169: the runtime was never checked at start-up. `checkRuntimeForApp()`
+    // existed since M1 and had ZERO callers, so a build shipped without
+    // `yt-dlp.exe` / `node.exe` / `ffmpeg` opened a perfectly normal window and
+    // failed on the first download with a confusing spawn error. Check once, log
+    // the full report, and tell the user in their own words when a REQUIRED
+    // component is missing. Deliberately non-fatal: the queue, history, settings
+    // and cover cache still work, and refusing to start would be worse.
+    const runtimeReport = await checkRuntimeForApp(
+      { isPackaged: packaged, resourcesPath, appVersion },
+      // D-169 follow-up: hash verdicts for the ~279 MB of required files are
+      // cached by (path, size, mtimeMs) in the data dir, so a healthy install
+      // re-hashes nothing before the first window; a corrupt cache degrades to
+      // hashing everything (fail closed).
+      { cachePath: join(dataDir.dataDir, 'runtime-hash-cache.json') },
+    ).catch((error: unknown) => {
+      void logger.warn('runtime', 'start-up check threw', {
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+    if (runtimeReport !== null && runtimeReport.allRequiredOk) {
+      await logger.info('runtime', 'start-up check ok', {
+        runtimeDir: runtimeReport.runtimeDir,
+        requiredOk: runtimeReport.summary.requiredOk,
+        optionalMissing: runtimeReport.summary.optionalMissing,
+      });
+    } else if (runtimeReport !== null) {
+      const missing = missingRequiredLabels(runtimeReport);
+      await logger.error('runtime', 'start-up check failed', {
+        runtimeDir: runtimeReport.runtimeDir,
+        missing,
+        failed: runtimeReport.summary.failed,
+      });
+      if (packaged) {
+        dialog.showErrorBox('YTVDLT - runtime incomplete', runtimeCheckErrorMessage(runtimeReport));
+      }
+    }
+    // D-169 follow-up: the check above already probed `yt-dlp.exe --version`;
+    // backfill it into the error report (and the engine's own error context)
+    // instead of keeping a dead 'unknown (resolved at runtime …)' string.
+    const engineVersion = resolvedEngineVersion(runtimeReport);
+
+    const mapper = new ErrorMapper();
+    const verifier = new ArtifactVerifier({ ports });
+    const enginePath = join(runtimeDir, 'yt-dlp.exe');
+    const aria2cPath = join(runtimeDir, 'aria2c.exe');
+
+    // The engine exists before the host, the queue exists inside the host:
+    // a lazy gate is what breaks that cycle (§3.4).
+    const intakeGate = createQueueIntakeGate(() => refs.hostRef?.m4.task.queue);
+    const updateSource = resolveEngineUpdateSource(ports, runtimeDir);
+
+    const engine = createEngine('ytdlp', {
+      ports,
+      logger,
+      mapper,
+      enginePath,
+      jsRuntimePath: join(runtimeDir, 'node.exe'),
+      fixturesDir: fixtureDir,
+      appVersion,
+      // The version probed at start-up feeds the engine's own error context
+      // (previously a hardcoded fallback); omitted when the check failed.
+      ...(engineVersion === 'unknown' ? {} : { engineVersion }),
+      ...(updateSource === null ? {} : { updateSource }),
+      intakeGate,
+    });
+
+    /**
+     * Subtitle preview (stage 2).
+     *
+     * Constructing this service costs nothing: no probe runs until the renderer
+     * explicitly asks for one, so a user who never opens the picker pays no
+     * extra network call. It reuses `engine.probe` (the frozen five-method
+     * contract stays five methods) and keeps the resulting `MediaInfo` in the
+     * ticket cache, which is what lets the enqueue path skip the queue's own
+     * probe later.
+     */
+    const subtitlePreview = createSubtitlePreviewService({
+      probe: (url: string) => engine.probe(url, {
+        jsRuntimePath: join(runtimeDir, 'node.exe'),
+        noPlaylist: true,
+      }),
+      clock: ports.clock,
+      newId: () => randomUUID(),
+      logger,
+    });
+    refs.subtitlePreviewRef = subtitlePreview;
+
+    // D-67: the updater needs the host's ConfigStore, the host needs the
+    // updater for its IPC surface — a mutable holder breaks the cycle, exactly
+    // like the queue intake gate above.
+    let componentUpdater: ComponentUpdatePort | null = null;
+    const componentUpdateProxy = {
+      status: async () => componentUpdater === null
+        ? { components: [], source: null, updating: false }
+        : componentUpdater.status(),
+      check: async () => componentUpdater === null
+        ? { checkedAt: '', results: [] }
+        : componentUpdater.check(),
+      run: async () => componentUpdater === null
+        ? { ok: false, source: null, reason: '组件更新尚未就绪', results: [] }
+        : componentUpdater.run(),
+    };
+
+    // 0.2.1 (D-93): same mutable-holder trick for the app updater.
+    let appUpdater: AppUpdateService | null = null;
+    const appUpdateProxy: AppUpdatePortLike = {
+      state: () => appUpdater === null
+        ? {
+          phase: 'idle', currentVersion: appVersion, latest: null, message: '更新器尚未就绪',
+          releaseNotes: [], omittedReleaseNotes: 0,
+          downloadedBytes: 0, totalBytes: null, skippedVersion: null,
+          lastCheckedAt: null, canAutoInstall: false,
+        }
+        : appUpdater.state(),
+      perform: async (action) => appUpdater === null
+        ? {
+          ok: false, action, message: '更新器尚未就绪',
+          state: {
+            phase: 'idle', currentVersion: appVersion, latest: null, message: '',
+            releaseNotes: [], omittedReleaseNotes: 0,
+            downloadedBytes: 0, totalBytes: null, skippedVersion: null,
+            lastCheckedAt: null, canAutoInstall: false,
+          },
+        }
+        : appUpdater.perform(action),
+    };
+
+    // 0.2.1 (D-96): covers are cached next to the config, never hot-linked.
+    // D-103: the same cache now owns its own retention. All policy values come
+    // from `advanced.*` in config.json, so the Settings page and a manual edit
+    // of the config file are the same source of truth.
+    const numeric = (value: unknown, fallback: number): number =>
+      typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    const thumbnails = createThumbnailCache({
+      dir: join(dataDir.dataDir, 'thumbs'),
+      ...(ports.http === undefined ? {} : { http: ports.http }),
+      logger,
+      // D-288: when the pinned cover fetch is refused because the system proxy
+      // handed back a Fake-IP (198.18.0.0/15), retry the same https URL through
+      // Chromium's stack — the transport D-214 already gave the update channel.
+      // Its default policy is `isPublicHttpsUrl`; the bytes still have to pass
+      // the image-signature + size checks in the cache.
+      fetchViaProxy: (url, limits) => updateNetwork.httpPort.getBytes(url, {
+        timeoutMs: limits.timeoutMs,
+        maxBytes: limits.maxBytes,
+      }),
+      liveTaskIds: () => (refs.hostRef?.m4.task.queue.list().map((item) => item.id) ?? []),
+      policy: () => ({
+        enabled: refs.configRef?.get('advanced', 'autoCleanThumbnailCache') !== false,
+        maxBytes: numeric(refs.configRef?.get('advanced', 'thumbnailCacheMaxBytes'), 128 * 1024 * 1024),
+        maxFiles: numeric(refs.configRef?.get('advanced', 'thumbnailCacheMaxFiles'), 500),
+        maxAgeDays: numeric(refs.configRef?.get('advanced', 'thumbnailCacheMaxAgeDays'), 30),
+      }),
+      setPolicy: async (patch) => {
+        const config = refs.configRef;
+        if (config === null) return;
+        const next: Record<string, unknown> = {};
+        if (patch['enabled'] !== undefined) next['autoCleanThumbnailCache'] = patch['enabled'];
+        if (patch['maxBytes'] !== undefined) next['thumbnailCacheMaxBytes'] = patch['maxBytes'];
+        if (Object.keys(next).length > 0) await config.setDomain('advanced', next);
+      },
+      // §0.1 of the maintenance handbook: the ONLY deletion primitive is the
+      // OS recycle bin. Nothing in the cache adapter can permanently unlink.
+      trash: async (path) => {
+        try { await shell.trashItem(path); return true; }
+        catch { return false; }
+      },
+    });
+    refs.thumbnailsRef = thumbnails;
+
+    const host = await createM5Host({
+      ports,
+      engine,
+      verifier,
+      // D-135 (R1-01/R1-02): the pre-check needs the SAME engine identity and
+      // the SAME network the download will use.
+      //  - `enginePath` is half the catalog cache key. Omitting it made the key
+      //    `"::<version>"`, which never matched the slot built from the engine's
+      //    own reported path — the catalog re-spawned the engine on every panel
+      //    open instead of being cached.
+      //  - `siteSupportNetwork` is read LAZILY so a proxy/cookie change inside
+      //    one session is picked up; a startup snapshot would answer for a
+      //    network the next download no longer uses.
+      enginePath,
+      siteSupportNetwork: () => readSiteSupportNetwork(refs.configRef),
+      siteSupportLogger: logger,
+      jsRuntimePath: join(runtimeDir, 'node.exe'),
+      // D-167: L1 fixtures are a development surface (D-31). In a packaged
+      // build the directory does not even exist, so the channels are NOT
+      // registered instead of being registered and failing on read.
+      ...(packaged ? {} : {
+        videoFixturePath: join(fixtureDir, 'info-video.json'),
+        playlistFixturePath: join(fixtureDir, 'info-flat-playlist.json'),
+      }),
+      appVersion,
+      engineVersion,
+      dataDir: dataDir.dataDir,
+      dataDirReason: dataDir.reason,
+      ...(existsSync(aria2cPath) ? { bundledAria2cPath: aria2cPath } : {}),
+      componentUpdate: componentUpdateProxy,
+      appUpdate: appUpdateProxy,
+      thumbnails,
+      // D-166: `planAutostart` was policy with no caller; this is the caller.
+      // Windows only — elsewhere the port stays undefined and SETTINGS_SET
+      // refuses instead of pretending the toggle worked.
+      ...(process.platform === 'win32' ? { systemStartup: createWinStartup({ exePath: process.execPath }) } : {}),
+      // 0.2.1 (D-98): the output root is user-selectable. Expansion happens here
+      // (main owns `process.env`); the channel layer only persists/validates.
+      // D-117: `%USERVIDEOS%` is NOT a Windows variable — `app.getPath('videos')`
+      // is the only API that follows a OneDrive / folder redirect, so it is
+      // injected into the expansion map instead of being read from the process.
+      expandPath: (raw: string) => expandEnvVars(raw, pathEnv),
+      // D-117: manifests and child-process temp files live under `<dataDir>/work`,
+      // never in the folder the user browses for their videos.
+      internalWorkDir: join(dataDir.dataDir, 'work'),
+      pathPicker: createPathPicker(),
+      clipboard: { writeText: async (text: string) => { clipboard.writeText(text); } },
+      systemAppearance: {
+        prefersDark: () => nativeTheme.shouldUseDarkColors,
+        // Reduced motion is a CSS media query; the renderer owns it (theme.js).
+        prefersReducedMotion: () => false,
+        accent: () => null,
+      },
+      // D-87 / D-120: `shell.trashItem` is STILL the only deletion primitive
+      // (Windows Recycle Bin, never a permanent unlink). The adapter now returns
+      // one outcome per path so ENOENT counts as "already clean" while a real
+      // OS error keeps the record and reports its actual reason. See
+      // `adapters/local-file-status-port.ts`.
+      trashFiles: createTrashFilesPort((path) => shell.trashItem(path)),
+      // D-120: on-demand `stat` of recorded artifact paths only. No directory
+      // scan, no renderer filesystem access; short TTL + forced re-checks.
+      fileStatus: createLocalFileStatusPort(),
+      // D-291: a removed record's per-task temp dir (`<work>/<taskId>`) is
+      // discarded through the guarded path in `task-temp-cleanup.ts`.
+      tempDirIo: createTempDirIo(),
+      // Subtitle preview (stage 2): live probe behind an opaque, short-lived,
+      // single-use ticket bound to the target URL.
+      subtitlePreview,
+      // TXT batch import: native .txt picker + bounded read stay in main.
+      txtImportFile: createTxtFilePicker(),
+      // D-148: the SAME `shell.openExternal` seam the app updater uses below —
+      // the Star prompt opens its repo URL inside the main process, never via
+      // a renderer-supplied link.
+      openExternal: async (url: string) => { await shell.openExternal(url); },
+    });
+    refs.hostRef = host;
+    refs.configRef = host.m4.task.config;
+
+    componentUpdater = createComponentUpdater({
+      // D-214: the component chain (version query, SHA2-256SUMS manifest and
+      // yt-dlp.exe binary) is entirely on the update-only transport.
+      ports: updatePorts,
+      updateHttp: updateNetwork.httpPort,
+      logger,
+      components: [
+        {
+          id: 'yt-dlp',
+          label: 'yt-dlp',
+          fileName: 'yt-dlp.exe',
+          path: enginePath,
+          feedUrl: YTDLP_COMPONENT_FEED,
+          versionApiUrl: YTDLP_VERSION_API,
+        },
+        {
+          id: 'aria2c',
+          label: 'aria2c',
+          fileName: 'aria2c.exe',
+          path: aria2cPath,
+          // aria2c publishes no SHA2-256SUMS at a stable URL: it follows the
+          // operator mirror only, and stays hidden as "updatable" otherwise.
+          feedUrl: null,
+          versionApiUrl: null,
+        },
+      ],
+      baseUrl: resolveComponentFeed(host.m4.task.config),
+      intakeGate,
+    });
+
+    // 0.2.1 (D-94): the engine gets its own startup check, throttled to once a
+    // day. It stays silent (a log line only) — a stale yt-dlp is worth telling
+    // the user about in Settings, not worth interrupting start-up with a modal.
+    const engineAuto = host.m4.task.config.get<boolean>('advanced', 'autoCheckEngineUpdate') !== false;
+    const lastEngineRaw = host.m4.task.config.get<string>('advanced', 'lastEngineUpdateCheckAt');
+    const lastEngineMs = typeof lastEngineRaw === 'string' && lastEngineRaw.trim() !== ''
+      ? Date.parse(lastEngineRaw)
+      : Number.NaN;
+    const engineDue = Number.isNaN(lastEngineMs) || Date.now() - lastEngineMs >= 24 * 60 * 60 * 1000;
+    if (engineAuto && engineDue) {
+      void componentUpdater.check().then(async (report) => {
+        await host.m4.task.config.setDomain('advanced', {
+          lastEngineUpdateCheckAt: ports.clock.nowIso(),
+        });
+        const updatable = report.results.filter((item) => item.updateAvailable);
+        if (updatable.length > 0) {
+          await logger.info('component-check', 'engine update available', {
+            components: updatable.map((item) => `${item.id}:${item.installedVersion}->${item.latestVersion}`),
+          });
+        }
+      }).catch(() => undefined);
+    }
+
+    // 0.2.1 (D-93): the app updater, now on GitHub Releases rather than the
+    // electron-updater generic feed (which needs `latest.yml` we do not publish).
+    appUpdater = createAppUpdateService({
+      // D-214: `/releases/latest` + `/releases` use the update-only HttpPort;
+      // the installer uses the update-only STREAMING downloader, which is the
+      // existing `downloadToFile` pipeline with `net.request()` as its transport.
+      ports: updatePorts,
+      updateHttp: updateNetwork.httpPort,
+      downloadInstaller: updateNetwork.downloadInstaller,
+      logger,
+      config: host.m4.task.config,
+      currentVersion: appVersion,
+      source: UPDATE_REPO,
+      updatesDir: join(dataDir.dataDir, 'updates'),
+      openExternal: async (url: string) => { await shell.openExternal(url); },
+      openPath: async (path: string) => shell.openPath(path),
+      // D-284: quit first, install after — the NSIS guard no longer races us.
+      launchAfterExit: (installerPath: string) => scheduleInstallerAfterExit(installerPath),
+      trashPartial: async (path: string) => shell.trashItem(path),
+      quit: () => { app.quit(); },
+    });
+
+    // Covers: one attempt per task, triggered the moment the probe result is
+    // known (first progress event) and once at boot for restored tasks.
+    // D-103: `ensure()` now hits the local file first, so the boot restore is
+    // also what rebuilds the task -> cover references before the first prune.
+    const ensureCover = (taskId: string): Promise<string | null> => {
+      const record = host.m4.task.queue.get(taskId);
+      const url = record?.mediaInfo?.thumbnail ?? null;
+      if (url === null) return Promise.resolve(null);
+      // external online audit P3: the cover of a private-mode task is
+      // PRE-marked purgePending at ensure time, so an abnormal exit (crash /
+      // taskkill — private records are never persisted, D-240, and the
+      // close-time purge never ran) leaves residue the boot prune can recycle
+      // regardless of the auto-clean switch. A still-running task stays safe:
+      // the purge-pending channel sits behind the policy's live guard.
+      return thumbnails.ensure(taskId, url, { privateCover: record?.privateMode === true });
+    };
+    host.m4.task.queue.onEvent((event) => {
+      if (event.type === 'progress') { void ensureCover(event.taskId); return; }
+      if (event.type === 'state-changed' && event.to === 'Running') void ensureCover(event.taskId);
+    });
+    let bootCovers = 0;
+    const bootCoverAttempts: Promise<string | null>[] = [];
+    for (const record of host.m4.task.queue.list()) {
+      if (bootCovers >= 20) break;
+      if (record.mediaInfo?.thumbnail) { bootCoverAttempts.push(ensureCover(record.id)); bootCovers += 1; }
+    }
+    // Never delay the first frame, and never prune before the references above
+    // have been attached. A failed/slow fetch cannot block housekeeping.
+    // D-252: the boot pass runs regardless of the auto-clean switch — with the
+    // switch off, `prune()` internally recycles ONLY the `purgePending` entries
+    // a private-mode close marked (privacy correctness), never the regular
+    // age/budget/lost-reference sweep.
+    void Promise.allSettled(bootCoverAttempts).then(async () => {
+      await thumbnails.prune();
+    }).catch(() => undefined);
+
+    // D-291: empty per-task temp dirs are pure residue (yt-dlp only removes
+    // them on a clean success, D-118). The sweep is `rmdir`-only, so a folder
+    // holding a resumable `.part` is kept by the filesystem itself. Never
+    // awaited: housekeeping must not delay the first frame.
+    // D-291: private-mode tasks park their partials under the private tree;
+    // those records are never persisted (D-240), so the only way to find their
+    // orphaned folders after a crash is to scan that root too.
+    const privateRoot = expandEnvVars(PRIVATE_OUTPUT_DIR, process.env);
+    const privateWorkRoot = hasUnresolvedEnvToken(privateRoot)
+      ? []
+      : [`${privateRoot.replace(/[\\/]+$/, '')}/work`];
+    void sweepEmptyTempDirs(createTempDirIo(), {
+      recordTempDirs: host.m4.task.queue.list().map((record) => tempDirOf(record)),
+      workRoots: [join(dataDir.dataDir, 'work'), ...privateWorkRoot],
+    }).then(async (removed) => {
+      if (removed > 0) await logger.info('task-temp', 'empty temp dirs removed', { removed });
+    }).catch(() => undefined);
+
+    // Never awaited: a slow network must not delay the first frame.
+    if (appUpdater.shouldAutoCheck()) void appUpdater.check();
+    await logger.info('data-dir', 'resolved', {
+      mode: dataDir.mode, dataDir: dataDir.dataDir, reason: dataDir.reason,
+    });
+
+    return host;
+  };
+}
+
+/**
+ * Where engine bytes come from (M5-5).
+ *
+ * The official HTTPS release feed is 国际网 (N3) and therefore out of scope for
+ * this round. What IS supported is an operator-supplied directory — an intranet
+ * share or a USB stick holding `yt-dlp.exe` + `SHA2-256SUMS` — which is exactly
+ * how a domestic/offline deployment would ship an engine update:
+ *
+ *     YTVDLT_ENGINE_SOURCE_DIR=D:/updates/yt-dlp
+ *
+ * Without the variable there is no source, and `selfUpdate()` reports
+ * "nothing changed" instead of pretending.
+ */
+function resolveEngineUpdateSource(ports: CorePorts, _runtimeDir: string): EngineUpdateSource | null {
+  const dir = (process.env['YTVDLT_ENGINE_SOURCE_DIR'] ?? '').trim();
+  if (dir === '') return null;
+  return new LocalDirUpdateSource({ dir, ports });
+}
+
+/**
+ * D-284 / D-289 / D-291: start the verified installer ONLY after this process
+ * is gone. The waiter (PID poll + `--updated` + ACK handshake + retry log)
+ * lives in `installer-waiter.ts` so it stays unit-testable without importing
+ * Electron; see that file for the full failure chain it closes.
+ */
+function scheduleInstallerAfterExit(installerPath: string): Promise<boolean> {
+  return realInstallerWaiter(installerPath);
+}
+
+/**
+ * Where the component feed lives (D-67). Empty = feature disabled, and the
+ * settings button explains why instead of failing silently.
+ *
+ * Precedence: `YTVDLT_COMPONENT_FEED` (deployment override) →
+ * `advanced.componentFeedUrl` (user setting).
+ *
+ * D-161: HTTPS is REQUIRED by default. A plain-HTTP mirror (intranet NAS / LAN)
+ * needs the explicit deployment opt-in `YTVDLT_ALLOW_HTTP_COMPONENT_FEED=1`;
+ * without it the feed is silently disabled rather than fetched over cleartext.
+ * The opt-in is the documented risk confirmation: SHA-256 over the same
+ * untrusted link cannot detect a simultaneous manifest+binary substitution.
+ *
+ * 0.2.1 (D-94): yt-dlp no longer depends on this — it carries its own official
+ * feed. This value now only feeds components that have no feed of their own
+ * (aria2c), which is the domestic-mirror case.
+ */
+function resolveComponentFeed(config: M5Host['m4']['task']['config']): string | null {
+  const fromEnv = (process.env['YTVDLT_COMPONENT_FEED'] ?? '').trim();
+  const raw = fromEnv !== ''
+    ? fromEnv
+    : String(config.get<string>('advanced', 'componentFeedUrl') ?? '').trim();
+  const allowInsecureHttp = (process.env['YTVDLT_ALLOW_HTTP_COMPONENT_FEED'] ?? '').trim() === '1';
+  return allowedComponentFeed(raw, allowInsecureHttp);
+}
+
+/**
+ * The `electron-updater` path (`app-updater.ts`) is deliberately no longer
+ * called from start-up: the public releases ship no `latest.yml`, so the
+ * generic feed can only answer 404. `app-update-service.ts` replaces it with a
+ * GitHub-Releases check that verifies the installer itself before running it.
+ * `app-updater.ts` stays compiled because its coordinator/interval rules are
+ * still the reference for a future self-hosted feed (D-93).
+ */
