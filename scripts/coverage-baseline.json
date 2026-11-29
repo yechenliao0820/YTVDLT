@@ -1,6 +1,6 @@
 {
   "$comment": "P9 coverage ratchet baseline (D-309). groups: per package/directory four-dimension coverage (covered/total summed from coverage/coverage-summary.json, pct recomputed — never an average of per-file pcts). files: repo-relative source path -> covered lines pct, the set of files known at baseline write time. Ratchet rules enforced by scripts/check-coverage-ratchet.mjs: any dimension of any group dropping MORE than maxDropPercentPoints vs here is a violation; a file absent from `files` that shows 0% covered lines is a violation (new files must be tested or harness-loaded). Files at 0% AT baseline time are grandfathered (offline composition roots, B1/D-39). Regenerate with --write-baseline after a legitimate coverage change.",
-  "generatedAt": "2026-11-29T10:50:48.221Z",
+  "generatedAt": "2026-11-29T12:21:07.102Z",
   "maxDropPercentPoints": 0.5,
   "groups": {
     "packages/shared": {
@@ -42,31 +42,31 @@
         "pct": 96.33
       },
       "branches": {
-        "covered": 2823,
-        "total": 3123,
-        "pct": 90.39
+        "covered": 2785,
+        "total": 3087,
+        "pct": 90.22
       }
     },
     "packages/engine-ytdlp": {
       "lines": {
-        "covered": 1800,
+        "covered": 1778,
         "total": 1942,
-        "pct": 92.69
+        "pct": 91.56
       },
       "statements": {
-        "covered": 1800,
+        "covered": 1778,
         "total": 1942,
-        "pct": 92.69
+        "pct": 91.56
       },
       "functions": {
-        "covered": 105,
+        "covered": 104,
         "total": 109,
-        "pct": 96.33
+        "pct": 95.41
       },
       "branches": {
-        "covered": 741,
-        "total": 830,
-        "pct": 89.28
+        "covered": 705,
+        "total": 800,
+        "pct": 88.13
       }
     },
     "packages/ui": {
@@ -93,24 +93,24 @@
     },
     "apps/desktop": {
       "lines": {
-        "covered": 7116,
+        "covered": 7077,
         "total": 8569,
-        "pct": 83.04
+        "pct": 82.59
       },
       "statements": {
-        "covered": 7116,
+        "covered": 7077,
         "total": 8569,
-        "pct": 83.04
+        "pct": 82.59
       },
       "functions": {
-        "covered": 510,
+        "covered": 503,
         "total": 575,
-        "pct": 88.7
+        "pct": 87.48
       },
       "branches": {
-        "covered": 2779,
-        "total": 3269,
-        "pct": 85.01
+        "covered": 2738,
+        "total": 3227,
+        "pct": 84.85
       }
     }
   },
@@ -143,7 +143,7 @@
     "apps/desktop/src/main/m5-host.ts": 84.88,
     "apps/desktop/src/main/m5-settings-handlers.ts": 83.87,
     "apps/desktop/src/main/m5-site-handlers.ts": 93.19,
-    "apps/desktop/src/main/m5-task-handlers.ts": 99.3,
+    "apps/desktop/src/main/m5-task-handlers.ts": 89.16,
     "apps/desktop/src/main/main.ts": 0,
     "apps/desktop/src/main/notifications.ts": 89.18,
     "apps/desktop/src/main/playlist-preview-service.ts": 100,
@@ -172,7 +172,7 @@
     "apps/desktop/src/main/adapters/http-policy.ts": 93.2,
     "apps/desktop/src/main/adapters/local-dir-update-source.ts": 100,
     "apps/desktop/src/main/adapters/local-file-status-port.ts": 88.71,
-    "apps/desktop/src/main/adapters/node-ports.ts": 96.88,
+    "apps/desktop/src/main/adapters/node-ports.ts": 94.28,
     "apps/desktop/src/main/adapters/output-limiter.ts": 100,
     "apps/desktop/src/main/adapters/path-picker.ts": 0,
     "apps/desktop/src/main/adapters/process-streaming.ts": 80.8,
@@ -312,7 +312,7 @@
     "packages/engine-ytdlp/src/site-discovery.ts": 100,
     "packages/engine-ytdlp/src/subtitle-manifest.ts": 100,
     "packages/engine-ytdlp/src/utf8-tail.ts": 96,
-    "packages/engine-ytdlp/src/yt-dlp-engine.ts": 83.72,
+    "packages/engine-ytdlp/src/yt-dlp-engine.ts": 80,
     "packages/shared/src/app-update.ts": 100,
     "packages/shared/src/dialog-dto.ts": 100,
     "packages/shared/src/download-plan.ts": 100,

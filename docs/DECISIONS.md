@@ -3264,3 +3264,30 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 边界 | 只动 `scripts/check-coverage-ratchet.mjs`（新增）+ `scripts/coverage-baseline.json`（新增）+ `scripts/local-gate.mjs` + `.github/pull_request_template.md` + `docs/ARCHITECTURE.md` + 本文件；不碰 `.github/workflows`、不提 PR、不合并、不发布、不加依赖、不改 `request.ts` / electron-builder files glob / e2e 基线。ARCHITECTURE §4 原 P9 占位主题（豁免清零 / 预算整体下调 / `request.ts` 冻结解除评估）**不在业主 P9 任务书内**：五个 exempt 维持（理由仍成立——messages 双语字典、task-queue / thumbnail-cache / app-update-service / yt-dlp-engine 状态 owner 内聚）；预算已随 P2–P8 各批实际下降（task-queue 1650→1333 / thumbnail-cache 1227→1068 / app-update-service 839→779 / electron-entry 926→262 / m4-host 878→265 / queue.js 2277→1546 等），无「整体下调」依据；`request.ts` 依 D-50 维持逐字节冻结（frozen-gate 本轮 0 违规）。 |
 | 验证 | 开工前基线：`git status` 干净、`verify:quick` 7/7。改动后：`verify:quick` **7/7**；`verify:full` **14/14 PASS**（typecheck 5/5 → build-desktop → layering → frozen-gate → file-size → import-cycles → release → tests **182 文件 / 3237 过 / 6 skipped / 0 failed** → coverage-ratchet **0 violations / 0 warnings** → integration **13 文件 / 43 过** → e2e **31/31 + 反例 5/5**（chrome-headless-shell `chromium_headless_shell-1234` 真实实跑，31 case 全部 0px 像素差）→ 三门 final seal 复跑全过）；check-release 裸跑 + `--version 0.3.3` 均 8/8；acceptance M5 **67/70 PASS + 3 SKIPPED**（deferred 存量，不改判）；覆盖率四维（最终收证跑）lines 92.79 / statements 92.79 / functions 94.11 / branches 86.99（与 handoff-check 86.99% 对账一致；同套件两次运行 v8 计数抖动实测约 0.2pp，在任务书 0.5pp 容差内——基线以最终收证跑锁定）；handoff-check exit 0。 |
 | 未覆盖 | 打包版真机未复验（铁律 9——P9 纯工具链 + 文档，零产品代码改动）；acceptance M5 两红门为**存量债**（P1 交接 §7 起、P8 交接继续登记）：M5-GATE-file-coverage（installer-waiter / settings-release-notes / task-temp-cleanup 三测试文件未登记 `M3_TEST_FILE_MAP`）与 M5-GATE-docs（D-283 缺号使「D-54 起连续」断言失败）——业主另开任务处理，本轮不动 acceptance.mjs（不改判、不顺手修）；ratchet 基线锁定自本轮最终收证跑（与 `coverage/coverage-summary.json` 逐数一致），后续批次新增有覆盖文件需 `--write-baseline` 重建（0% 新文件会先被拦）；v8 覆盖率逐次运行有 ~0.2pp 抖动（本轮 86.8→86.99 实测），0.5pp 容差是任务书对此的裁定；e2e 载体是无头 shell（D-105 判例，像素基线本就以它为准），非完整 Chrome。 |
+
+
+> **更正注记（2026-11-29 · 独立审计发现 · 业主授权修复）**：上文 D-309「验证」行记录的
+> `verify:full` **14/14 PASS** 对当次运行属实，但**该次提交的
+> `scripts/coverage-baseline.json` 锁错了测量管线**——它取自 acceptance 收证跑
+> （`collectEvidence` 直跑 vitest、无位置过滤；vitest.config include
+> `tests/**/*.test.ts` 连带 `tests/integration/offline` 13 文件进覆盖），而
+> `local-gate --full` 的 coverage-ratchet 段消费的是 **run-tests wrapper 管线**
+> （`tests/unit` + `tests/contract` 位置过滤）的摘要。两管线对同一棵树在
+> engine-ytdlp / apps/desktop 两组系统性相差 0.9–1.2pp（functions 96.33→95.41 /
+> 88.7→87.48），core / shared / ui 逐位一致——**定性：基线锁错管线，不是覆盖率
+> 真实回退**（wrapper 三次运行 v3=v4=v5 逐位一致证明其确定性；P9 零产品代码
+> 改动）。实测：重锁前 `verify:full` 在 coverage-ratchet 段 FAIL（exit 1，
+> fail-fast 5 段 notRun）。修复：基线按 wrapper 管线重锁（diff 25 行，全部为
+> 两组 covered/total/pct 与 3 个 integration 淬炼文件的行覆盖
+> m5-task-handlers 99.3→89.16 / node-ports 96.88→94.28 / yt-dlp-engine
+> 83.72→80；阈值 0.5pp 与门禁脚本零改动），复跑 `verify:quick` **7/7**、
+> `verify:full` **14/14 PASS（exit 0）**，临时副本内用**完整 14 段管线**负向验证
+> （基线 apps/desktop/functions 抬高 3pp → ratchet 红命中注入值、gate exit 1、
+> 5 段 notRun；副本用后即删）。`corepack pnpm install --frozen-lockfile` 因本机
+> 无 corepack/pnpm（随包 runtime 为剥裸 node.exe，全机无 pnpm 二进制）
+> **UNVERIFIED——不声称通过**。口径规则自本次更正起生效：**coverage 基线只能从
+> wrapper 管线（`run-tests all --coverage`）锁定**；ratchet 消费方与基线来源
+> 必须同管线。非阻塞遗留（只记录不修）：ratchet 路径锚定诊断失真、
+> `--case` 单跑 dom-baseline-corrupted 负向假红、覆盖率双管线口径漂移。
+> 修复提交：`fix(p9): 重锁 coverage 基线到 wrapper 管线（D-309 更正）`
+> （即本注记所在提交）。
