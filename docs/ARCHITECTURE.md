@@ -37,7 +37,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | 字幕规划与清理 | `core/src/subtitle-planner/` + `task-queue.ts`（清理分支） | 选择规则在 `ui/src/dialogs/subtitle-picker.js`（未拆，D-225） |
 | 缩略图缓存 | `main/thumbnail-cache.ts`（index / 冷却 / purge / 预标记） | 纯策略在 `core/src/thumbnail-cache-policy/` |
 | 应用更新状态机 | `main/app-update-service.ts`（check / download / verify / install） | 纯规则在 `core/src/app-update/`；清理在 `app-update-cleanup.ts`；等待器在 `installer-waiter.ts` |
-| 私有关窗清理 | `electron-entry.ts::clearPrivateHistory` → `core private-cleanup.ts` | 封面回收 + 记录移除 + `onRemoved` temp 回收（D-252/D-292） |
+| 私有关窗清理 | `startup/shutdown.ts::clearPrivateHistory`（P7 D-305 起；可变引用 `refs` 留 electron-entry 显式传递）→ `core private-cleanup.ts` | 封面回收 + 记录移除 + `onRemoved` temp 回收（D-252/D-292） |
 
 ## 3. 模块落点与禁止事项（全文见手册 §0 铁律 15、§3.0 落点表）
 
@@ -45,6 +45,8 @@ ui（零依赖静态页） ← preload ← apps/desktop
   `queue.js`（页面状态 owner）、`yt-dlp-engine.ts`、`task-queue.ts`——新增职责
   按落点表进对应模块。M5 handler 体进 `m5-{task,download,site,settings}-handlers.ts`，
   白名单 / DTO 进 `m5-contracts.ts`，通道名只改 `shared/src/ipc.ts`（append-only）。
+  P7 起 `electron-entry.ts` 的启动环境 / createHost 装配 / 退出管线在
+  `startup/*.ts`（可变引用 `refs` 留组合根函数作用域显式传递），同样不许回填。
 - **新 UI 模块四处装载链**：页面 `index.html` 脚本位 → `ui-module-load-smoke.test.ts`
   清单 → 两个 VM harness → 截图基线（按 case 重建）；字幕组件只能由 `queue.js`
   动态装载。
@@ -70,8 +72,8 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | P4 | `queue.js` 再拆（业主任务书两批次，行为等价）：**4A** 星标引导 `queue-star-prompt.js`（独立顶层 `YTVDLTQueueStarPrompt` 工厂，ctx 5 键 `hasActiveTask→isLive+getTasks` 偏差已裁定，返回含 `dispose`；合并 boot 注册检查 `assertQueueModulesRegistered`；queue.js 2066→1960，star-prompt 221 / index.html 371 登记；7 张 queue DOM 基线各 +1 行 script、PNG 零变化）✅（D-299）；**4B** 任务操作 `queue-task-actions.js`（独立顶层 `YTVDLTQueueTaskActions` 工厂，ctx 11 键方案 A——select-all/排序/无痕开关留守 queue.js，HISTORY_STATES 读共享 queueModel，folder 判定复用 P3 `actionsFor`；queue.js 1960→1822，task-actions 347 / index.html 372 登记；基线再 +1 行×7、PNG 零变化）✅（D-300） | ✅（D-299 / D-300） |
 | P5 | `queue-download.js` 提交/预检拆分（业主任务书，行为等价）：独立顶层 `YTVDLTQueueDownload` 工厂（ctx 9 键——gated call 过界保 D-239 等待逻辑零改动，getUrl/awaitPrivateMode 零调用点不传已裁定；payload 零改动核实）；choice 控件与无痕开关留守；三薄委托保 YTVDLTQueue 表面逐字不变；queue.js 1822→1546（download 441 / index.html 373 登记）；7 张 queue DOM 基线各 +1 行 script、PNG 零变化 | ✅（D-301） |
 | P6 | `m4-host.ts` 拆分（业主任务书两批次，行为等价）：**6A** defaults/format/paths → `m4-defaults.ts`（readDefaults + D-254/D-279 拒绝错误族）/ `m4-format.ts`（applyFormatChoice）/ `m4-paths.ts`（resolveTempDirFor/withExpandedPaths/resolveAria2cPath），旧公开导出从 m4-host 再导出保留，m4-host 878→550 ✅（D-302）；**6B** 三条 intake → `m4-intake-{single,playlist,txt}.ts` 共享只读 `M4IntakeContext`（readDefaults 唯一 config 读点、single/TXT 序列经 `nextSharedSeq`、playlistSeq 留模块域），createM4Host 返回形状不变，m4-host 550→**265**（目标 200-300 命中）✅（D-303） | ✅（D-302 / D-303） |
-| P7 | `thumbnail-cache.ts` / `app-update-service.ts` 拆分 | ⬜ 待任务书 |
-| P8 | `m4-host.ts` / `electron-entry.ts` / `bootstrap.ts` 预算收紧 | ⬜ 待任务书 |
+| P7 | `electron-entry.ts` 启动阶段拆分（业主任务书两批次，行为等价）：**7A** 启动环境 11 项 → `startup/environment.ts`（逐字搬移，`app` 五值访问器注入、模块不 import electron，electron-entry 926→909）✅（D-304）；**7B** createHost 装配 → `startup/host.ts`（shell/clipboard/nativeTheme/dialog/app 经结构切片注入）+ 退出管线（before-quit / D-247 取消 / D-252 私有清理 / D-257 quit gate）→ `startup/shutdown.ts`（五可变引用 `refs` 留 electron-entry 函数作用域显式传递、退出顺序/取消预算/清理时序逐字不变；D-257 钉点随迁 + entry 接线钉），electron-entry 909→**262** ✅（D-305）。原占位主题（`thumbnail-cache.ts` / `app-update-service.ts` 拆分）未执行，待业主任务书 | ✅（D-304 / D-305） |
+| P8 | `bootstrap.ts` 预算收紧（原 P8 的 m4-host 部分已由 P6 执行、electron-entry 部分已由 P7 执行） | ⬜ 待任务书 |
 | P9 | 收尾：豁免清零，预算整体下调，`request.ts` 冻结解除评估 | ⬜ 待任务书 |
 
 > P1 起是占位主题（来源：手册 D-225 / D-226 与 P0 豁免清单），**不是承诺**——
