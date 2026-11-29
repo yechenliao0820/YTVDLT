@@ -3313,3 +3313,14 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 边界 | 只改 .github/workflows/ci.yml + 本决策；业务源码 / 测试 / package.json / pnpm-lock.yaml / desktop-pack.yml 零触碰。 |
 | 验证 | `fetch-runtime --only=ffmpeg --verify-only` 本地 exit 0（现有 runtime 10 项含 ffprobe.exe 与 manifest 一致——即 CI 将走的同一校验路径）；actionlint 1.7.12 exit 0；推送后以 PR #23 新 run 实证（盯至 completion）。 |
 | 未覆盖 | runner 上 76MB 下载的实际耗时（30 分钟预算余量充足）；ffmpeg `latest` tag 漂移风险由 pinned fallback + 字节数校验兜底（历史设计，本轮不动）。 |
+
+
+## D-312 · 2026-11-29 · fetch-runtime ffmpeg 解析改造——BtbN 迁移组织 + 资产改名致 pinned 双 404（CI step 9 红，业主指令修复并推送）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | D-311 修复后的 PR CI run 46271033803：steps 1–8 全绿（verify:quick 七门、Tests、Security suite+守卫全实跑、coverage-ratchet——D-310 两大首跑风险均未兑现），唯新增的 step 9 `fetch-runtime --only=ffmpeg` 失败：`ffmpeg LGPL shared zip: all 3 attempts failed: HTTP 404`，Tests 及后续段全部 skipped。取证链：① `api.github.com/repos/BtbN/FFmpeg-Builds` 返回 301 → **仓库已移交组织 `FFmpeg-Builds/FFmpeg-Builds`**（旧 slug 的 release 资产 URL 全部 404）；② 上游同时改名资产线：latest tag 现为 `ffmpeg-master-latest-win64-lgpl-shared.zip` + `ffmpeg-n8.1/n9.1-latest-win64-lgpl-shared-8.1/9.1.zip`——pinned 主资产 `ffmpeg-n9.0-latest-...-9.0.zip` 已不存在（n9.0 线被取消），pinned fallback `autobuild-2026-11-04-12-51` 也被上游按保留期清理（**钉死策略双 404：滚动名会漂、日期 pin 会烂**）。runner 日志与代码路径互证：resolveLatestRelease 拿到新 tag 且 assets 不含 pinned 名 → 已切 fallback → fallback 404 → catch 判 sourceUrl !== FFMPEG_URL 直接 throw（与日志中无「using pinned autobuild」行吻合）。 |
+| 决策 | fetchFfmpeg 改为**活解析**：resolveLatestRelease 指向新 slug 并带回资产尺寸；选件顺序 = pinned 精确名 → 模式 `/^ffmpeg-(n[\d.]+-latest\|master-latest)-win64-lgpl-shared(-[\d.]+)?\.zip$/`（numeric 降序，版本线优先于 master）→ meta 在场但无匹配则带完整资产清单大声报错；字节尺寸直接取 API 的 asset.size（精确完整性检查在滚动重传下仍成立）；API 不可用时回退 pinned URL/尺寸；尺寸不匹配时降级为区间（50–150MB）重试而非失败；陈旧缓存 zip 无法证明与本次解析一致时强制重下。manifest / 验证 / 提取逻辑零改动。 |
+| 边界 | 只改 scripts/fetch-runtime.mjs + resources/runtime/win-x64/runtime-manifest.json（--finalize 刷新，记录 n9.1 构建哈希）+ 本决策；业务源码 / 测试 / ci.yml / package.json / pnpm-lock.yaml / desktop-pack.yml 零触碰。 |
+| 验证 | 本地真实执行 `--only=ffmpeg`：活解析命中 n9.1 资产（82,785,738 字节）下载换装（10 bin 文件，avcodec-63 同主版本线）→ `--finalize` 刷新 manifest → `--verify-only` exit 0 → **integration 43/43 全过**（带坑 45 代理覆盖；期间一次 29 红为裸跑未带覆盖的测量失误——502 签名，非 ffmpeg 行为问题）→ check-runtime 3/3 → verify:quick 7/7；actionlint 对 ci.yml 维持 exit 0（本轮未改 ci.yml）。推送后以 PR #23 新 run 实证。 |
+| 未覆盖 | n9.1 为上游滚动重传资产，未来尺寸漂移由「API 尺寸优先 + 不匹配降级区间」双保险吸收；BtbN 若再次迁移仓库需同法更新 slug（无匹配错误已带完整资产清单便于诊断）；CI 首跑仍待云端实证。 |
