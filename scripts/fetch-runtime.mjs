@@ -87,9 +87,21 @@ async function probeVersion(exePath, argv) {
 
 async function resolveLatestRelease() {
   try {
+    // D-313: shared runner IPs hit the unauthenticated GitHub API ceiling
+    // (60 req/h) quickly — this step runs on every CI job. The token is read
+    // from the inherited child env, never passed as argv, so it cannot leak
+    // through a process listing. Absent locally: the header is simply omitted.
+    const script = [
+      "const h={'User-Agent':'YTVDLT-M1'};",
+      "if(process.env.GITHUB_TOKEN)h.Authorization='Bearer '+process.env.GITHUB_TOKEN;",
+      `fetch('${FFMPEG_LATEST_API}',{headers:h})`,
+      '.then(r=>r.json())',
+      '.then(j=>process.stdout.write(JSON.stringify({tag:j.tag_name,published:j.published_at,name:j.name,assets:(j.assets||[]).map(a=>({name:a.name,size:a.size}))})))',
+      ".catch(()=>process.stdout.write('{}'))",
+    ].join('');
     const { stdout } = await execFileAsync(
       process.execPath,
-      ['-e', `fetch('${FFMPEG_LATEST_API}',{headers:{'User-Agent':'YTVDLT-M1'}}).then(r=>r.json()).then(j=>process.stdout.write(JSON.stringify({tag:j.tag_name,published:j.published_at,name:j.name,assets:(j.assets||[]).map(a=>({name:a.name,size:a.size}))}))).catch(()=>process.stdout.write('{}'))`],
+      ['-e', script],
       { windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024 },
     );
     const parsed = JSON.parse(stdout || '{}');

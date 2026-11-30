@@ -107,12 +107,30 @@ async function resolveSpecifier(specifier, importerAbs, aliases) {
 }
 
 /** Collect internal runtime edges of one source file via the TS AST. */
-function edgesOf(absFile, content, aliases, resolveCache) {
+export function edgesOf(absFile, content) {
   const kind = absFile.endsWith('.ts')
     ? ts.ScriptKind.TS
     : ts.ScriptKind.JS;
   const source = ts.createSourceFile(absFile, content, ts.ScriptTarget.ES2022, /* setParentNodes */ false, kind);
   const edges = [];
+  /**
+   * `import('./x.js')` / `require('./x.js')` with a single literal argument is
+   * a RUNTIME edge — the module is loaded when the call runs, not at compile
+   * time. The header of this file has always claimed these are modelled; only
+   * `ImportDeclaration` / `ExportDeclaration` were actually visited, so a
+   * dynamic cycle was invisible (D-313). Specifiers that resolve outside the
+   * graph (node:*, bare packages) are dropped by resolveSpecifier as usual.
+   */
+  const dynamicCallSpecifier = (node) => {
+    if (!ts.isCallExpression(node) || node.arguments.length !== 1) return null;
+    const arg = node.arguments[0];
+    if (arg.kind !== ts.SyntaxKind.StringLiteral && arg.kind !== ts.SyntaxKind.NoSubstitutionTemplateLiteral) {
+      return null;
+    }
+    const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+    const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
+    return isDynamicImport || isRequire ? arg.text : null;
+  };
   const visit = (node) => {
     // `import type … from 'x'` and `export type … from 'x'` are elided at
     // runtime — record them as type edges so the report shows them, but the
@@ -126,6 +144,8 @@ function edgesOf(absFile, content, aliases, resolveCache) {
         edges.push({ specifier: spec.text, type: isType ? 'type' : 'runtime' });
       }
     }
+    const dynamic = dynamicCallSpecifier(node);
+    if (dynamic !== null) edges.push({ specifier: dynamic, type: 'runtime' });
     ts.forEachChild(node, visit);
   };
   ts.forEachChild(source, visit);
@@ -157,7 +177,7 @@ async function buildGraph() {
 
   for (const [id, { abs }] of nodes) {
     const content = await readFile(abs, 'utf8');
-    for (const { specifier, type } of edgesOf(abs, content, aliases)) {
+    for (const { specifier, type } of edgesOf(abs, content)) {
       const cacheKey = `${id}|${specifier}`;
       let resolved = resolveCache.get(cacheKey);
       if (resolved === undefined) {

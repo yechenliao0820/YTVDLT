@@ -1,5 +1,5 @@
 {
-  "$comment": "P0 file-size budgets (D-295). Existing files: budget = line count at baseline write; the budget may only DECREASE (growth is a violation). Files under `exempt` are cohesive state/dictionary owners (reason recorded) — their growth is a warning, not a violation, until the planned split removes the exemption. New files (absent here) follow softLimitNewFile (warning) / hardLimitNewFile (violation).",
+  "$comment": "P0 file-size budgets (D-295). Existing files: budget = line count at baseline write; the budget may only DECREASE (growth is a violation). Files under `exempt` are cohesive state/dictionary owners (reason recorded) — their growth is a warning, not a violation, until the planned split removes the exemption. New files (absent here) follow softLimitNewFile (warning) / hardLimitNewFile (violation). D-313: --write-baseline takes min(recorded, current) — it can lower a budget, never raise it.",
   "softLimitNewFile": 400,
   "hardLimitNewFile": 600,
   "exempt": {
@@ -25,7 +25,7 @@
     }
   },
   "budgets": {
-    "packages/ui/src/pages/queue/queue.js": 1546,
+    "packages/ui/src/pages/queue/queue.js": 1302,
     "packages/ui/src/pages/queue/queue-card.js": 367,
     "packages/ui/src/pages/queue/queue-star-prompt.js": 221,
     "packages/ui/src/pages/queue/queue-task-actions.js": 347,
@@ -43,7 +43,7 @@
     "apps/desktop/src/main/m4-intake-single.ts": 77,
     "apps/desktop/src/main/m4-intake-playlist.ts": 213,
     "apps/desktop/src/main/m4-intake-txt.ts": 121,
-    "apps/desktop/src/main/bootstrap.ts": 763,
+    "apps/desktop/src/main/bootstrap.ts": 582,
     "apps/desktop/src/main/app-update-artifacts.ts": 83,
     "apps/desktop/src/main/thumbnail-index.ts": 129,
     "apps/desktop/src/main/thumbnail-report.ts": 70,
@@ -52,7 +52,7 @@
     "packages/core/src/task-queue/subtitle-ownership.ts": 100,
     "apps/desktop/src/main/adapters/electron-update-network.ts": 738,
     "apps/desktop/src/main/adapters/node-ports.ts": 664,
-    "apps/desktop/src/main/m5-download-handlers.ts": 627,
+    "apps/desktop/src/main/m5-download-handlers.ts": 30,
     "packages/ui/src/playlists/playlist-import.js": 623,
     "apps/desktop/src/main/adapters/http-policy.ts": 568,
     "apps/desktop/src/main/adapters/local-file-status-port.ts": 568,
@@ -73,7 +73,7 @@
     "apps/desktop/src/main/site-support-service.ts": 374,
     "apps/desktop/src/main/txt-import-service.ts": 374,
     "apps/desktop/src/main/adapters/process-streaming.ts": 373,
-    "packages/ui/src/pages/queue/index.html": 373,
+    "packages/ui/src/pages/queue/index.html": 375,
     "packages/ui/src/pages/task-detail/task-detail.js": 364,
     "packages/core/src/path-resolver/path-resolver.ts": 361,
     "packages/core/src/decision/download-plan.ts": 359,

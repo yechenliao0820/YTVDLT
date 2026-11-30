@@ -26,6 +26,9 @@ const sources = {
   // Task 5: the pure display model loads BEFORE the page, exactly like
   // index.html does (`<script src="./queue-model.js">` precedes `queue.js`).
   model: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-model.js'), 'utf8'),
+  // P6 (D-314): the progress-copy formatters load between the model and the
+  // card renderer — same order as index.html.
+  format: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-format.js'), 'utf8'),
   // P3 (D-298): the card renderer loads between the model and the page —
   // same order as index.html.
   card: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-card.js'), 'utf8'),
@@ -38,6 +41,9 @@ const sources = {
   // P5 (D-301): the submission/pre-check controller loads between the
   // task-action controller and the page — same order as index.html.
   download: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-download.js'), 'utf8'),
+  // P6 (D-314): the live-only component loaders load immediately before the
+  // page — same order as index.html.
+  loader: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-module-loader.js'), 'utf8'),
   queue: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue.js'), 'utf8'),
 };
 
@@ -226,6 +232,7 @@ export function harness(options: {
   }
   new Function('window', sources.shell)(sandbox);
   new Function('window', sources.model)(sandbox);
+  new Function('window', sources.format)(sandbox);
   // P3 (D-298): card renderer before the page, exactly like index.html.
   new Function('window', sources.card)(sandbox);
   // P4A (D-299): Star-prompt controller between the card renderer and the
@@ -238,6 +245,7 @@ export function harness(options: {
   // controller and the page, exactly like index.html (queue.js boot asserts
   // this order).
   new Function('window', sources.download)(sandbox);
+  new Function('window', sources.loader)(sandbox);
 
   if (options.live === true) {
     sandbox.ytvdltBridge = {

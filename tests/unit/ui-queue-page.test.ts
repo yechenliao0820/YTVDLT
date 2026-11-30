@@ -229,6 +229,9 @@ beforeAll(async () => {
   await loadUiModule('app-shell.js', globals);
   // Task 5：index.html 在 queue.js 之前装载纯显示模型，导入路线保持一致。
   await loadUiModule('pages/queue/queue-model.js', globals);
+  // P6 (D-314)：进度文案纯函数在模型与卡片渲染器之间装载（与 index.html
+  // 同序），挂独立顶层全局 YTVDLTQueueFormat。
+  await loadUiModule('pages/queue/queue-format.js', globals);
   // P3 (D-298)：卡片渲染器在模型与页面之间装载（与 index.html 同序）；
   // queue.js boot 的合并注册检查依赖它先行。
   await loadUiModule('pages/queue/queue-card.js', globals);
@@ -241,6 +244,9 @@ beforeAll(async () => {
   // P5 (D-301)：提交/预检控制器在任务操作控制器与页面之间装载（与
   // index.html 同序），挂独立顶层全局 YTVDLTQueueDownload。
   await loadUiModule('pages/queue/queue-download.js', globals);
+  // P6 (D-314)：live-only 组件装载器（含全部挂载状态）在页面之前装载（与
+  // index.html 同序），挂独立顶层全局 YTVDLTQueueModuleLoader。
+  await loadUiModule('pages/queue/queue-module-loader.js', globals);
   await loadUiModule('pages/queue/queue.js', globals);
   queue = win().YTVDLTQueue;
   harnessBridge = win().ytvdltBridge;

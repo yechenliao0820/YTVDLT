@@ -22,15 +22,17 @@
  *
  * Modes:
  *   node scripts/check-file-size.mjs                  # check (default)
- *   node scripts/check-file-size.mjs --write-baseline # (re)generate budgets
- *                                                     # at CURRENT line counts
+ *   node scripts/check-file-size.mjs --write-baseline # refresh budgets at the
+ *                                                     # CURRENT counts, but only
+ *                                                     # where that LOWERS the
+ *                                                     # recorded budget (D-313)
  *
  * Output: `reports/file-size.json` (Top 20 by size + violations + warnings).
  * Exit 0 when no violations, 1 otherwise.
  */
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const BUDGET_FILE = join(ROOT, 'scripts', 'file-size-budgets.json');
@@ -103,25 +105,60 @@ async function scanCurrentTree() {
   return files;
 }
 
-async function writeBaseline() {
-  const files = await scanCurrentTree();
+/**
+ * Merge the freshly scanned tree into the committed budgets.
+ *
+ * D-313: `--write-baseline` used to overwrite every entry with the CURRENT
+ * line count, so one command turned any regression into the new budget — the
+ * ratchet could be raised by the very people it is meant to slow down. The
+ * merged budget is the minimum of the recorded one and the current count:
+ * writing the baseline may only LOWER a budget. A file that is absent from
+ * the previous baseline (new file, or a rename) is recorded at its current
+ * size, because there is nothing to raise yet.
+ */
+export function lowerOnlyBaselines(previous, files, reasons) {
   const budgets = {};
   const exempt = {};
+  const clamped = [];
   for (const { file, lines } of files) {
-    if (EXEMPTION_REASONS[file] !== undefined) {
-      exempt[file] = { baseline: lines, reason: EXEMPTION_REASONS[file] };
-    } else {
-      budgets[file] = lines;
+    if (reasons[file] !== undefined) {
+      const prior = previous?.exempt?.[file]?.baseline;
+      const baseline = Number.isFinite(prior) ? Math.min(prior, lines) : lines;
+      if (Number.isFinite(prior) && prior < lines) clamped.push({ file, lines, baseline: prior, kind: 'exempt' });
+      // The recorded reason is maintained in the committed budget file (it is
+      // updated when a split lands); the constant here is only the seed for a
+      // first write. Overwriting it would silently drop that history.
+      exempt[file] = { baseline, reason: previous?.exempt?.[file]?.reason ?? reasons[file] };
+      continue;
     }
+    const prior = previous?.budgets?.[file];
+    const budget = Number.isFinite(prior) ? Math.min(prior, lines) : lines;
+    if (Number.isFinite(prior) && prior < lines) clamped.push({ file, lines, baseline: prior, kind: 'budget' });
+    budgets[file] = budget;
   }
+  return { budgets, exempt, clamped };
+}
+
+async function writeBaseline() {
+  const files = await scanCurrentTree();
+  const previous = await readFile(BUDGET_FILE, 'utf8')
+    .then((text) => JSON.parse(text))
+    .catch(() => ({ budgets: {}, exempt: {} }));
+  const { budgets, exempt, clamped } = lowerOnlyBaselines(previous, files, EXEMPTION_REASONS);
   const payload = {
-    $comment: 'P0 file-size budgets (D-295). Existing files: budget = line count at baseline write; the budget may only DECREASE (growth is a violation). Files under `exempt` are cohesive state/dictionary owners (reason recorded) — their growth is a warning, not a violation, until the planned split removes the exemption. New files (absent here) follow softLimitNewFile (warning) / hardLimitNewFile (violation).',
+    $comment: 'P0 file-size budgets (D-295). Existing files: budget = line count at baseline write; the budget may only DECREASE (growth is a violation). Files under `exempt` are cohesive state/dictionary owners (reason recorded) — their growth is a warning, not a violation, until the planned split removes the exemption. New files (absent here) follow softLimitNewFile (warning) / hardLimitNewFile (violation). D-313: --write-baseline takes min(recorded, current) — it can lower a budget, never raise it.',
     softLimitNewFile: SOFT_LIMIT_NEW_FILE,
     hardLimitNewFile: HARD_LIMIT_NEW_FILE,
     exempt,
     budgets,
   };
   await writeFile(BUDGET_FILE, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  for (const entry of clamped) {
+    console.warn(
+      `[file-size] budget NOT raised: ${entry.file} 现状 ${entry.lines} 行 > 既有 ${entry.baseline} 行`
+      + ' —— 基线只降不升，先把文件缩回预算内（合法的上调需要单独决策，不复用 --write-baseline）',
+    );
+  }
   console.log(`[file-size] baseline written: ${Object.keys(budgets).length} budgets + ${Object.keys(exempt).length} exemptions -> ${relative(ROOT, BUDGET_FILE)}`);
 }
 
@@ -193,9 +230,26 @@ async function check() {
   return violations.length === 0 ? 0 : 1;
 }
 
-const writeBaselineRequested = process.argv.includes('--write-baseline');
-if (writeBaselineRequested) {
-  await writeBaseline();
-} else {
-  process.exitCode = await check();
+/**
+ * Only run the gate when this file IS the process entry. Without the guard,
+ * importing the module (gate-hardening tests drive `lowerOnlyBaselines`) would
+ * execute the whole check and set `process.exitCode` as an import side effect.
+ */
+function isCliEntry() {
+  const invoked = process.argv[1];
+  if (invoked === undefined) return false;
+  try {
+    return pathToFileURL(invoked).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (isCliEntry()) {
+  const writeBaselineRequested = process.argv.includes('--write-baseline');
+  if (writeBaselineRequested) {
+    await writeBaseline();
+  } else {
+    process.exitCode = await check();
+  }
 }

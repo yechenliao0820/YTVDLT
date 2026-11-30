@@ -185,7 +185,7 @@ export function checkFrozen({
 
   // R1 — the only truly frozen object (D-50).
   if (String(coreDiff ?? '').trim() !== '') {
-    reasons.push(`${FROZEN_CORE_FILE} 对 HEAD 有改动（D-50 冻结对象）`);
+    reasons.push(`${FROZEN_CORE_FILE} 对基准提交有改动（D-50 冻结对象；本地基准=HEAD，CI 基准=FROZEN_BASE）`);
   }
 
   // R2 — package.json: only the two planned dependencies may appear.
@@ -241,12 +241,17 @@ export function checkFrozen({
  * because it is counted as coverage.
  *
  * Resolution rules, all deliberate:
- *   - HEAD  side: `git show HEAD:<file>` — the committed baseline.
+ *   - BASE  side: `FROZEN_BASE` when CI provides it (PR base / pre-push
+ *     commit), otherwise `HEAD`. Without this a CI checkout — where HEAD *is*
+ *     the pull request — compares the PR with itself and every committed edit
+ *     passes (D-313).
+ *   - HEAD  side: `git show <base>:<file>` — the baseline the change is judged
+ *     against.
  *   - WORK  side: the WORKING TREE file, not the index. `git show :file` would
  *     report a staged snapshot and miss exactly the uncommitted edits this gate
  *     is meant to catch.
- *   - git unavailable or the file missing at HEAD (first commit): exit 2 with a
- *     message, never a silent pass.
+ *   - git unavailable or the file missing at the base (first commit): exit 2
+ *     with a message, never a silent pass.
  *
  *   node scripts/frozen-gate.mjs          # human output, exit 0/1
  *   node scripts/frozen-gate.mjs --json   # machine output
@@ -269,23 +274,50 @@ function gitShow(ref, cwd) {
   return run.status === 0 ? run.stdout : null;
 }
 
-export function runFrozenGateCli(cwd = process.cwd()) {
-  const headPkg = gitShow('HEAD:package.json', cwd);
+/**
+ * Base commit the diff is taken against.
+ *
+ * D-313: in CI the checked-out HEAD *is* the pull request, so `git diff HEAD`
+ * and `git show HEAD:package.json` compared the PR with itself — every
+ * committed change passed, and the gate could only ever catch uncommitted
+ * edits, which a CI checkout never has. CI therefore passes the PR base commit
+ * (or the pre-push commit on `main`) in `FROZEN_BASE`. Local runs leave it
+ * unset and keep the working-tree semantics, which is what catches an edit
+ * before it is committed.
+ *
+ * An all-zero sha means "no usable base" (new branch, forced push) — the
+ * caller then falls back to HEAD rather than diffing against nothing.
+ */
+export function resolveFrozenBase(env = process.env) {
+  const raw = String(env.FROZEN_BASE ?? '').trim();
+  return /^0{40}$/.test(raw) || /^0{64}$/.test(raw) ? '' : raw;
+}
+
+export function runFrozenGateCli(cwd = process.cwd(), baseRef = resolveFrozenBase()) {
+  // `base...HEAD` = merge-base(base, HEAD)..HEAD, i.e. exactly what the branch
+  // adds on top of its base; `HEAD` alone = working tree vs last commit.
+  const ref = baseRef || 'HEAD';
+  const range = baseRef ? `${baseRef}...HEAD` : 'HEAD';
+  const headPkg = gitShow(`${ref}:package.json`, cwd);
   if (headPkg === null) {
-    return { ok: false, reasons: ['无法读取 git HEAD:package.json（不在 git 仓库或尚无提交）'], stats: {} };
+    return {
+      ok: false,
+      reasons: [`无法读取 git ${ref}:package.json（不在 git 仓库、尚无提交，或 FROZEN_BASE=${baseRef} 不可达）`],
+      stats: {},
+    };
   }
-  const headLock = gitShow('HEAD:pnpm-lock.yaml', cwd);
+  const headLock = gitShow(`${ref}:pnpm-lock.yaml`, cwd);
   const workPkgText = readFileSync(join(cwd, 'package.json'), 'utf8');
   const workLockText = existsSync(join(cwd, 'pnpm-lock.yaml'))
     ? readFileSync(join(cwd, 'pnpm-lock.yaml'), 'utf8')
     : null;
   // The frozen contract file: an empty diff means byte-identical.
-  const coreDiffRun = spawnSync('git', ['diff', 'HEAD', '--', FROZEN_CORE_FILE], {
+  const coreDiffRun = spawnSync('git', ['diff', range, '--', FROZEN_CORE_FILE], {
     cwd, shell: false, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   });
   const coreDiff = coreDiffRun.status === 0 ? (coreDiffRun.stdout ?? '') : '__git_failed__';
   const reasons = [];
-  if (coreDiff === '__git_failed__') reasons.push(`无法对 ${FROZEN_CORE_FILE} 执行 git diff`);
+  if (coreDiff === '__git_failed__') reasons.push(`无法对 ${FROZEN_CORE_FILE} 执行 git diff ${range}`);
 
   const result = checkFrozen({
     coreDiff: coreDiff === '__git_failed__' ? '' : coreDiff,
@@ -294,7 +326,12 @@ export function runFrozenGateCli(cwd = process.cwd()) {
     lockHead: headLock,
     lockWork: workLockText,
   });
-  return { ...result, reasons: [...reasons, ...result.reasons], ok: reasons.length === 0 && result.ok };
+  return {
+    ...result,
+    reasons: [...reasons, ...result.reasons],
+    ok: reasons.length === 0 && result.ok,
+    comparedWith: range,
+  };
 }
 
 if (isCliEntry()) {
@@ -303,7 +340,7 @@ if (isCliEntry()) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else if (result.ok) {
     process.stdout.write(
-      `[frozen-gate] PASS — ${FROZEN_CORE_FILE} 未改动；package.json 白名单合规；`
+      `[frozen-gate] PASS — ${FROZEN_CORE_FILE} 未改动（对比 ${result.comparedWith}）；package.json 白名单合规；`
       + `pnpm-lock.yaml 无依赖消失（新增 ${result.stats.addedPackages?.length ?? 0}，`
       + `版本变动 ${result.stats.versionChanges ?? 0}）\n`,
     );

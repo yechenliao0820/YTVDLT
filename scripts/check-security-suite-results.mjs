@@ -18,6 +18,10 @@
  *     早已让 bash -eo pipefail 步骤失败，这里是双保险）。
  *
  * 跳过守卫（D-208 语义）：
+ *   - 其余六个文件：零跳过（D-313）。它们不依赖符号链接权限、SMB 或任何
+ *     其它环境能力——skipped>0 只表示有人 `describe.skip` 了整组，或条件
+ *     守卫被改成恒真，等于放行一条未验证的安全边界。此前只有
+ *     `win-fs-link-security.test.ts` 受检，其余六个文件可以整文件静默跳过。
  *   - 符号链接权限类跳过：零容忍。windows-latest runner 以管理员运行，应当
  *     拥有 SeCreateSymbolicLinkPrivilege；junction 用例无需权限、永远执行。
  *     任何非 allowlist 的 skipped（尤其符号链接用例）→ exit 1 + 可操作指引。
@@ -127,8 +131,29 @@ for (const expected of EXPECTED_FILES) {
 // 符号链接权限类跳过零容忍；UNC 管理员共享跳过为显式 allowlist（大声报告，
 // 不构成静默跳过——SMB 回环可达性是环境属性而非权限缺失，覆盖缺口按
 // D-206/D-208 登记）。
+//
+// D-313：此前 skipped 只对 GUARD_FILE 计算，其余六个安全文件即使整文件
+// `describe.skip` 也会 PASS——「七个文件都跑过」是结构性检查，但那六个文件
+// 可以一个用例都不执行。要求 7 的语义是「安全边界用例必须实跑」，不是
+// 「只有一个文件的用例必须实跑」；这六个文件没有任何环境能力门，skipped>0
+// 只可能来自人为跳过或条件被改成恒真。
 const CAPABILITY_SKIP_ALLOWLIST = ['A-8a', 'A-8b'];
-const skipped = flatOf(GUARD_FILE).filter((assertion) => assertion.status === 'skipped');
+const skipsByFile = new Map(
+  EXPECTED_FILES.map((file) => [file, flatOf(file).filter((assertion) => assertion.status === 'skipped')]),
+);
+const silentSkips = EXPECTED_FILES
+  .filter((file) => file !== GUARD_FILE)
+  .flatMap((file) => skipsByFile.get(file).map((assertion) => ({ file, assertion })));
+if (silentSkips.length > 0) {
+  console.error(`[security-suite-guard] SKIP GUARD FAILURE — ${silentSkips.length} 个 skipped 落在不允许跳过的安全文件里（要求 7：这六个文件没有环境能力门，跳过一个用例就等于放行一条未验证的安全边界）`);
+  for (const { file, assertion } of silentSkips) {
+    console.error(`[security-suite-guard]   - ${file} · ${assertion.fullName ?? assertion.title}`);
+  }
+  console.error('[security-suite-guard] 可操作指引：这批用例不依赖符号链接权限或 SMB 共享，skipped>0 只可能来自 describe.skip / it.skip 或条件守卫被改成恒真——恢复实跑，不要放宽本守卫。');
+  process.exit(1);
+}
+
+const skipped = skipsByFile.get(GUARD_FILE);
 const unexpectedSkips = skipped.filter((assertion) => {
   const name = String(assertion.fullName ?? assertion.title ?? '');
   return !CAPABILITY_SKIP_ALLOWLIST.some((id) => name.includes(id));
@@ -149,4 +174,5 @@ if (skipped.length > 0) {
   console.warn('[security-suite-guard] 覆盖缺口登记：UNC 真实共享场景未在 runner 验证（D-206/D-208 未覆盖），留真机。');
 }
 
-console.log(`[security-suite-guard] PASS — 七个安全文件全部执行且全绿（${report.numPassedTests} passed / 0 failed）；skipped=${skipped.length}（全部属 allowlist 能力门）。`);
+const totalSkipped = [...skipsByFile.values()].reduce((sum, list) => sum + list.length, 0);
+console.log(`[security-suite-guard] PASS — 七个安全文件全部执行且全绿（${report.numPassedTests} passed / 0 failed）；skipped=${totalSkipped}（仅 ${GUARD_FILE} 的 allowlist 能力门 ${skipped.length} 个）。`);

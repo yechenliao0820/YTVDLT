@@ -21,7 +21,7 @@
  *   - 合法任务恢复后照常回收、记录照常移除（恢复链不得误伤既有用户数据）。
  *
  * 标注【依赖 D-203】/【依赖 D-204】的用例在并行行为落地前为红：这是登记的等待项，
- * 不允许为变绿而放松断言或跳过（登记见 scripts/acceptance.mjs::A-D203）。
+ * 不允许为变绿而放松断言或跳过（登记见 scripts/acceptance/m3.mjs::A-D203）。
  */
 import { describe, it, expect } from 'vitest';
 import { IPC_CHANNELS } from '@ytvdlt/shared';

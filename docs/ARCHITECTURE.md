@@ -27,8 +27,8 @@ ui（零依赖静态页） ← preload ← apps/desktop
 
 | 状态 | 唯一 owner | 只读视图 / 边界 |
 |---|---|---|
-| 队列页面状态（DOM / 事件 / 轮询 / 视图） | `ui/src/pages/queue/queue.js` | `queue-model.js` 纯显示模型（禁 DOM / bridge，先于 queue.js 装载）；卡片纯渲染 `queue-card.js`（`YTVDLTQueueFeatures` 契约，P3 D-298：ctx 过界、加载零 DOM/零状态、不读页面可变状态）；星标引导控制器 `queue-star-prompt.js`（独立顶层 `YTVDLTQueueStarPrompt` 工厂，P4A D-299：加载零 DOM/零 timer，timer/对话框/每会话一次 CHECK 的状态随控制器走）；任务操作控制器 `queue-task-actions.js`（独立顶层 `YTVDLTQueueTaskActions` 工厂，P4B D-300：contextTask/pending/右键菜单/D-116 模态随控制器走，选择经 `getSelectedIds`/`forgetSelection` 回调过界；select-all/排序/无痕开关留在 queue.js）；提交/预检控制器 `queue-download.js`（独立顶层 `YTVDLTQueueDownload` 工厂，P5 D-301：enqueueing/预检取消条/确认框随控制器走，choice 与 D-239 无痕闸门留在 queue.js 经 gated call 过界，字幕/播放列表组件经访问器触摸） |
-| 下载提交（单链接 / TXT / 播放列表批量） | `m5-download-handlers.ts` → `m4-host.ts` | 预览票据在 `core/src/playlist/preview-cache.ts` / `txt-import-service.ts`，单次消费 |
+| 队列页面状态（DOM / 事件 / 轮询 / 视图） | `ui/src/pages/queue/queue.js` | `queue-model.js` 纯显示模型（禁 DOM / bridge，先于 queue.js 装载）；卡片纯渲染 `queue-card.js`（`YTVDLTQueueFeatures` 契约，P3 D-298：ctx 过界、加载零 DOM/零状态、不读页面可变状态）；星标引导控制器 `queue-star-prompt.js`（独立顶层 `YTVDLTQueueStarPrompt` 工厂，P4A D-299：加载零 DOM/零 timer，timer/对话框/每会话一次 CHECK 的状态随控制器走）；任务操作控制器 `queue-task-actions.js`（独立顶层 `YTVDLTQueueTaskActions` 工厂，P4B D-300：contextTask/pending/右键菜单/D-116 模态随控制器走，选择经 `getSelectedIds`/`forgetSelection` 回调过界；select-all/排序/无痕开关留在 queue.js）；提交/预检控制器 `queue-download.js`（独立顶层 `YTVDLTQueueDownload` 工厂，P5 D-301：enqueueing/预检取消条/确认框随控制器走，choice 与 D-239 无痕闸门留在 queue.js 经 gated call 过界，字幕/播放列表组件经访问器触摸）；进度文案纯函数 `queue-format.js`（独立顶层 `YTVDLTQueueFormat` 工厂，ctx 仅 `{t}`，读 `YTVDLT.shell` / `queueModel.percentLabel`，零 DOM/零状态，S3.1 D-314）；live-only 组件装载器 `queue-module-loader.js`（独立顶层 `YTVDLTQueueModuleLoader` 工厂，ctx 10 键 `{doc,global,t,live,param,notify,call,choice,refresh,enqueueSingleDownload}`，**全部挂载状态随模块走**——subtitlePicker/subtitleLoading/txtImport/txtImportLoading/playlistImport/playlistImportLoading/supportedSites/supportedSitesLoading，页面只经 get*/ensure*/notifyUrlChanged 访问，S3.2 D-314） |
+| 下载提交（单链接 / TXT / 播放列表批量） | `m5-download-handlers.ts`（组装根：建 map + 三次 register）→ `m5-download-start.ts` / `m5-txt-handlers.ts` / `m5-playlist-handlers.ts`（S2 D-314，共享枚举/读取器在 `m5-download-shared.ts`）→ `m4-host.ts` | 预览票据在 `core/src/playlist/preview-cache.ts` / `txt-import-service.ts`，单次消费 |
 | Star 引导 | `core/src/star-prompt/policy.ts`（纯策略）→ `main/star-prompt-service.ts` | 渲染层弹窗在 `queue-star-prompt.js`（P4A D-299 起；queue.js 只经首个真实 `TASK_LIST` 回复调度并保留测试面委托），频率计数与动作只由主进程读写 |
 | 任务操作（取消 / 重试 / 删除 / 打开） | `m5-task-handlers.ts::TASK_ACTION` → `core/src/task-detail/task-detail.ts` | 产物封链双门 + 回收站预检（D-182/D-203/D-207/D-221/D-223），删除回收 temp 走 `task-temp-cleanup.ts` |
 | 主题 / 外观全局态 | `ui/src/theme/theme.js`（set/sync/listen） | 持久化只走 `SETTINGS_SET` → `general.*`；settings 页视图已拆五面板（P2 D-297，`panels/*.js` 只拿 ctx、不碰 THEME_STATE），theme.js 仍是状态 owner |
@@ -43,21 +43,40 @@ ui（零依赖静态页） ← preload ← apps/desktop
 
 - **不许回填**：`m5-channels.ts`（组合根只做类型 + 合并 + 共享闭包）、
   `queue.js`（页面状态 owner）、`yt-dlp-engine.ts`、`task-queue.ts`——新增职责
-  按落点表进对应模块。M5 handler 体进 `m5-{task,download,site,settings}-handlers.ts`，
-  白名单 / DTO 进 `m5-contracts.ts`，通道名只改 `shared/src/ipc.ts`（append-only）。
+  按落点表进对应模块。M5 handler 体进 `m5-{task,site,settings}-handlers.ts`；
+  **下载域自成四个文件**（S2 D-314）：`m5-download-handlers.ts` 只做 registrar
+  （建 map + 三次 register，`ctx.precheck` 单实例透传），通道体在
+  `m5-download-start.ts`（DOWNLOAD_START）/ `m5-txt-handlers.ts`（TXT 对）/
+  `m5-playlist-handlers.ts`（播放列表三通道），共享枚举与读取器在
+  `m5-download-shared.ts`；白名单 / DTO 进 `m5-contracts.ts`，通道名只改
+  `shared/src/ipc.ts`（append-only）。
   P7 起 `electron-entry.ts` 的启动环境 / createHost 装配 / 退出管线在
   `startup/*.ts`（可变引用 `refs` 留组合根函数作用域显式传递），同样不许回填。
+  **bootstrap 也分了两层**（S1 D-314）：`bootstrap.ts` 是 composition root
+  （窗口 / 托盘 / 菜单 / IPC 注册 / 关闭策略 / 单实例）；页面信任
+  （`isTrustedLocalPage` / `assertTrustedIpcSender`）、`?prefill=` 与 `?lang=`
+  装饰器、首启语言解析与深链解析在 `bootstrap-trust.ts`，旧公开名由
+  `bootstrap.ts` 再导出（模块表面不变）。
+- **验收聚合器按里程碑分文件**（S5 D-314）：`scripts/acceptance.mjs` 是薄
+  wrapper，实现全在 `scripts/acceptance/`——`index.mjs` 只做 `--milestone`
+  分发，`shared.mjs` 是路径 / 读报告 / 证据采集 / 报告写入 / 冻结守卫，`m1..m5.mjs`
+  各一个里程碑，`m3-data.mjs` 是 M3 的纯数据大表（test-file map）。
 - **新 UI 模块四处装载链**：页面 `index.html` 脚本位 → `ui-module-load-smoke.test.ts`
-  清单 → 两个 VM harness → 截图基线（按 case 重建）；字幕组件只能由 `queue.js`
-  动态装载。
+  清单 → 两个 VM harness（外加 `ui-queue-page.test.ts` 的 import 序）→ 截图基线
+  （按 case 重建）；字幕组件只能由 `queue.js` 动态装载。
 - **冻结**：`packages/shared/src/request.ts`（逐字节）、`electron-builder.yml`
   files glob、`styles/ytvdlt.css`（M3 固定画幅 1280×800）、devDependencies 白名单。
 - **门禁**（P0 起本地强制；按业主指示，统一 GitHub 校验推迟到 P0–P9 完成后
   上传时进行——期间不写 CI YAML、不提 PR）：`check-layering.mjs`、
-  `frozen-gate.mjs`、`check-file-size.mjs`（预算只许降；五个 cohesive 豁免见
-  `scripts/file-size-budgets.json`）、`check-import-cycles.mjs`（新增运行时环
-  一律拒绝；既有环见 `scripts/import-cycle-baseline.json`）、`check-release.mjs`
-  （发版一致性）、`check-coverage-ratchet.mjs`（P9 覆盖率棘轮：基线
+  `frozen-gate.mjs`（对比基准：本地 = `HEAD`，CI = 环境变量 `FROZEN_BASE`
+  即 PR base / 推送前提交；只比 `HEAD` 会让 CI 里任何已提交改动都 PASS）、
+  `check-file-size.mjs`（预算只许降，`--write-baseline` 同样只降不升；
+  五个 cohesive 豁免见
+  `scripts/file-size-budgets.json`）、`check-import-cycles.mjs`（静态 import
+  与动态 `import()` / `require()` 构成的运行时环一律拒绝；既有环见
+  `scripts/import-cycle-baseline.json`）、`check-release.mjs`
+  （发版一致性；`--version` 只声明要检查的版本，与两个 `package.json`
+  不一致即失败，`--only` 可限定检查项）、`check-coverage-ratchet.mjs`（P9 覆盖率棘轮：基线
   `scripts/coverage-baseline.json` 按 package/目录 × 四维登记；任一维较基线
   下降超过 0.5 个百分点失败；基线外的 0% 覆盖新文件失败——新文件必须被测试
   或 harness 装载；`--write-baseline` 重建）。P1 起上述检查由
@@ -87,6 +106,7 @@ ui（零依赖静态页） ← preload ← apps/desktop
 | P7 | `electron-entry.ts` 启动阶段拆分（业主任务书两批次，行为等价）：**7A** 启动环境 11 项 → `startup/environment.ts`（逐字搬移，`app` 五值访问器注入、模块不 import electron，electron-entry 926→909）✅（D-304）；**7B** createHost 装配 → `startup/host.ts`（shell/clipboard/nativeTheme/dialog/app 经结构切片注入）+ 退出管线（before-quit / D-247 取消 / D-252 私有清理 / D-257 quit gate）→ `startup/shutdown.ts`（五可变引用 `refs` 留 electron-entry 函数作用域显式传递、退出顺序/取消预算/清理时序逐字不变；D-257 钉点随迁 + entry 接线钉），electron-entry 909→**262** ✅（D-305）。原占位主题（`thumbnail-cache.ts` / `app-update-service.ts` 拆分）未执行，待业主任务书 | ✅（D-304 / D-305） |
 | P8 | 纯函数抽取（业主任务书三独立批次，行为等价）：**8A** task-queue 三核 → `artifact-acceptance` / `copy-suffix` / `subtitle-ownership` + 各配单测，task-queue 1650→1333 ✅（D-306）；**8B** thumbnail-cache → `thumbnail-index`（index DTO 层）+ `thumbnail-report`（报告形状）+ 各配单测，thumbnail-cache 1227→1068 ✅（D-307）；**8C** app-update-service → `app-update-artifacts`（safeFileName/sidecar/isolateFile/installBaseline）+ 配单测，app-update-service 839→779 ✅（D-308） | ✅（D-306 / D-307 / D-308） |
 | P9 | 本地门禁收口与发版检查（业主任务书，不碰云端 CI）：`check-coverage-ratchet.mjs` + `coverage-baseline.json`（per-package/目录 × 四维棘轮，降 >0.5pp 失败，0% 新文件拦截）；`verify:full` 最终阻塞段（coverage-ratchet 紧随 tests，file-size / import-cycles / release 在 e2e 后复跑收口）；PR 模板与 §3 重构批次登记纪律；发版一致性 0.3.3 全过（版本一致 / release-notes / CHANGELOG / BUILD-HISTORY / latest.yml 点号资产名 / cleanup 白名单）。ARCHITECTURE §4 原 P9 占位主题（豁免清零 / 预算整体下调 / `request.ts` 冻结解除）**不在业主 P9 任务书内**：豁免五个维持（state owner 仍内聚，见 budgets 理由）、预算已随 P2–P8 各批实际下降、`request.ts` 依 D-50 维持逐字节冻结 | ✅（D-309） |
+| S1–S5 | 大文件拆分（业主任务书「大文件拆分 move-only」，五批独立提交、零行为变更）：**S1** bootstrap 信任/语言纯函数 → `bootstrap-trust.ts`，bootstrap.ts 763→582（旧公开名全部再导出）；**S2** 下载域 IPC → `m5-download-{shared,start}.ts` + `m5-{txt,playlist}-handlers.ts`，m5-download-handlers.ts 627→30（组装根，ctx.precheck 原样透传，D-160 单实例不变）；**S3.1** 进度文案 → `queue-format.js`，queue.js 1546→1473；**S3.2** live-only 装载器 → `queue-module-loader.js`（状态单份随迁），queue.js 1473→1302；**S5** `scripts/acceptance.mjs` 1961 行 → `scripts/acceptance/{index,shared,m1..m5,m3-data}.mjs`（入口保留薄 wrapper，五份报告逐字段等价）。S4（toolbar）按任务书停止条件**不做**：会把 choice/model/subtitlePicker/taskActions 变成十几个 getter/setter，越拆越乱；S6（update stack）按任务书「下次改更新链路时顺手做」顺延 | ✅（D-314） |
 
 > P1 起是占位主题（来源：手册 D-225 / D-226 与 P0 豁免清单），**不是承诺**——
 > 每阶段的范围由业主 / 任务书定义后再动工；一次任务只做一个阶段、一个批次。

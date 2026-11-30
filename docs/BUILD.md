@@ -121,8 +121,8 @@ CSC_IDENTITY_AUTO_DISCOVERY=false \
 
 | 文件 | 体积（实测） |
 |---|---|
-| `YTVDLT Setup 0.2.1.exe` | 215.8 MiB（NSIS 安装版，0.2.1 实测 226,274,545 B） |
-| `YTVDLT Setup <ver>.exe.blockmap` | ~232 KiB（差分清单） |
+| `YTVDLT.Setup.<ver>.exe` | NSIS 安装版；0.2.1 同内容产物为 215.8 MiB（226,274,545 B）。D-313 起 `nsis.artifactName` 钉成**点号名**，与 GitHub 上传后的资产名一致（手册 §9 坑 18），`latest.yml` 不再需要手工改写 |
+| `YTVDLT.Setup.<ver>.exe.blockmap` | ~232 KiB（差分清单，随安装包同名） |
 | `latest.yml` | ~341 B（electron-updater 清单；本仓库不发布，但留在产物里备查） |
 | `win-unpacked/` | 636 MB（免安装目录，可直接跑） |
 
