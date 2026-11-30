@@ -45,12 +45,12 @@
   // private-mode) plus the two single-entry delegates the tests and the card
   // ctx consume.
   // P5 (D-301): the submission/pre-check controller (payload build, pre-check
-  // bar + confirm dialog, startDownload/enqueueSingleDownload/
-  // startRealDownload) lives in `queue-download.js` — loaded between the
-  // task-action controller and this file. It owns the enqueueing flag and the
-  // transient overlays; this page keeps `choice`, the D-239 enqueue gate
-  // inside call(), the subtitle picker and the playlist selector, and the
-  // three single-entry delegates the tests and the other components consume.
+  // bar, confirm dialog, start/enqueue/startRealDownload) lives in
+  // `queue-download.js`; it owns the enqueueing flag and transient overlays. This
+  // page keeps `choice`, the D-239 enqueue gate in call(), and the three delegates.
+  // P6 (D-314): progress copy is in `queue-format.js` (pure); the four live-only
+  // loaders and ALL their mount state are in `queue-module-loader.js` — this page
+  // holds only the delegates and the moduleLoader.get* accessors.
   var MODEL = global.YTVDLT.queueModel;
   var SAMPLE = MODEL.SAMPLE;
   var TABS = MODEL.TABS;

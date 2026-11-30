@@ -43,13 +43,27 @@ ui（零依赖静态页） ← preload ← apps/desktop
 
 - **不许回填**：`m5-channels.ts`（组合根只做类型 + 合并 + 共享闭包）、
   `queue.js`（页面状态 owner）、`yt-dlp-engine.ts`、`task-queue.ts`——新增职责
-  按落点表进对应模块。M5 handler 体进 `m5-{task,download,site,settings}-handlers.ts`，
-  白名单 / DTO 进 `m5-contracts.ts`，通道名只改 `shared/src/ipc.ts`（append-only）。
+  按落点表进对应模块。M5 handler 体进 `m5-{task,site,settings}-handlers.ts`；
+  **下载域自成四个文件**（S2 D-314）：`m5-download-handlers.ts` 只做 registrar
+  （建 map + 三次 register，`ctx.precheck` 单实例透传），通道体在
+  `m5-download-start.ts`（DOWNLOAD_START）/ `m5-txt-handlers.ts`（TXT 对）/
+  `m5-playlist-handlers.ts`（播放列表三通道），共享枚举与读取器在
+  `m5-download-shared.ts`；白名单 / DTO 进 `m5-contracts.ts`，通道名只改
+  `shared/src/ipc.ts`（append-only）。
   P7 起 `electron-entry.ts` 的启动环境 / createHost 装配 / 退出管线在
   `startup/*.ts`（可变引用 `refs` 留组合根函数作用域显式传递），同样不许回填。
+  **bootstrap 也分了两层**（S1 D-314）：`bootstrap.ts` 是 composition root
+  （窗口 / 托盘 / 菜单 / IPC 注册 / 关闭策略 / 单实例）；页面信任
+  （`isTrustedLocalPage` / `assertTrustedIpcSender`）、`?prefill=` 与 `?lang=`
+  装饰器、首启语言解析与深链解析在 `bootstrap-trust.ts`，旧公开名由
+  `bootstrap.ts` 再导出（模块表面不变）。
+- **验收聚合器按里程碑分文件**（S5 D-314）：`scripts/acceptance.mjs` 是薄
+  wrapper，实现全在 `scripts/acceptance/`——`index.mjs` 只做 `--milestone`
+  分发，`shared.mjs` 是路径 / 读报告 / 证据采集 / 报告写入 / 冻结守卫，`m1..m5.mjs`
+  各一个里程碑，`m3-data.mjs` 是 M3 的纯数据大表（test-file map）。
 - **新 UI 模块四处装载链**：页面 `index.html` 脚本位 → `ui-module-load-smoke.test.ts`
-  清单 → 两个 VM harness → 截图基线（按 case 重建）；字幕组件只能由 `queue.js`
-  动态装载。
+  清单 → 两个 VM harness（外加 `ui-queue-page.test.ts` 的 import 序）→ 截图基线
+  （按 case 重建）；字幕组件只能由 `queue.js` 动态装载。
 - **冻结**：`packages/shared/src/request.ts`（逐字节）、`electron-builder.yml`
   files glob、`styles/ytvdlt.css`（M3 固定画幅 1280×800）、devDependencies 白名单。
 - **门禁**（P0 起本地强制；按业主指示，统一 GitHub 校验推迟到 P0–P9 完成后

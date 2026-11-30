@@ -13,9 +13,9 @@
  *   - tray icon + menu rebuilt from the M4 `buildTrayMenu()` model;
  *   - close-to-tray policy and the "quit only when idle" rule.
  *
- * What is NOT here: engine / verifier construction. That needs the packaged
- * runtime layout and electron-builder output (N1), so `createHost` is injected
- * and the real wiring lands with the packaging block (M5-4).
+ * What is NOT here: engine / verifier construction (packaging-block N1:
+ * `createHost` injected) and the page-trust / IPC-sender / prefill / language
+ * helpers — those live in `bootstrap-trust.ts` (S1, D-314), re-exported below.
  */
 import { IPC_CHANNELS } from '@ytvdlt/shared';
 import type { M5Host } from './m5-host.js';
