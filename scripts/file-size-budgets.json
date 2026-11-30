@@ -43,7 +43,7 @@
     "apps/desktop/src/main/m4-intake-single.ts": 77,
     "apps/desktop/src/main/m4-intake-playlist.ts": 213,
     "apps/desktop/src/main/m4-intake-txt.ts": 121,
-    "apps/desktop/src/main/bootstrap.ts": 763,
+    "apps/desktop/src/main/bootstrap.ts": 582,
     "apps/desktop/src/main/app-update-artifacts.ts": 83,
     "apps/desktop/src/main/thumbnail-index.ts": 129,
     "apps/desktop/src/main/thumbnail-report.ts": 70,
