@@ -37,6 +37,14 @@ win:
     - target: portable
       arch: [x64]
 nsis:
+  # D-313 / 手册 §9 坑 18: the default NSIS name is `${productName} Setup
+  # ${version}.${ext}` — spaces included. GitHub rewrites spaces to dots on
+  # upload (`YTVDLT Setup 0.3.3.exe` -> `YTVDLT.Setup.0.3.3.exe`), so a
+  # latest.yml carrying the local spaced name points at a file that does not
+  # exist and electron-updater 404s. Pinning the dotted name here makes the
+  # installer, the blockmap, `latest.yml` and the release asset the same
+  # string, with no hand-editing between build and upload.
+  artifactName: "YTVDLT.Setup.${version}.${ext}"
   installerIcon: apps/desktop/build/icon.ico
   uninstallerIcon: apps/desktop/build/icon.ico
   # 0.2.1 (D-97): a stable shortcut name plus an explicit icon-cache flush —

@@ -54,10 +54,15 @@ ui（零依赖静态页） ← preload ← apps/desktop
   files glob、`styles/ytvdlt.css`（M3 固定画幅 1280×800）、devDependencies 白名单。
 - **门禁**（P0 起本地强制；按业主指示，统一 GitHub 校验推迟到 P0–P9 完成后
   上传时进行——期间不写 CI YAML、不提 PR）：`check-layering.mjs`、
-  `frozen-gate.mjs`、`check-file-size.mjs`（预算只许降；五个 cohesive 豁免见
-  `scripts/file-size-budgets.json`）、`check-import-cycles.mjs`（新增运行时环
-  一律拒绝；既有环见 `scripts/import-cycle-baseline.json`）、`check-release.mjs`
-  （发版一致性）、`check-coverage-ratchet.mjs`（P9 覆盖率棘轮：基线
+  `frozen-gate.mjs`（对比基准：本地 = `HEAD`，CI = 环境变量 `FROZEN_BASE`
+  即 PR base / 推送前提交；只比 `HEAD` 会让 CI 里任何已提交改动都 PASS）、
+  `check-file-size.mjs`（预算只许降，`--write-baseline` 同样只降不升；
+  五个 cohesive 豁免见
+  `scripts/file-size-budgets.json`）、`check-import-cycles.mjs`（静态 import
+  与动态 `import()` / `require()` 构成的运行时环一律拒绝；既有环见
+  `scripts/import-cycle-baseline.json`）、`check-release.mjs`
+  （发版一致性；`--version` 只声明要检查的版本，与两个 `package.json`
+  不一致即失败，`--only` 可限定检查项）、`check-coverage-ratchet.mjs`（P9 覆盖率棘轮：基线
   `scripts/coverage-baseline.json` 按 package/目录 × 四维登记；任一维较基线
   下降超过 0.5 个百分点失败；基线外的 0% 覆盖新文件失败——新文件必须被测试
   或 harness 装载；`--write-baseline` 重建）。P1 起上述检查由

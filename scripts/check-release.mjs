@@ -3,8 +3,18 @@
  * P0 gate · release consistency check (owner decision 2026-11-28, D-295).
  *
  * Verifies that the tree is consistent for the version being asked about —
- * the current one by default, or `--version X` before tagging a release:
+ * the current one by default, or `--version X` before tagging a release.
+ * `--version X` NAMES the version to check; it does not excuse a mismatch —
+ * X must equal the version in both package.json files (D-313), otherwise a
+ * release is about to be tagged off a tree that was never bumped.
  *
+ * `--only <id[,id...]>` restricts the run to the named checks (everything not
+ * selected is reported SKIP). The pack workflow uses `--only latest-yml`
+ * because BUILD-HISTORY only gets its `## <version>` section AFTER the
+ * installer exists — the other checks would be red on a legitimate first
+ * build of a new version.
+ *
+ * Checks:
  *   1. version-consistency  — root `package.json` and
  *      `apps/desktop/package.json` carry the SAME version (manual §7: 两处必须一致);
  *   2. release-notes        — `packages/ui/src/pages/settings/release-notes.js`
@@ -66,12 +76,41 @@ const cleanupModule = await (async () => {
   }
 })();
 
-const versionArgIndex = process.argv.indexOf('--version');
-const version = versionArgIndex >= 0
-  ? process.argv[versionArgIndex + 1]
-  : JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')).version;
-const latestYmlArgIndex = process.argv.indexOf('--latest-yml');
-const latestYmlOverride = latestYmlArgIndex >= 0 ? process.argv[latestYmlArgIndex + 1] : undefined;
+/**
+ * `--flag value` reader. A missing / empty / next-flag value is a usage error,
+ * never a silent fallback: `--version` without a value used to fall through to
+ * the tree version, and `--latest-yml` without a value used to fall back to the
+ * default path — both report a pass the caller did not ask for (D-313).
+ */
+function optionValue(flag) {
+  const index = process.argv.indexOf(flag);
+  if (index < 0) return undefined;
+  const value = process.argv[index + 1];
+  if (typeof value !== 'string' || value.trim() === '' || value.startsWith('--')) {
+    console.error(`[release-check] usage: ${flag} <value> — 缺少取值，拒绝把空值当作通过`);
+    process.exit(2);
+  }
+  return value.trim();
+}
+
+const KNOWN_CHECKS = [
+  'version-consistency', 'release-notes', 'changelog', 'build-history',
+  'latest-yml', 'cleanup-whitelist',
+];
+
+const requestedVersion = optionValue('--version');
+const latestYmlOverride = optionValue('--latest-yml');
+const onlyArg = optionValue('--only');
+const onlyChecks = onlyArg === undefined
+  ? null
+  : new Set(onlyArg.split(',').map((id) => id.trim()).filter((id) => id.length > 0));
+if (onlyChecks !== null) {
+  const unknown = [...onlyChecks].filter((id) => !KNOWN_CHECKS.includes(id));
+  if (onlyChecks.size === 0 || unknown.length > 0) {
+    console.error(`[release-check] usage: --only <${KNOWN_CHECKS.join('|')}>[,id...]（收到 ${onlyArg}）`);
+    process.exit(2);
+  }
+}
 
 const checks = [];
 const record = (id, status, detail) => {
@@ -80,106 +119,131 @@ const record = (id, status, detail) => {
   console.log(`[release-check] ${mark} ${id}: ${detail}`);
 };
 
+/** `--only` gate: an excluded check is recorded SKIP, never dropped silently. */
+const wants = (id) => {
+  if (onlyChecks === null || onlyChecks.has(id)) return true;
+  record(id, 'skip', `--only=${[...onlyChecks].join(',')} 未选择该检查`);
+  return false;
+};
+
 // 1 · version consistency across the two package.json files.
 const rootPkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
 const appPkg = JSON.parse(await readFile(join(ROOT, 'apps/desktop/package.json'), 'utf8'));
-if (rootPkg.version === appPkg.version) {
-  const consistent = version === rootPkg.version || versionArgIndex >= 0;
-  record(
-    'version-consistency',
-    consistent ? 'pass' : 'fail',
-    consistent
-      ? `root=${rootPkg.version} app=${appPkg.version}${versionArgIndex >= 0 ? ` (checking future version ${version})` : ''}`
-      : `root/app agree on ${rootPkg.version} but that is not the checked version ${version} — tag a release only after both files are bumped`,
-  );
-} else {
-  record('version-consistency', 'fail', `root=${rootPkg.version} != app=${appPkg.version}`);
+const version = requestedVersion ?? rootPkg.version;
+if (wants('version-consistency')) {
+  if (rootPkg.version !== appPkg.version) {
+    record('version-consistency', 'fail', `root=${rootPkg.version} != app=${appPkg.version}`);
+  } else if (requestedVersion !== undefined && requestedVersion !== rootPkg.version) {
+    // D-313: the old `|| versionArgIndex >= 0` made ANY --version value pass,
+    // so `--version 9.9.9` reported a consistent tree. A version that is not
+    // in both files cannot be released from this tree.
+    record(
+      'version-consistency',
+      'fail',
+      `--version ${requestedVersion} 与仓库版本 ${rootPkg.version} 不一致 — 先把 root 与 apps/desktop 两个 package.json 一起升到该版本再发版`,
+    );
+  } else {
+    record(
+      'version-consistency',
+      'pass',
+      `root=${rootPkg.version} app=${appPkg.version}${requestedVersion !== undefined ? ` (checking version ${requestedVersion})` : ''}`,
+    );
+  }
 }
 
 // 2 · the bundled release-notes catalogue carries the version.
-const notesSource = await readFile(join(ROOT, ...RELEASE_NOTES.split('/')), 'utf8');
-record(
-  'release-notes',
-  new RegExp(`version:\\s*['"]${escapeRegExp(version)}['"]`).test(notesSource) ? 'pass' : 'fail',
-  new RegExp(`version:\\s*['"]${escapeRegExp(version)}['"]`).test(notesSource)
-    ? `${RELEASE_NOTES} has a ${version} entry`
-    : `${RELEASE_NOTES} has no ${version} entry — D-287 requires it before packaging`,
-);
+if (wants('release-notes')) {
+  const notesSource = await readFile(join(ROOT, ...RELEASE_NOTES.split('/')), 'utf8');
+  const hasEntry = new RegExp(`version:\\s*['"]${escapeRegExp(version)}['"]`).test(notesSource);
+  record(
+    'release-notes',
+    hasEntry ? 'pass' : 'fail',
+    hasEntry
+      ? `${RELEASE_NOTES} has a ${version} entry`
+      : `${RELEASE_NOTES} has no ${version} entry — D-287 requires it before packaging`,
+  );
+}
 
 // 3 · CHANGELOG row.
-const changelog = await readFile(join(ROOT, 'docs', 'CHANGELOG.md'), 'utf8');
-record(
-  'changelog',
-  new RegExp(`\\|\\s*${escapeRegExp(version)}\\s*\\|`).test(changelog) ? 'pass' : 'fail',
-  new RegExp(`\\|\\s*${escapeRegExp(version)}\\s*\\|`).test(changelog)
-    ? `docs/CHANGELOG.md has a ${version} row`
-    : `docs/CHANGELOG.md has no ${version} row`,
-);
+if (wants('changelog')) {
+  const changelog = await readFile(join(ROOT, 'docs', 'CHANGELOG.md'), 'utf8');
+  const hasRow = new RegExp(`\\|\\s*${escapeRegExp(version)}\\s*\\|`).test(changelog);
+  record(
+    'changelog',
+    hasRow ? 'pass' : 'fail',
+    hasRow ? `docs/CHANGELOG.md has a ${version} row` : `docs/CHANGELOG.md has no ${version} row`,
+  );
+}
 
 // 4 · BUILD-HISTORY section.
-const buildHistory = await readFile(join(ROOT, 'docs', 'BUILD-HISTORY.md'), 'utf8');
-record(
-  'build-history',
-  new RegExp(`^##\\s*${escapeRegExp(version)}[（ (]`, 'm').test(buildHistory) ? 'pass' : 'fail',
-  new RegExp(`^##\\s*${escapeRegExp(version)}[（ (]`, 'm').test(buildHistory)
-    ? `docs/BUILD-HISTORY.md has a ${version} section`
-    : `docs/BUILD-HISTORY.md has no "## ${version}" section`,
-);
+if (wants('build-history')) {
+  const buildHistory = await readFile(join(ROOT, 'docs', 'BUILD-HISTORY.md'), 'utf8');
+  const hasSection = new RegExp(`^##\\s*${escapeRegExp(version)}[（ (]`, 'm').test(buildHistory);
+  record(
+    'build-history',
+    hasSection ? 'pass' : 'fail',
+    hasSection
+      ? `docs/BUILD-HISTORY.md has a ${version} section`
+      : `docs/BUILD-HISTORY.md has no "## ${version}" section`,
+  );
+}
 
 // 5 · latest.yml asset naming (§9 pitfall 18) — only enforceable when the
 // dist folder of that version is present; it is not committed to the repo.
-const latestYmlPath = latestYmlOverride ?? join(ROOT, `dist-${version}`, 'latest.yml');
-let latestYmlText = null;
-try { latestYmlText = await readFile(latestYmlPath, 'utf8'); } catch { latestYmlText = null; }
-if (latestYmlText === null) {
-  record('latest-yml', 'skip', `${relative(ROOT, latestYmlPath)} not found (dist is not committed) — check again with --latest-yml before publishing`);
-} else {
-  const dotted = `YTVDLT.Setup.${version}.exe`;
-  const spaced = `YTVDLT Setup ${version}.exe`;
-  const referencesDotted = latestYmlText.includes(dotted);
-  const referencesSpaced = latestYmlText.includes(spaced);
-  record(
-    'latest-yml',
-    referencesDotted && !referencesSpaced ? 'pass' : 'fail',
-    referencesDotted && !referencesSpaced
-      ? `latest.yml references the GitHub-normalised asset name ${dotted}`
-      : `latest.yml must reference ${dotted} (spaced name present: ${referencesSpaced}, dotted present: ${referencesDotted})`,
-  );
+if (wants('latest-yml')) {
+  const latestYmlPath = latestYmlOverride ?? join(ROOT, `dist-${version}`, 'latest.yml');
+  let latestYmlText = null;
+  try { latestYmlText = await readFile(latestYmlPath, 'utf8'); } catch { latestYmlText = null; }
+  if (latestYmlText === null) {
+    record('latest-yml', 'skip', `${relative(ROOT, latestYmlPath)} not found (dist is not committed) — check again with --latest-yml before publishing`);
+  } else {
+    const dotted = `YTVDLT.Setup.${version}.exe`;
+    const spaced = `YTVDLT Setup ${version}.exe`;
+    const referencesDotted = latestYmlText.includes(dotted);
+    const referencesSpaced = latestYmlText.includes(spaced);
+    record(
+      'latest-yml',
+      referencesDotted && !referencesSpaced ? 'pass' : 'fail',
+      referencesDotted && !referencesSpaced
+        ? `latest.yml references the GitHub-normalised asset name ${dotted}`
+        : `latest.yml must reference ${dotted} (spaced name present: ${referencesSpaced}, dotted present: ${referencesDotted})`,
+    );
+  }
 }
 
 // 6 · drive the REAL cleanup module through its exported API with an
 // in-memory storage port — the whitelist regex itself is never copied here.
-const storage = new Map();
-const memoryFiles = {
-  read: async (path) => {
-    const value = storage.get(path);
-    if (value === undefined) throw new Error(`ENOENT: ${path}`);
-    return value;
-  },
-  write: async (path, data) => { storage.set(path, data); },
-  isRegularFile: async () => true,
-  hash: async () => 'x',
-  list: async () => [],
-  remove: async () => {},
-};
-const { rememberPendingUpdate } = cleanupModule;
-const sha256 = 'a'.repeat(64);
-const cleanupResults = [];
-for (const [label, installerName, expected] of [
-  ['dotted release asset', `YTVDLT.Setup.${version}.exe`, true],
-  ['spaced local build name', `YTVDLT Setup ${version}.exe`, true],
-  ['foreign name rejected', `SomeOtherTool.Setup.${version}.exe`, false],
-]) {
-  storage.clear();
-  const accepted = await rememberPendingUpdate(
-    memoryFiles, 'C:/tmp/updates', '0.0.1', version, `C:/tmp/updates/${installerName}`, sha256,
-  );
-  cleanupResults.push({ label, installerName, accepted, expected });
-  record(
-    'cleanup-whitelist',
-    accepted === expected ? 'pass' : 'fail',
-    `${label} "${installerName}" -> ${accepted ? 'accepted' : 'rejected'} (expected ${expected ? 'accept' : 'reject'})`,
-  );
+if (wants('cleanup-whitelist')) {
+  const storage = new Map();
+  const memoryFiles = {
+    read: async (path) => {
+      const value = storage.get(path);
+      if (value === undefined) throw new Error(`ENOENT: ${path}`);
+      return value;
+    },
+    write: async (path, data) => { storage.set(path, data); },
+    isRegularFile: async () => true,
+    hash: async () => 'x',
+    list: async () => [],
+    remove: async () => {},
+  };
+  const { rememberPendingUpdate } = cleanupModule;
+  const sha256 = 'a'.repeat(64);
+  for (const [label, installerName, expected] of [
+    ['dotted release asset', `YTVDLT.Setup.${version}.exe`, true],
+    ['spaced local build name', `YTVDLT Setup ${version}.exe`, true],
+    ['foreign name rejected', `SomeOtherTool.Setup.${version}.exe`, false],
+  ]) {
+    storage.clear();
+    const accepted = await rememberPendingUpdate(
+      memoryFiles, 'C:/tmp/updates', '0.0.1', version, `C:/tmp/updates/${installerName}`, sha256,
+    );
+    record(
+      'cleanup-whitelist',
+      accepted === expected ? 'pass' : 'fail',
+      `${label} "${installerName}" -> ${accepted ? 'accepted' : 'rejected'} (expected ${expected ? 'accept' : 'reject'})`,
+    );
+  }
 }
 
 const failed = checks.filter((c) => c.status === 'fail');

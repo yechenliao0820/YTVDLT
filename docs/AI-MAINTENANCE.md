@@ -478,7 +478,7 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 17. **`--restrict-filenames` 不是「清理非法字符」**：它的语义是只保留 ASCII，CJK 会被直接删空（中文标题实测变成 `_ [_].mp4`）。Windows 非法字符交给 yt-dlp 默认行为即可（`?`→`？`、`|`→`｜`，是替换不是删除）。这个标志只能作为用户显式选择，绝不能从模板内容推导。
 
-18. **GitHub Release 的资产名会被静默改写**：上传时名字里的空格一律转成点（`YTVDLT Setup 0.2.5.exe` → `YTVDLT.Setup.0.2.5.exe`），你本地文件名不变，线上变了。因此 **`latest.yml` 的 `url` / `path` 必须按点号版本重写再上传**，否则清单指向一个不存在的文件名（404），任何按清单取包的客户端都会失败。这条只影响 `latest.yml` 的消费者（`electron-updater`），应用本体走 `releases/latest` + `browser_download_url`，不受影响（D-113）。
+18. **GitHub Release 的资产名会被静默改写**：上传时名字里的空格一律转成点（`YTVDLT Setup 0.2.5.exe` → `YTVDLT.Setup.0.2.5.exe`），你本地文件名不变，线上变了。因此 `latest.yml` 的 `url` / `path` 必须是点号版本，否则清单指向一个不存在的文件名（404），任何按清单取包的客户端都会失败。**D-313 起本地构建名本身就是点号**（`electron-builder.yml` 的 `nsis.artifactName`），清单与资产名天然一致、不再需要手工改写；`desktop-pack` 工作流在打包后用 `check-release --only latest-yml` 复核这一条。这条只影响 `latest.yml` 的消费者（`electron-updater`），应用本体走 `releases/latest` + `browser_download_url`，不受影响（D-113）。
 
 19. **小文件资产的 `/releases/download/` 直链可能 504，而同一版的大资产正常**：0.2.5 的 `latest.yml` 直链连续 504（重传一次仍 504），同一版的 `.exe` / `.blockmap` 都是 302，0.2.4 的同名文件也正常。判断方法：改用 API 资产端点 `GET /releases/assets/<id>`（带 `Accept: application/octet-stream`）能正常取到内容，说明文件本身没问题、是 GitHub 侧的网关/CDN 问题。本产品不消费 `latest.yml`，故不阻塞交付；**若将来真的启用 `electron-updater`，发布后必须实测这条直链**。
 
@@ -557,6 +557,8 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 50. **临时目录只在「记录被删除后」才可回收**（D-291）：`<work>/<taskId>` 里的 `.part` / `.ytdl` 是续传凭据，取消/失败的任务**必须留着**（用户点重试要续传，D-209）。回收入口是 `task-temp-cleanup.ts::discardTaskTempDir()`，接线有两条——手动删除（`TASK_ACTION remove`）与私有关窗/退出（`clearPrivateHistory` 经 `purgePrivateRecords` 的 `onRemoved` 回调，D-292；私有记录不进快照，漏了这条接线关窗后 `.part` 永久残留），四道守卫缺一不可：`isManagedTempDir()` 形状 → 末段必须等于该记录的 `sanitizeTaskSegment(id)` → `lstat` 必须真目录（链接跳过）→ `realpath` 必须仍是同一父目录的直接子项。启动清扫只 `rmdir` **空**目录（非递归，带 `.part` 的目录由文件系统自己拦住）。私有任务的 work 根在 `<private>/work`（启动清扫会连这个根一起扫，因为无痕记录不进快照、崩溃后只能靠扫描找到），**不要**改回共享的 `<dataDir>/work`：`.part` 文件名带视频标题，会变成私有模式之外的痕迹。
 
 51. **「等待器进程起来了」不等于「安装器已调度」**（D-291）：`spawn` 的 `spawn` 事件只证明进程创建成功，AV / 组策略可以随后杀掉它。等待器必须先用**第一句脚本**写 ACK 文件，主进程等到 ACK（最多 3 s）才算成功；没有 ACK 就 `taskkill` 掉等待器并回退 `openPath`——否则等待器会在 45 s 后、应用仍活着时启动安装器，叠出 D-284 的竞态与第二次安装。日志只记 `launched:` / `launch failed:` 两种前缀，排查先看 `<updates>/installer-launch.log`。
+
+52. **门禁的输入是它自己时，门禁必然空转**（D-313）：CI checkout 出来的 `HEAD` 就是 PR 本身，所以 `git diff HEAD` 恒为空、`git show HEAD:<file>` 恒等于工作树文件 —— 任何**已提交**改动都 PASS，只有本地未提交改动才会被看到。这类「假绿」有三个同源变体，改门禁时逐个对照：① 冻结/差异类门禁必须接受一个**外部基准**（`FROZEN_BASE` = PR base / 推送前提交），CI 侧还要 `fetch-depth: 0` 让该提交可达，本地不传基准时才退回 `HEAD`（那才是抓未提交改动的模式）；② 结构检查（「七个文件都出现在结果里」）不等于执行检查——跳过守卫必须**逐文件**判定，只有真正依赖环境能力的那个文件才能有 allowlist；③ 文件头声称支持的边类型（动态 `import()` / `require()`）必须在 AST 访问里真的实现，否则文档写着的覆盖等于没有。判据只有一个：**把违规改动真的造出来，门禁必须红**。
 
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 
@@ -679,7 +681,7 @@ TOKEN=$(printf '%s' "$CREDS" | sed -n 's/^password=//p')
 
 # 3) 校验
 curl -s -H "Authorization: Bearer $TOKEN" .../releases/latest   # 应用真实读取的接口
-sha256sum "dist-<ver>/YTVDLT Setup <ver>.exe"                   # 必须等于资产 digest
+sha256sum "dist-<ver>/YTVDLT.Setup.<ver>.exe"                   # 必须等于资产 digest
 ```
 
 **发布后的三条硬校验**（缺一条就不算发完）：
@@ -688,9 +690,11 @@ sha256sum "dist-<ver>/YTVDLT Setup <ver>.exe"                   # 必须等于�
 2. 本地 exe 的 `sha256sum` 与资产 `digest` 逐字符相同（证明上传字节未损坏）；
 3. `git fetch --tags` 后 `git rev-list -n1 v<ver>` == `git rev-parse HEAD`。
 
-**资产名会被 GitHub 改写**：上传名里的空格一律变成点（`YTVDLT Setup 0.2.5.exe` →
-`YTVDLT.Setup.0.2.5.exe`），所以 `latest.yml` 的 `url` / `path` 必须同步改成点号版本再上传
-（见 §9 坑 18）。只传 exe 不改清单，会让任何按清单取文件的客户端 404。
+**资产名**：D-313 起安装包在本地就叫点号名（`dist-<ver>/YTVDLT.Setup.<ver>.exe`，
+`latest.yml` 的 `url` / `path` 同值），上传后 GitHub 的点号归一化不再造成差异，
+不需要再手工改清单。若手上是 D-313 之前的历史产物（本地名带空格），仍按
+§9 坑 18 处理：上传名里的空格会被 GitHub 改写成点，`latest.yml` 必须同步
+改成点号版本，否则按清单取包的客户端 404。
 
 ---
 

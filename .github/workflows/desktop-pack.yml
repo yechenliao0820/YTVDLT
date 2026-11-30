@@ -50,6 +50,25 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # 随包运行时（resources/runtime/win-x64/*）不入库（.gitignore：二进制
+      # 属架构 §2.7 / O-05）。干净 checkout 上 extraResources 的 from 目录
+      # 并不存在，electron-builder 只会安静地打出一个不含 yt-dlp / node /
+      # ffmpeg 的安装包——装完第一次下载就弹 runtime incomplete（D-313）。
+      # --finalize 必须单独一次执行：fetch-runtime 的 main() 看到 --finalize
+      # 就直接写 manifest 并 return，和 --only=all 写在同一条命令里不会下载。
+      - name: Fetch bundled runtime (yt-dlp / node / ffmpeg)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/fetch-runtime.mjs --only=all
+
+      - name: Finalize runtime manifest
+        run: node scripts/fetch-runtime.mjs --finalize
+
+      # 同一份自检 CI 也跑（三条必带组件 + manifest 逐文件哈希）：清单与磁盘
+      # 一旦脱节，这里比安装后的用户更早发现。
+      - name: Verify bundled runtime
+        run: node scripts/check-runtime.mjs
+
       # 手册 §9 坑 1：必须先 build-desktop 再 electron-builder，顺序反了
       # asar 里就是旧前端。
       - name: Build desktop bundle (esbuild)
@@ -68,6 +87,15 @@ jobs:
           -c.extraMetadata.main=apps/desktop/dist/main/main.cjs
           --config.directories.output=dist
           --win ${{ inputs.targets }}
+
+      # 资产名一致性（手册 §9 坑 18）：latest.yml 的 url / path 必须指向
+      # GitHub 归一化后的点号名。nsis.artifactName 已把本地名钉成点号
+      # （D-313），这一步在打包阶段再拦一次——改名或换 target 之后清单与
+      # 磁盘文件脱节，不能等到发版上传完才发现 404。
+      # 只选 latest-yml：BUILD-HISTORY 的 `## <version>` 节恰恰要在本次
+      # 打包之后才写，整套检查在「新版本第一次构建」上必然为红。
+      - name: Verify release manifest (latest.yml asset name)
+        run: node scripts/check-release.mjs --only latest-yml --latest-yml dist/latest.yml
 
       - name: Upload installers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

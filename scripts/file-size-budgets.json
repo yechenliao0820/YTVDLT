@@ -1,5 +1,5 @@
 {
-  "$comment": "P0 file-size budgets (D-295). Existing files: budget = line count at baseline write; the budget may only DECREASE (growth is a violation). Files under `exempt` are cohesive state/dictionary owners (reason recorded) — their growth is a warning, not a violation, until the planned split removes the exemption. New files (absent here) follow softLimitNewFile (warning) / hardLimitNewFile (violation).",
+  "$comment": "P0 file-size budgets (D-295). Existing files: budget = line count at baseline write; the budget may only DECREASE (growth is a violation). Files under `exempt` are cohesive state/dictionary owners (reason recorded) — their growth is a warning, not a violation, until the planned split removes the exemption. New files (absent here) follow softLimitNewFile (warning) / hardLimitNewFile (violation). D-313: --write-baseline takes min(recorded, current) — it can lower a budget, never raise it.",
   "softLimitNewFile": 400,
   "hardLimitNewFile": 600,
   "exempt": {

@@ -94,6 +94,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # D-313: frozen-gate diffs against the BASE commit (FROZEN_BASE below),
+          # so that commit must be present. The default depth-1 checkout only
+          # fetches the PR merge commit — `git diff <base>...HEAD` would then
+          # fail with "bad object" and the gate would fail closed on every run.
+          fetch-depth: 0
 
       # pnpm 版本不在这里硬编码：pnpm/action-setup@v4 未传 version 时自动读取
       # 根 package.json 的 "packageManager": "pnpm@9.15.9" 字段。
@@ -134,6 +140,12 @@ jobs:
       # dist-<version> 时自动 SKIP（scripts/check-release.mjs 设计行为），
       # PR job 可跑，无需挪到 push main。
       - name: Local gates (verify:quick — typecheck · build · layering · frozen · file-size · cycles · release)
+        env:
+          # D-313: frozen-gate 的对比基准。不传时它只能看到「HEAD vs 工作树」，
+          # 而 CI 的 HEAD 就是 PR 本身 —— 任何已提交改动都会 PASS（假绿）。
+          # PR：base 分支的 sha；push：本次推送前的 sha（全零表示新分支/强推，
+          # 脚本按「无可用基准」回退到 HEAD）。
+          FROZEN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: pnpm run verify:quick
 
       # 照抄根 package.json scripts："test": "node scripts/run-tests.mjs all --coverage"
