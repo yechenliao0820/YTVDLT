@@ -60,6 +60,10 @@ const MODULES: string[] = [
   // task-action controller and the page — same order as index.html, same
   // independent top-level `YTVDLTQueueDownload` factory global.
   'pages/queue/queue-download.js',
+  // P6 (D-314): the live-only component loaders (with all their mount state)
+  // load immediately before the page — same order as index.html. Independent
+  // top-level `YTVDLTQueueModuleLoader` factory global.
+  'pages/queue/queue-module-loader.js',
   'pages/queue/queue.js',
   'pages/queue/playlist-batch.js',
   // P2 (D-297): the settings page loads its five panels BEFORE settings.js —

@@ -244,6 +244,9 @@ beforeAll(async () => {
   // P5 (D-301)：提交/预检控制器在任务操作控制器与页面之间装载（与
   // index.html 同序），挂独立顶层全局 YTVDLTQueueDownload。
   await loadUiModule('pages/queue/queue-download.js', globals);
+  // P6 (D-314)：live-only 组件装载器（含全部挂载状态）在页面之前装载（与
+  // index.html 同序），挂独立顶层全局 YTVDLTQueueModuleLoader。
+  await loadUiModule('pages/queue/queue-module-loader.js', globals);
   await loadUiModule('pages/queue/queue.js', globals);
   queue = win().YTVDLTQueue;
   harnessBridge = win().ytvdltBridge;

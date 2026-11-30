@@ -74,15 +74,6 @@
   var choice = { kind: 'video', videoQuality: 'best', audioQuality: 'best', audioFormat: 'auto' };
   var model = { tab: 'all', query: '', sort: 'newest', selected: {} };
 
-  /**
-   * Stage 5: the subtitle picker is a component in its own right, but it is
-   * mounted ONLY in live mode (a preload bridge exists) or when the layout
-   * switch `?subtitle=1` is given. That is the D-120 rule: static file://
-   * preview and the frozen screenshot baselines must stay byte-identical.
-   * A page load therefore adds ZERO nodes and ZERO probes by default.
-   */
-  var subtitlePicker = null;
-  var subtitleLoading = false;
 
   function t(key, params) {
     return global.YTVDLT && global.YTVDLT.shell ? global.YTVDLT.shell.t(key, params) : key;
@@ -112,19 +103,6 @@
     try { return global.localStorage ? global.localStorage.getItem(key) : null; } catch (error) { return null; }
   }
 
-  /**
-   * TXT batch import entry. Loaded ONLY when a preload bridge exists (or via
-   * `?txtimport=1` for layout checks), exactly like the subtitle picker: the
-   * frozen static screenshot baselines must not gain a single DOM node.
-   */
-  var txtImport = null;
-  var txtImportLoading = false;
-  /** Live playlist selector — also loaded only in live mode (frozen baselines). */
-  var playlistImport = null;
-  var playlistImportLoading = false;
-  /** D-134: the supported-sites panel; same live-only reason as above. */
-  var supportedSites = null;
-  var supportedSitesLoading = false;
 
   /** D-106: one queue view survives menu / nav-bar page switches. */
   var viewReady = false;
@@ -506,185 +484,35 @@
     });
   }
 
-  // ---- Stage 5: subtitle picker wiring -----------------------------------
-  // The picker lives in its own zero-dependency browser script. It is loaded
-  // ONLY when a preload bridge exists (live mode), so file:// static preview
-  // and the 31 frozen screenshot baselines are untouched. A page load never
-  // probes: the single SUBTITLE_PREVIEW call happens when the user clicks the
-  // entry button inside the component.
-  function subtitleUrl() {
-    var field = doc.getElementById('queue-url');
-    return field === null ? '' : String(field.value || '').trim();
+  // ---- Stage 5 / D-134 / D-314: live-only component loaders ----------------
+  // The four lazy loaders (subtitle picker / TXT import / playlist selector /
+  // supported-sites panel) and ALL of their mount state live in
+  // queue-module-loader.js — loaded immediately before this file. The page
+  // keeps only delegates, so every call site and the public YTVDLTQueue
+  // surface stay byte-identical, and the state exists exactly once.
+  if (typeof global.YTVDLTQueueModuleLoader !== 'function') {
+    throw new Error('queue-module-loader.js must load before queue.js: YTVDLTQueueModuleLoader missing');
   }
+  var moduleLoader = global.YTVDLTQueueModuleLoader({
+    doc: doc,
+    global: global,
+    t: t,
+    live: live,
+    param: param,
+    notify: notify,
+    call: call,
+    choice: choice,
+    refresh: refresh,
+    enqueueSingleDownload: enqueueSingleDownload
+  });
 
-  function mountSubtitlePicker(factory) {
-    if (subtitlePicker !== null || !factory || typeof factory.create !== 'function') return;
-    var anchor = doc.getElementById('queue-paste-form');
-    if (anchor === null) return;
-    subtitlePicker = factory.create({
-      doc: doc,
-      t: t,
-      call: call,
-      notify: notify,
-      getUrl: subtitleUrl,
-      getKind: function () { return choice.kind; },
-      onSelectionChange: function () { /* the chip is owned by the picker */ }
-    });
-    subtitlePicker.mount(anchor, '../../styles/subtitles.css', doc.getElementById('queue-paste'));
-    // A typed/pasted URL invalidates any ticket bound to the previous one.
-    var field = doc.getElementById('queue-url');
-    if (field !== null) {
-      field.addEventListener('input', function () {
-        if (subtitlePicker !== null) subtitlePicker.onUrlChanged(subtitleUrl());
-      });
-    }
-  }
-
-  function ensureSubtitlePicker() {
-    if (subtitlePicker !== null || subtitleLoading) return;
-    // `?subtitle=1` is a layout/no-bridge verification switch only. Every
-    // frozen e2e case omits it, so no baseline sees a single extra node.
-    var force = param('subtitle', '') === '1';
-    if (!live.active && !force) return;
-    var existing = global.YTVDLT && global.YTVDLT.subtitles;
-    if (existing) { mountSubtitlePicker(existing); return; }
-    subtitleLoading = true;
-    var tag = doc.createElement('script');
-    tag.setAttribute('src', '../../subtitles/subtitle-picker.js');
-    tag.addEventListener('load', function () {
-      subtitleLoading = false;
-      mountSubtitlePicker(global.YTVDLT && global.YTVDLT.subtitles);
-    });
-    tag.addEventListener('error', function () {
-      subtitleLoading = false;
-      notify(t('subtitle.error.unavailable'));
-    });
-    if (doc.head && typeof doc.head.appendChild === 'function') doc.head.appendChild(tag);
-    else subtitleLoading = false;
-  }
-
-  function mountTxtImport(factory) {
-    if (txtImport !== null || !factory || typeof factory.create !== 'function') return;
-    var anchor = doc.getElementById('queue-paste-form');
-    if (anchor === null) return;
-    txtImport = factory.create({
-      doc: doc,
-      t: t,
-      call: call,
-      notify: notify,
-      // The batch must inherit the SAME type / quality / audio choices a
-      // normal single download would use; the main process reads the rest of
-      // the settings (paths / subtitles / network) from ConfigStore.
-      getChoice: function () {
-        return {
-          kind: choice.kind,
-          videoQuality: choice.videoQuality,
-          audioQuality: choice.audioQuality,
-          audioFormat: choice.audioFormat
-        };
-      },
-      refresh: refresh
-    });
-    txtImport.mount(anchor, '../../styles/txt-import.css');
-  }
-
-  function ensureTxtImport() {
-    if (txtImport !== null || txtImportLoading) return;
-    var force = param('txtimport', '') === '1';
-    if (!live.active && !force) return;
-    var existing = global.YTVDLT && global.YTVDLT.txtImport;
-    if (existing) { mountTxtImport(existing); return; }
-    txtImportLoading = true;
-    var tag = doc.createElement('script');
-    tag.setAttribute('src', '../../txt-import/txt-import.js');
-    tag.addEventListener('load', function () {
-      txtImportLoading = false;
-      mountTxtImport(global.YTVDLT && global.YTVDLT.txtImport);
-    });
-    tag.addEventListener('error', function () { txtImportLoading = false; });
-    if (doc.head && typeof doc.head.appendChild === 'function') doc.head.appendChild(tag);
-    else txtImportLoading = false;
-  }
-
-  function mountPlaylistImport(factory) {
-    if (playlistImport !== null || !factory || typeof factory.create !== 'function') return;
-    var anchor = doc.getElementById('queue-paste-form');
-    if (anchor === null) return;
-    playlistImport = factory.create({
-      doc: doc,
-      t: t,
-      call: call,
-      notify: notify,
-      getChoice: function () {
-        return {
-          kind: choice.kind,
-          videoQuality: choice.videoQuality,
-          audioQuality: choice.audioQuality,
-          audioFormat: choice.audioFormat
-        };
-      },
-      refresh: refresh,
-      // Bypasses auto-detection: a failed probe can fall back to the normal
-      // single-download path without re-entering the playlist selector.
-      startSingleDownload: function (url) { enqueueSingleDownload(url); },
-      readUrl: function () {
-        var field = doc.getElementById('queue-url');
-        return field === null ? '' : String(field.value || '').trim();
-      }
-    });
-    playlistImport.mount(anchor, '../../styles/playlist-import.css');
-  }
-
-  function ensurePlaylistImport() {
-    if (playlistImport !== null || playlistImportLoading) return;
-    var force = param('playlist', '') === '1';
-    if (!live.active && !force) return;
-    var existing = global.YTVDLT && global.YTVDLT.playlists;
-    if (existing) { mountPlaylistImport(existing); return; }
-    playlistImportLoading = true;
-    var tag = doc.createElement('script');
-    tag.setAttribute('src', '../../playlists/playlist-import.js');
-    tag.addEventListener('load', function () {
-      playlistImportLoading = false;
-      mountPlaylistImport(global.YTVDLT && global.YTVDLT.playlists);
-    });
-    tag.addEventListener('error', function () { playlistImportLoading = false; });
-    if (doc.head && typeof doc.head.appendChild === 'function') doc.head.appendChild(tag);
-    else playlistImportLoading = false;
-  }
-
-  /** D-134：把「支持的网站」入口挂到粘贴框旁边（仅 live 模式注入）。 */
-  function mountSupportedSites(factory) {
-    if (supportedSites !== null || !factory || typeof factory.create !== 'function') return;
-    var anchor = doc.getElementById('queue-paste-form');
-    if (anchor === null) return;
-    supportedSites = factory.create({ doc: doc, t: t, call: call, notify: notify });
-    supportedSites.mount(anchor, '../../styles/supported-sites.css');
-  }
-
-  /**
-   * Lazy loader, identical in shape to the txt-import / playlist loaders.
-   *
-   * Why lazy at all: the panel is only useful in the packaged app (there is no
-   * engine in a file:// preview), and loading it unconditionally would add a
-   * button and a stylesheet to every frozen screenshot baseline.
-   */
-  function ensureSupportedSites() {
-    if (supportedSites !== null || supportedSitesLoading) return;
-    if (!live.active) return;
-    var existing = global.YTVDLT && global.YTVDLT.supportedSites;
-    if (existing) { mountSupportedSites(existing); return; }
-    supportedSitesLoading = true;
-    var tag = doc.createElement('script');
-    tag.setAttribute('src', '../../sites/supported-sites.js');
-    tag.addEventListener('load', function () {
-      supportedSitesLoading = false;
-      mountSupportedSites(global.YTVDLT && global.YTVDLT.supportedSites);
-    });
-    tag.addEventListener('error', function () { supportedSitesLoading = false; });
-    if (doc.head && typeof doc.head.appendChild === 'function') doc.head.appendChild(tag);
-    else supportedSitesLoading = false;
-  }
+  function mountSubtitlePicker(factory) { return moduleLoader.mountSubtitlePicker(factory); }
+  function ensureSubtitlePicker() { return moduleLoader.ensureSubtitlePicker(); }
+  function mountTxtImport(factory) { return moduleLoader.mountTxtImport(factory); }
+  function ensureTxtImport() { return moduleLoader.ensureTxtImport(); }
+  function mountPlaylistImport(factory) { return moduleLoader.mountPlaylistImport(factory); }
+  function ensurePlaylistImport() { return moduleLoader.ensurePlaylistImport(); }
+  function ensureSupportedSites() { return moduleLoader.ensureSupportedSites(); }
 
   // ---- D-83 / D-137 / D-139 / D-160 / T5: submission & pre-check ----------
   // P5 (D-301): the whole submission/pre-check domain (payload build, the
@@ -746,7 +574,8 @@
     if (root !== null) root.setAttribute('data-kind', choice.kind);
     // Stage 5: audio mode cannot embed a soft subtitle track (main process
     // rejects SUBTITLE_EMBED_UNSUPPORTED), so mirror the gate in the picker.
-    if (subtitlePicker !== null) subtitlePicker.setKind();
+    var picker = moduleLoader.getSubtitlePicker();
+    if (picker !== null) picker.setKind();
     saveView();
   }
 
@@ -1218,8 +1047,8 @@
       getChoice: function () { return choice; },
       // D-301: the subtitle picker and the playlist selector are page-owned
       // components; the controller touches them only through these accessors.
-      getSubtitlePicker: function () { return subtitlePicker; },
-      getPlaylistImport: function () { return playlistImport; }
+      getSubtitlePicker: function () { return moduleLoader.getSubtitlePicker(); },
+      getPlaylistImport: function () { return moduleLoader.getPlaylistImport(); }
     });
     if (!queueDownload || typeof queueDownload.downloadPayload !== 'function'
       || typeof queueDownload.enqueueSingleDownload !== 'function'
@@ -1419,7 +1248,7 @@
       global.YTVDLT.shell.prefill(deepLink, { focus: param('focus', '1') !== '0' });
       // A deep link replaces the URL programmatically (no `input` event), so
       // invalidate any ticket bound to the previously typed link explicitly.
-      if (subtitlePicker !== null) subtitlePicker.onUrlChanged(subtitleUrl());
+      moduleLoader.notifyUrlChanged();
       var shellRoot = doc.getElementById('queue-root');
       if (shellRoot !== null) {
         // Never mirror the link itself into the DOM: it can carry a signature.
@@ -1447,13 +1276,13 @@
     clearHistory: clearHistory,
     model: model,
     // Stage 5: test/smoke surface for the subtitle picker wiring.
-    subtitlePicker: function () { return subtitlePicker; },
+    subtitlePicker: function () { return moduleLoader.getSubtitlePicker(); },
     mountSubtitlePicker: mountSubtitlePicker,
     // TXT import: exposed for the packaged-app smoke driver / unit tests.
-    txtImport: function () { return txtImport; },
+    txtImport: function () { return moduleLoader.getTxtImport(); },
     mountTxtImport: mountTxtImport,
     ensureTxtImport: ensureTxtImport,
-    playlistImport: function () { return playlistImport; },
+    playlistImport: function () { return moduleLoader.getPlaylistImport(); },
     mountPlaylistImport: mountPlaylistImport,
     ensurePlaylistImport: ensurePlaylistImport,
     startRealDownload: startRealDownload,
