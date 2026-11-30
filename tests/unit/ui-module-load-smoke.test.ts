@@ -38,6 +38,10 @@ const MODULES: string[] = [
   'dialogs/subtitle-selector.js',
   'dialogs/playlist-selector.js',
   'pages/queue/queue-model.js',
+  // P6 (D-314): the progress-copy formatters load between the model and the
+  // card renderer — same order as index.html. Independent top-level
+  // `YTVDLTQueueFormat` factory global.
+  'pages/queue/queue-format.js',
   // P3 (D-298): the card renderer loads between the model and the page —
   // same order as index.html. It attaches the `YTVDLTQueueFeatures` surface
   // (card factory + exported actionsFor) BEFORE queue.js boots.

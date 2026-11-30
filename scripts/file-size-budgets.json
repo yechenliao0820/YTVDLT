@@ -25,7 +25,7 @@
     }
   },
   "budgets": {
-    "packages/ui/src/pages/queue/queue.js": 1546,
+    "packages/ui/src/pages/queue/queue.js": 1473,
     "packages/ui/src/pages/queue/queue-card.js": 367,
     "packages/ui/src/pages/queue/queue-star-prompt.js": 221,
     "packages/ui/src/pages/queue/queue-task-actions.js": 347,
@@ -73,7 +73,7 @@
     "apps/desktop/src/main/site-support-service.ts": 374,
     "apps/desktop/src/main/txt-import-service.ts": 374,
     "apps/desktop/src/main/adapters/process-streaming.ts": 373,
-    "packages/ui/src/pages/queue/index.html": 373,
+    "packages/ui/src/pages/queue/index.html": 374,
     "packages/ui/src/pages/task-detail/task-detail.js": 364,
     "packages/core/src/path-resolver/path-resolver.ts": 361,
     "packages/core/src/decision/download-plan.ts": 359,

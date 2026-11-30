@@ -800,95 +800,22 @@
     return node;
   }
 
-  // ---- 0.2.1 (D-95): 进度行的构成 ---------------------------------------
-  // Parts drop out independently: size unknown, speed unknown and ETA unknown
-  // are three different states, and a single template cannot express all eight
-  // combinations without turning into a wall of `{placeholder}`s.
-  function fmtBytes(value) {
-    var s = shell();
-    return s !== null && typeof s.formatBytes === 'function' ? s.formatBytes(value) : String(value);
+  // P6 (D-314, move-only): the progress-copy family lives in queue-format.js —
+  // loaded between queue-model.js and queue-card.js. Pure formatting (no DOM,
+  // no state); the delegates below keep every call site in this file identical,
+  // and queue-card.js still receives cardText through its ctx (D-298 ruling).
+  if (typeof global.YTVDLTQueueFormat !== 'function') {
+    throw new Error('queue-format.js must load before queue.js: YTVDLTQueueFormat missing');
   }
-  function fmtSpeed(value) {
-    var s = shell();
-    return s !== null && typeof s.formatSpeed === 'function' ? s.formatSpeed(value) : String(value) + ' B/s';
-  }
-  function fmtEta(value) {
-    var s = shell();
-    return s !== null && typeof s.formatEta === 'function' ? s.formatEta(value) : String(value);
-  }
-
-  /**
-   * D-115: the honest label for a task past the transfer.
-   *
-   * "merging" is only reachable from yt-dlp's own `[Merger]` line, so this is
-   * the single place allowed to say it. Everything else falls back to the
-   * generic "finalizing" — including verification, whose outcome is still open.
-   */
-  function stageText(stage) {
-    if (stage === 'merging') return t('queue.stage.merging');
-    return t('queue.stage.finalizing');
-  }
-
-  /** Size / speed / ETA — only what the engine actually reported. */
-  function transferParts(task) {
-    var parts = [];
-    var done = task.downloadedBytes;
-    var total = task.totalBytes;
-    if (typeof done === 'number' && isFinite(done) && done > 0) {
-      if (typeof total === 'number' && isFinite(total) && total > 0) {
-        parts.push(t('queue.card.size', { done: fmtBytes(done), total: fmtBytes(total) }));
-      } else {
-        parts.push(t('queue.card.downloaded', { done: fmtBytes(done) }));
-      }
-    }
-    if (task.state === 'Running' && typeof task.speed === 'number' && task.speed > 0) {
-      parts.push(fmtSpeed(task.speed));
-      if (typeof task.eta === 'number' && task.eta >= 0) {
-        parts.push(t('queue.card.eta', { eta: fmtEta(task.eta) }));
-      }
-    }
-    return parts;
-  }
-
-  function progressText(task) {
-    return [percentLabel(task.percent)].concat(transferParts(task)).join(' · ');
-  }
-
-  /**
-   * D-107: the line under the wait animation while Running.
-   *
-   * Real bytes are shown when the engine reported them (never a made-up total
-   * or percent); otherwise the honest stage is "connecting" — D-112: the card
-   * already says 下载中 in its badge, so "preparing" was contradicting itself.
-   */
-  function unknownProgressText(task) {
-    var parts = transferParts(task);
-    parts.push(t(parts.length > 0 ? 'queue.card.measuring' : 'queue.card.connecting'));
-    return parts.join(' · ');
-  }
-
-  // ---- 0.2.1 (D-96): 封面图 与 0.2.2 (D-102) 进度条系 ---- P3 (D-298) 起搬到
-  // queue-card.js（thumbNode / waitBar / valueBar / idleBar / doneBar /
-  // progressLine / waitHint / card 连同各自注释逐字迁出，经 10 键 ctx 接线）。
-  // 下面只留下两条渲染路径共用的进度文案来源。
-  /**
-   * P3 (D-298, 业主裁定): the ONE progress-copy source for both render paths —
-   * the full card paint (queue-card.js reads it as `ctx.cardText`) and the
-   * in-place patch (`patchProgress` above). queue-card holds no formatting
-   * helpers of its own, so first paint and patched refresh cannot drift.
-   * `complete` rebuilds the exact synthetic record the moved card() used.
-   */
-  function cardText(task, mode) {
-    if (mode === 'working') return stageText(task.stage);
-    if (mode === 'unknown') return unknownProgressText(task);
-    if (mode === 'complete') {
-      return progressText({
-        percent: 100, downloadedBytes: task.downloadedBytes,
-        totalBytes: task.totalBytes, state: 'Completed', speed: 0, eta: null
-      });
-    }
-    return progressText(task);
-  }
+  var queueFormat = global.YTVDLTQueueFormat({ t: t });
+  var fmtBytes = queueFormat.fmtBytes;
+  var fmtSpeed = queueFormat.fmtSpeed;
+  var fmtEta = queueFormat.fmtEta;
+  var stageText = queueFormat.stageText;
+  var transferParts = queueFormat.transferParts;
+  var progressText = queueFormat.progressText;
+  var unknownProgressText = queueFormat.unknownProgressText;
+  var cardText = queueFormat.cardText;
 
   function emit(action, task, value) {
     var output = doc.getElementById('ytvdlt-output');

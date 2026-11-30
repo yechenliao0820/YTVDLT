@@ -26,6 +26,9 @@ const sources = {
   // Task 5: the pure display model loads BEFORE the page, exactly like
   // index.html does (`<script src="./queue-model.js">` precedes `queue.js`).
   model: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-model.js'), 'utf8'),
+  // P6 (D-314): the progress-copy formatters load between the model and the
+  // card renderer — same order as index.html.
+  format: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-format.js'), 'utf8'),
   // P3 (D-298): the card renderer loads between the model and the page —
   // same order as index.html.
   card: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-card.js'), 'utf8'),
@@ -226,6 +229,7 @@ export function harness(options: {
   }
   new Function('window', sources.shell)(sandbox);
   new Function('window', sources.model)(sandbox);
+  new Function('window', sources.format)(sandbox);
   // P3 (D-298): card renderer before the page, exactly like index.html.
   new Function('window', sources.card)(sandbox);
   // P4A (D-299): Star-prompt controller between the card renderer and the
