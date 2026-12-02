@@ -55,7 +55,7 @@
     "apps/desktop/src/main/m5-download-handlers.ts": 30,
     "packages/ui/src/playlists/playlist-import.js": 623,
     "apps/desktop/src/main/adapters/http-policy.ts": 375,
-    "apps/desktop/src/main/adapters/local-file-status-port.ts": 568,
+    "apps/desktop/src/main/adapters/local-file-status-port.ts": 252,
     "apps/desktop/src/main/m5-channels.ts": 542,
     "packages/ui/src/shell/app-nav.js": 509,
     "packages/core/src/task-store/task-store.ts": 508,
