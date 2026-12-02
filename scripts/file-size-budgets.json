@@ -50,7 +50,7 @@
     "packages/core/src/task-queue/artifact-acceptance.ts": 77,
     "packages/core/src/task-queue/copy-suffix.ts": 274,
     "packages/core/src/task-queue/subtitle-ownership.ts": 100,
-    "apps/desktop/src/main/adapters/electron-update-network.ts": 738,
+    "apps/desktop/src/main/adapters/electron-update-network.ts": 557,
     "apps/desktop/src/main/adapters/node-ports.ts": 227,
     "apps/desktop/src/main/m5-download-handlers.ts": 30,
     "packages/ui/src/playlists/playlist-import.js": 623,
