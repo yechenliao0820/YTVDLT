@@ -33,7 +33,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { classifyCliEntry } from './lib/cli-entry.mjs';
 
 /** Exact versions registered in package.json -> ytvdltPlannedDependencies. */
 export const ALLOWED_NEW_DEPS = Object.freeze({
@@ -255,15 +256,16 @@ export function checkFrozen({
  *
  *   node scripts/frozen-gate.mjs          # human output, exit 0/1
  *   node scripts/frozen-gate.mjs --json   # machine output
+ * Exit 2 when a direct CLI invocation cannot be confirmed as this file — the
+ * gate never turns an unprovable entry into a green exit (D-316).
  * ------------------------------------------------------------------------- */
-function isCliEntry() {
-  const invoked = process.argv[1];
-  if (invoked === undefined) return false;
-  try {
-    return pathToFileURL(invoked).href === import.meta.url;
-  } catch {
-    return false;
-  }
+/**
+ * D-316: identity is decided by `scripts/lib/cli-entry.mjs` (realpath + case).
+ * A direct invocation that cannot be confirmed fails closed (exit 2) instead
+ * of silently doing nothing and reporting the gate as green.
+ */
+function gateEntryVerdict() {
+  return classifyCliEntry(import.meta.url);
 }
 
 function gitShow(ref, cwd) {
@@ -334,7 +336,15 @@ export function runFrozenGateCli(cwd = process.cwd(), baseRef = resolveFrozenBas
   };
 }
 
-if (isCliEntry()) {
+const cliEntry = gateEntryVerdict();
+if (cliEntry === 'unconfirmed') {
+  process.stderr.write(
+    '[frozen-gate] refusing to exit 0: argv[1] looks like this gate but its identity could not be confirmed '
+    + `(${process.argv[1]} vs ${fileURLToPath(import.meta.url)}) — re-run as \`node scripts/frozen-gate.mjs\`\n`,
+  );
+  process.exit(2);
+}
+if (cliEntry === 'entry') {
   const result = runFrozenGateCli();
   if (process.argv.includes('--json')) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

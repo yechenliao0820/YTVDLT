@@ -24,7 +24,9 @@
  *   5. latest.yml           — when `dist-<version>/latest.yml` exists (or
  *      `--latest-yml <path>` is given), its `url`/`path` must reference the
  *      GitHub-normalised DOT asset name, never the spaced local name (§9 坑 18);
- *      absent dist is a SKIP, not a failure (dist/ is not committed);
+ *      an absent DEFAULT dist is a SKIP (dist/ is not committed), but an
+ *      EXPLICIT `--latest-yml <path>` that does not exist is a FAIL (D-316: the
+ *      caller named a file; looking at nothing is not a pass);
  *   6. cleanup-whitelist    — the REAL cleanup module is imported (tsx, no
  *      regex duplicated here) and driven through its exported
  *      `rememberPendingUpdate()` with in-memory storage: the dotted release
@@ -188,14 +190,25 @@ if (wants('build-history')) {
   );
 }
 
-// 5 · latest.yml asset naming (§9 pitfall 18) — only enforceable when the
-// dist folder of that version is present; it is not committed to the repo.
+// 5 · latest.yml asset naming (§9 pitfall 18) — the default dist folder is not
+// committed, so its absence is a SKIP. An EXPLICIT `--latest-yml <path>` is a
+// different contract (D-316): the caller named one concrete file, and a file
+// that is not there means the check looked at nothing. That must FAIL, not
+// skip — otherwise a typo'd path in desktop-pack silently passes the step that
+// exists to catch an asset-name mismatch.
 if (wants('latest-yml')) {
+  const explicitLatestYml = latestYmlOverride !== undefined;
   const latestYmlPath = latestYmlOverride ?? join(ROOT, `dist-${version}`, 'latest.yml');
   let latestYmlText = null;
   try { latestYmlText = await readFile(latestYmlPath, 'utf8'); } catch { latestYmlText = null; }
   if (latestYmlText === null) {
-    record('latest-yml', 'skip', `${relative(ROOT, latestYmlPath)} not found (dist is not committed) — check again with --latest-yml before publishing`);
+    record(
+      'latest-yml',
+      explicitLatestYml ? 'fail' : 'skip',
+      explicitLatestYml
+        ? `${relative(ROOT, latestYmlPath)} not found — an explicit --latest-yml path must exist; a missing file is a FAIL, not a SKIP`
+        : `${relative(ROOT, latestYmlPath)} not found (dist is not committed) — check again with --latest-yml before publishing`,
+    );
   } else {
     const dotted = `YTVDLT.Setup.${version}.exe`;
     const spaced = `YTVDLT Setup ${version}.exe`;

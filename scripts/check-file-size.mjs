@@ -28,11 +28,13 @@
  *                                                     # recorded budget (D-313)
  *
  * Output: `reports/file-size.json` (Top 20 by size + violations + warnings).
- * Exit 0 when no violations, 1 otherwise.
+ * Exit 0 when no violations, 1 otherwise, 2 when a direct CLI invocation cannot
+ * be confirmed as this file (D-316 — never a silent green).
  */
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { classifyCliEntry } from './lib/cli-entry.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const BUDGET_FILE = join(ROOT, 'scripts', 'file-size-budgets.json');
@@ -234,18 +236,20 @@ async function check() {
  * Only run the gate when this file IS the process entry. Without the guard,
  * importing the module (gate-hardening tests drive `lowerOnlyBaselines`) would
  * execute the whole check and set `process.exitCode` as an import side effect.
+ *
+ * D-316: identity is decided by `scripts/lib/cli-entry.mjs` (realpath + case),
+ * and an invocation that LOOKS like this file but cannot be confirmed fails
+ * closed with exit 2. The old exact-href comparison silently exited 0 when a
+ * junction made argv[1] and import.meta.url differ.
  */
-function isCliEntry() {
-  const invoked = process.argv[1];
-  if (invoked === undefined) return false;
-  try {
-    return pathToFileURL(invoked).href === import.meta.url;
-  } catch {
-    return false;
-  }
-}
-
-if (isCliEntry()) {
+const cliEntry = classifyCliEntry(import.meta.url);
+if (cliEntry === 'unconfirmed') {
+  console.error(
+    '[file-size] refusing to exit 0: argv[1] looks like this gate but its identity could not be confirmed '
+    + `(${process.argv[1]} vs ${fileURLToPath(import.meta.url)}) — re-run as \`node scripts/check-file-size.mjs\``,
+  );
+  process.exitCode = 2;
+} else if (cliEntry === 'entry') {
   const writeBaselineRequested = process.argv.includes('--write-baseline');
   if (writeBaselineRequested) {
     await writeBaseline();

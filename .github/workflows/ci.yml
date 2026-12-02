@@ -178,6 +178,17 @@ jobs:
       - name: Fetch bundled ffmpeg/ffprobe for integration verification
         run: node scripts/fetch-runtime.mjs --only=ffmpeg
 
+      # D-316: fetch-runtime only size-checks the ROLLING ffmpeg asset (exact
+      # size when the API answers, otherwise the 50–150 MB sanity bounds), and
+      # a same-name upstream re-upload changes the bytes without changing the
+      # name. Without this step CI would run the suite against binaries that no
+      # longer match the COMMITTED manifest, and nobody would know. check-runtime
+      # re-hashes every manifest file (size + SHA-256) and fails closed — drift
+      # means the manifest must be refreshed explicitly (fetch + --finalize +
+      # commit), never waved through.
+      - name: Verify bundled runtime against the committed manifest
+        run: node scripts/check-runtime.mjs
+
       - name: Tests (unit + contract with coverage gate)
         run: pnpm test
 
