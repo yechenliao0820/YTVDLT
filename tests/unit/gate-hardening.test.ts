@@ -14,18 +14,23 @@
  *   4. `--write-baseline` rewrote every file-size budget at the CURRENT count,
  *      so the ratchet could be raised with one command.
  *
+ * D-316 adds the two remaining silent-pass shapes: a CLI entry guard that
+ * compared exact URL strings (a junction made it a no-op with exit 0), and an
+ * explicit `--latest-yml` path that was recorded SKIP when the file was absent.
+ *
  * The gates are driven through their real entry points (verdicts, pure helpers,
  * or the CLI's exit code), never through a re-implementation of the rule.
  */
 import { afterAll, describe, expect, it } from 'vitest';
-import { chmodSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveFrozenBase, runFrozenGateCli } from '../../scripts/frozen-gate.mjs';
 import { edgesOf } from '../../scripts/check-import-cycles.mjs';
 import { lowerOnlyBaselines } from '../../scripts/check-file-size.mjs';
+import { classifyCliEntry, isCliEntry } from '../../scripts/lib/cli-entry.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const NL = String.fromCharCode(10);
@@ -144,6 +149,51 @@ describe('frozen gate · diff against the PR base, not against itself (D-313)', 
     expect(resolveFrozenBase({ FROZEN_BASE: '' })).toBe('');
     expect(resolveFrozenBase({})).toBe('');
     expect(resolveFrozenBase({ FROZEN_BASE: '  abc123  ' })).toBe('abc123');
+  });
+});
+
+/**
+ * D-316 · a gate must never turn "I could not prove I am the entry point" into
+ * a green exit. The old guard compared exact URL strings, so a junction made
+ * argv[1] and import.meta.url disagree and the gate simply did nothing.
+ */
+describe('gate CLI entry · unprovable identity fails closed (D-316)', () => {
+  /** A real file plus a junction/symlink directory through which it is reached. */
+  function aliasFixture(): { real: string; viaAlias: string } | null {
+    const base = mkdtempSync(join(tmpdir(), 'ytvdlt-cli-entry-'));
+    scratchDirs.push(base);
+    const realDir = join(base, 'real');
+    mkdirSync(realDir, { recursive: true });
+    const real = join(realDir, 'gate.mjs');
+    writeFileSync(real, 'export const ok = true;\n');
+    const link = join(base, 'alias');
+    try {
+      // Junction needs no privilege on Windows; POSIX tests fall back to dir.
+      symlinkSync(realDir, link, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return null;                       // capability gate: SKIP, never a fake pass
+    }
+    return { real, viaAlias: join(link, 'gate.mjs') };
+  }
+
+  it('recognises a junction / realpath alias as the same entry', () => {
+    const fixture = aliasFixture();
+    if (fixture === null) return;
+    expect(isCliEntry(pathToFileURL(fixture.real).href, fixture.viaAlias)).toBe(true);
+    expect(classifyCliEntry(pathToFileURL(fixture.real).href, fixture.viaAlias)).toBe('entry');
+  });
+
+  it('reports "unconfirmed" (not "imported") when the basename matches but the file does not', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ytvdlt-cli-entry-'));
+    scratchDirs.push(dir);
+    const self = join(dir, 'gate.mjs');
+    writeFileSync(self, '');
+    expect(classifyCliEntry(pathToFileURL(self).href, join(dir, 'other', 'gate.mjs'))).toBe('unconfirmed');
+  });
+
+  it('stays quiet when the module is imported by another program', () => {
+    const gate = pathToFileURL(join(ROOT, 'scripts', 'frozen-gate.mjs')).href;
+    expect(classifyCliEntry(gate, join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'))).toBe('imported');
   });
 });
 
@@ -271,5 +321,21 @@ describe('release check · --version names the version, it does not excuse a mis
     const result = run(['--version']);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('缺少取值');
+  });
+
+  // D-316: an explicit file that is not there used to be recorded SKIP, so
+  // desktop-pack's "Verify release manifest" step passed after looking at
+  // nothing. The default dist path stays a SKIP — it is not committed.
+  it('fails an explicit --latest-yml path that does not exist', () => {
+    const result = run(['--only', 'latest-yml', '--latest-yml', 'reports/.d316-absent/latest.yml']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('FAIL latest-yml');
+    expect(result.stdout).toContain('explicit --latest-yml');
+  });
+
+  it('keeps the absent DEFAULT dist path a SKIP (dist is not committed)', () => {
+    const result = run(['--only', 'latest-yml', '--version', '9.9.9']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('SKIP latest-yml');
   });
 });

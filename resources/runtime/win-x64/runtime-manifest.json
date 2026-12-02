@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "platform": "win-x64",
-  "generatedAt": "2026-11-29T14:19:46.656Z",
+  "generatedAt": "2026-12-02T14:14:16.814Z",
   "toolVersions": {
-    "node": "v24.22.2",
-    "npm": "unknown",
-    "pnpm": "unknown"
+    "node": "v22.23.4",
+    "npm": "10.9.9",
+    "pnpm": "9.15.9"
   },
   "items": [
     {
@@ -22,9 +22,9 @@
     },
     {
       "path": "ffmpeg/avcodec-63.dll",
-      "sha256": "14dd541a19f1629e3670a699e3b2e671b5bd440f39b13ce3e319076e639cdf98",
+      "sha256": "5d63eaf7bf12296f446f312941913a77ca8b8d70e306a2fdeeddac1a44d9c901",
       "sizeBytes": 94888960,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -34,9 +34,9 @@
     },
     {
       "path": "ffmpeg/avdevice-63.dll",
-      "sha256": "028a7ff27aa462b9464b4e11d56f3e269b9bc32d5c5ebbd651bf539f54713f1a",
+      "sha256": "4fe17f51949dbde9fc08e3d8c695e0fa3429c260241e3aae51a16d2295ac4390",
       "sizeBytes": 4950528,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -46,9 +46,9 @@
     },
     {
       "path": "ffmpeg/avfilter-12.dll",
-      "sha256": "1b89b92c362801996e7aa1b23a04e773351c55764f5b0a3d38505b59d7404dd0",
+      "sha256": "28b43e91112e5b1ecbb158cdcefa680b29f349686dad907ff1b94ee8b870d854",
       "sizeBytes": 32261120,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -58,9 +58,9 @@
     },
     {
       "path": "ffmpeg/avformat-63.dll",
-      "sha256": "1e0f78322c042ac537c1ca4b0e2898e73e6b77b8d5e71994fbbf7b4193ccad3c",
+      "sha256": "f77d4dd6336ff681dc06dc59fb2614ab509b74ad7868fccd7d29f04c1fbd28c9",
       "sizeBytes": 22988288,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -70,9 +70,9 @@
     },
     {
       "path": "ffmpeg/avutil-61.dll",
-      "sha256": "bcb87a180a7d11e173865f59766bd5fc1b388a962a440f4dfe3cf632449b46d3",
+      "sha256": "fba5a5e5ece08519a1b6709e91684752a42d360fcca48c0d32b232a65c7d6622",
       "sizeBytes": 3055104,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -82,9 +82,9 @@
     },
     {
       "path": "ffmpeg/ffmpeg.exe",
-      "sha256": "cec5ab8d3384893c78d4759b0a15cc0097ca1a1170cdbe2dacb1b04bff5efc7c",
+      "sha256": "dad2a1d12c583d300302b7ae800b18c862272023e1e8e1530df9e9ed02191a44",
       "sizeBytes": 575488,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -94,9 +94,9 @@
     },
     {
       "path": "ffmpeg/ffplay.exe",
-      "sha256": "8f3a49e3d6a759565d5ed0d5b6c2ced8dc6aad56c536f249f2548224e86cf2ea",
+      "sha256": "52d36fb4824454677adc40050d6c41ed193251f03ebef47d66635e5f4d40dfe0",
       "sizeBytes": 24662016,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -106,9 +106,9 @@
     },
     {
       "path": "ffmpeg/ffprobe.exe",
-      "sha256": "063ba31b219ff2d3d89957df4fc73d6f8f5a842484dec425339222e07f4729b3",
+      "sha256": "5197b2ea04338057856e05115f3a2a4f50d598bc860beb488baef559bc4f224e",
       "sizeBytes": 279040,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -118,9 +118,9 @@
     },
     {
       "path": "ffmpeg/swresample-7.dll",
-      "sha256": "2b215e9bd397093d2d44b7cab674479bd01c4f51be0f342c9f885a5fca9442a2",
+      "sha256": "58e17294bf566bb83948688b8209432c0a6f1c6a79d11cf51c11f7b648872159",
       "sizeBytes": 754688,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",
@@ -130,9 +130,9 @@
     },
     {
       "path": "ffmpeg/swscale-10.dll",
-      "sha256": "b8f448ae3e00bda9f276e796cd0183f00eabad901a0bc7eaf1a2b54ba651681c",
+      "sha256": "061ea3bb6bdcb01349e38f4040a9539585102bc629d76f480bf4989e8658fa27",
       "sizeBytes": 2422784,
-      "version": "n9.1-7-gb19b76de55-20261129",
+      "version": "n9.1-7-gb19b76de55-20261130",
       "sourceUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "releaseTag": "latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
       "license": "LGPL-3.0",

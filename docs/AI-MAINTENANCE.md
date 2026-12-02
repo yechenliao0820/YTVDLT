@@ -588,6 +588,8 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 52. **门禁的输入是它自己时，门禁必然空转**（D-313）：CI checkout 出来的 `HEAD` 就是 PR 本身，所以 `git diff HEAD` 恒为空、`git show HEAD:<file>` 恒等于工作树文件 —— 任何**已提交**改动都 PASS，只有本地未提交改动才会被看到。这类「假绿」有三个同源变体，改门禁时逐个对照：① 冻结/差异类门禁必须接受一个**外部基准**（`FROZEN_BASE` = PR base / 推送前提交），CI 侧还要 `fetch-depth: 0` 让该提交可达，本地不传基准时才退回 `HEAD`（那才是抓未提交改动的模式）；② 结构检查（「七个文件都出现在结果里」）不等于执行检查——跳过守卫必须**逐文件**判定，只有真正依赖环境能力的那个文件才能有 allowlist；③ 文件头声称支持的边类型（动态 `import()` / `require()`）必须在 AST 访问里真的实现，否则文档写着的覆盖等于没有。判据只有一个：**把违规改动真的造出来，门禁必须红**。
 
+53. **门禁还有三种「静默放行」形态，和坑 52 同源**（D-316，同一轮在线审计暴露）：① **入口守卫 fail-open**——`pathToFileURL(argv[1]).href === import.meta.url` 是精确字符串比较，目录 junction / symlink / 大小写差异会让两侧不相等（实测：经 junction 调用时 `argv[1]` 保留别名拼写、`import.meta.url` 是 realpath），脚本于是**什么都不做、exit 0**；守卫必须三态（entry / imported / unconfirmed），「看起来是直接调用但身份证不出来」要 exit 2（实现在 `scripts/lib/cli-entry.mjs`，`check-file-size` / `frozen-gate` 共用）。判断门禁有没有真跑，先看它有没有输出。② **显式参数被降级**——`--latest-yml <path>` 指到不存在的文件时与「默认 `dist-<ver>` 不存在」共用 SKIP，`desktop-pack` 的发布清单校验就会对着空气通过；**显式命名的输入缺失一律 FAIL，只有默认路径 / 可选产物才允许 SKIP**（同族：D-313 的 `--version` 空值）。③ **完整性只校「刚下载的东西」**——`fetch-runtime` 对滚动 ffmpeg 资产只校验字节尺寸（API 无尺寸时退到 50–150 MB 区间），上游重传同名资产后 CI 会拿与提交 manifest 不一致的二进制跑完整套测试；`ci.yml` 现在在三个 fetch 之后跑 `check-runtime`（对**提交内** `runtime-manifest.json` 逐文件 SHA-256 + 尺寸），漂移即 fail-closed。滚动资产每次重传都要重新 fetch + `--finalize` + 提交 manifest——这是流程的一部分，不是门禁抖动。
+
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 
 
