@@ -8,6 +8,7 @@ import { dirname } from 'node:path';
 import { canonicalContainmentRoots, isPathInsideRoots, normalizedForContainment } from '@ytvdlt/core';
 import type { TrashPreflightVerdict } from '../m5-channels.js';
 import { errnoDetail, errnoOf } from './trash-errors.js';
+
 // ---------------------------------------------------------------------------
 // D-207 · delete-chain pre-flight (the counterpart of D-204's open face)
 // ---------------------------------------------------------------------------

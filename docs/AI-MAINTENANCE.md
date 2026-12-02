@@ -169,9 +169,9 @@ ui（零依赖） ← preload ← apps/desktop
 | `startup/host.ts` | 616 | createHost 装配根；依赖注入面大，等下次改更新链路时一起做，不单独动 |
 
 D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规则不登记预算）：
-`node-ports.ts` 227 + `node-fs-port.ts` 206 + `node-process-port.ts` 262；
+`node-ports.ts` 227 + `node-fs-port.ts` 206 + `node-process-port.ts` 263；
 `http-policy.ts` 375 + `http-address-classify.ts` 209；
-`local-file-status-port.ts` 252 + `trash-errors.ts` 36 + `trash-preflight.ts` 299；
+`local-file-status-port.ts` 252 + `trash-errors.ts` 37 + `trash-preflight.ts` 300；
 `electron-update-network.ts` 557 + `update-proxy-config.ts` 146 + `update-redirect-policy.ts` 57。
 
 五个 **exempt**（`messages.js` / `task-queue.ts` / `thumbnail-cache.ts` / `yt-dlp-engine.ts` / `app-update-service.ts`）保留原 reason，见 `scripts/file-size-budgets.json` 的 `exempt` 块：它们是状态机或双语字典的唯一 owner，增长只 warning 不 violation，拆分后再摘豁免。
