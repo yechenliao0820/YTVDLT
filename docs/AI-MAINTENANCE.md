@@ -147,7 +147,7 @@ ui（零依赖） ← preload ← apps/desktop
 
 **新增一个要被页面加载的 UI 模块，必须同步四处装载链**（漏一处 = 运行时静默失败或基线漂移）：① 页面 `index.html` 的 `<script>` 插入位置（普通脚本、非 ES module、顺序敏感）；② `tests/unit/ui-module-load-smoke.test.ts` 的 `MODULES` 清单；③ 两个 VM harness（`queue-page-harness.ts` / `subtitle-picker-harness.ts`）的 sources 与执行序，以及 `ui-queue-page.test.ts` 的 import 装载序（D-187 路线）；④ `tests/e2e/baselines/*.dom.html` 对应基线（行为等价的装载链变更按 D-58/D-297/D-298 判例手工加确定性 script 行，PNG 必须 0px，不跑 `--update-baselines`）。字幕组件是**唯一**例外：只能由 `queue.js` 动态装载，任何静态 `<script>` 引用都会被 `subtitle-picker.test.ts` 的回归门判违例。
 
-### 3.1 大文件拆分与防回弹（D-314 / D-315）
+### 3.1 大文件拆分与防回弹（D-314 / D-315 / D-317）
 
 **拆分判据（move-only）**
 
@@ -159,17 +159,20 @@ ui（零依赖） ← preload ← apps/desktop
 - **注释也算行**：`check-file-size` 按行计，注释和空行一样占预算。T3 实测两处头注释只多写 1–5 行就被 VIOLATION 拦下（`queue.js` 1303 > 1302、`bootstrap.ts` 587 > 582）——要么压缩措辞，要么同时删等量行，别指望「只是注释」能过。
 - 拆分提交**一批只做一件事**（S1 / S2 / S3.1 / S3.2 / S5 各自一个 commit），任何一步测试红了回滚那一步，不许靠改基线过。
 
-**剩余大文件与保留理由**（>600 行非豁免；`http-policy.ts` 按任务书列入临界观察）
+**剩余大文件与保留理由**（>600 行非豁免；D-317 后已无观察名单内的适配器文件）
 
 | 文件 | 行数 | 为什么不拆 |
 |---|---:|---|
 | `pages/queue/queue.js` | 1302 | S3 之后剩下的是页面状态 owner：`render` / `patchProgress` / 轮询 / 动作派发 / 工具栏接线。再拆会把单一状态源拆散（S4 toolbar 已按任务书停止条件放弃：需要把 choice / model / subtitlePicker / taskActions 改成十几个 getter/setter） |
 | `subtitles/subtitle-picker.js` | 959 | D-225 缓拆：对话框与状态机拆开会制造第二份状态；最多抽 `isHttpUrl` / `isExpired` / `unique` / `usableFormats` / `trackLabel` 这类纯规则（约 80 行） |
-| `adapters/electron-update-network.ts` | 738 | 代理凭据、TLS、重定向、session 生命周期是**同一个安全边界**，拆开就无法单文件审计 |
-| `adapters/node-ports.ts` | 664 | 全仓唯一允许 `import node:fs/crypto/child_process/os/path` 的文件；拆开直接破坏 `check-layering` 的分层守卫 |
 | `playlists/playlist-import.js` | 623 | 动态加载的单文件组件；拆 view 需要再加一条动态依赖加载链，收益约 150 行，不划算 |
-| `startup/host.ts` | 616 | createHost 装配根（S6 顺延）；依赖注入面大，等下次改更新链路时一起做，不单独动 |
-| `adapters/http-policy.ts` | 568 | DNS 钉扎 / 逐跳重定向校验 / 私网拦截的安全核心，必须单文件审计（虽 <600，按任务书列入观察） |
+| `startup/host.ts` | 616 | createHost 装配根；依赖注入面大，等下次改更新链路时一起做，不单独动 |
+
+D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规则不登记预算）：
+`node-ports.ts` 227 + `node-fs-port.ts` 206 + `node-process-port.ts` 262；
+`http-policy.ts` 375 + `http-address-classify.ts` 209；
+`local-file-status-port.ts` 252 + `trash-errors.ts` 36 + `trash-preflight.ts` 299；
+`electron-update-network.ts` 557 + `update-proxy-config.ts` 146 + `update-redirect-policy.ts` 57。
 
 五个 **exempt**（`messages.js` / `task-queue.ts` / `thumbnail-cache.ts` / `yt-dlp-engine.ts` / `app-update-service.ts`）保留原 reason，见 `scripts/file-size-budgets.json` 的 `exempt` 块：它们是状态机或双语字典的唯一 owner，增长只 warning 不 violation，拆分后再摘豁免。
 
@@ -177,7 +180,7 @@ ui（零依赖） ← preload ← apps/desktop
 
 | 要改的功能 | 先打开 |
 |---|---|
-| **所有出站 HTTP（重定向逐跳校验 / 有界读取 / 私网拦截 / DNS 钉扎）** | `apps/desktop/src/main/adapters/http-policy.ts`（URL 策略 + 手工跟随重定向 + **每跳解析钉扎**，**唯一事实来源**）→ `adapters/node-ports.ts::httpPort()`（流式字节上限 + 全程单一 deadline）→ `adapters/http-download.ts`（安装包下载）；`shared/src/ports.ts::HttpFetchOptions` 是 append-only 的可选参数契约。缩略图在 `main/thumbnail-cache.ts::fetchAndStore` 传 `maxBytes` + `isPublicHttpsUrl`，更新器在 `main/app-update-service.ts` 传 `hostPolicy: isTrustedReleaseHost`。D-137；**D-143：传输层是 `node:http(s)`，每一跳先解析 hostname 全部地址、逐个过 `RedirectPolicy.allowResolvedAddress`（私网/保留地址 fail-closed），再把 socket 钉在已验证地址上（SNI/证书/Host 仍用原 hostname）；新增出站请求必须走 `fetchFollowingRedirects`，直用 `fetch` 既绕过策略、测试里 `globalThis.fetch` stub 也已失效**；**D-152**：`isPublicIpv6` 改白名单（仅 `2000::/3` 且排除六段 IANA 特殊用途前缀），`isPrivateIpv6` 取补集，URL 字面量路径与解析地址路径共用同一分类不漂移；`::ffff:0:0/96` 解包末 32 位复用 IPv4 判断 |
+| **所有出站 HTTP（重定向逐跳校验 / 有界读取 / 私网拦截 / DNS 钉扎）** | `apps/desktop/src/main/adapters/http-policy.ts`（URL 策略 + 手工跟随重定向 + **每跳解析钉扎**，**唯一事实来源**；地址分类纯函数在 `http-address-classify.ts`，S8 D-317）→ `adapters/node-ports.ts::httpPort()`（流式字节上限 + 全程单一 deadline；进程口自 S7B 起在 `node-process-port.ts`）→ `adapters/http-download.ts`（安装包下载）；`shared/src/ports.ts::HttpFetchOptions` 是 append-only 的可选参数契约。缩略图在 `main/thumbnail-cache.ts::fetchAndStore` 传 `maxBytes` + `isPublicHttpsUrl`，更新器在 `main/app-update-service.ts` 传 `hostPolicy: isTrustedReleaseHost`。D-137；**D-143：传输层是 `node:http(s)`，每一跳先解析 hostname 全部地址、逐个过 `RedirectPolicy.allowResolvedAddress`（私网/保留地址 fail-closed），再把 socket 钉在已验证地址上（SNI/证书/Host 仍用原 hostname）；新增出站请求必须走 `fetchFollowingRedirects`，直用 `fetch` 既绕过策略、测试里 `globalThis.fetch` stub 也已失效**；**D-152**：`isPublicIpv6` 改白名单（仅 `2000::/3` 且排除六段 IANA 特殊用途前缀），`isPrivateIpv6` 取补集，URL 字面量路径与解析地址路径共用同一分类不漂移；`::ffff:0:0/96` 解包末 32 位复用 IPv4 判断 |
 | **IPC 调用者 / 导航信任边界** | `main/bootstrap-trust.ts::assertTrustedIpcSender`（S1 D-314 起；纯函数：sender === 本窗口 webContents、主 frame、可信本地页）、`isTrustedLocalPage`、`will-navigate` 与 `setWindowOpenHandler`；单测在 `tests/unit/ipc-trust-boundary.test.ts`。D-137 |
 | 队列页：渲染、轮询、按钮、语言切换、任务管理、全屏 | `packages/ui/src/pages/queue/queue.js`（页面状态唯一 owner）+ 同目录 `queue-model.js`（纯显示模型，`YTVDLT.queueModel`，先于 queue.js 装载）+ `queue-card.js` / `queue-star-prompt.js` / `queue-task-actions.js` / `queue-download.js`（P3–P5 拆出的四只控制器）+ `queue-format.js` / `queue-module-loader.js`（S3 拆出的纯格式化与 live-only 装载器；加载序见 index.html）+ 同目录 `index.html`（版式与内联 CSS） |
 | 所有界面文案（中/英）+ 切换过渡 | `packages/ui/src/i18n/messages.js`（双语键集合必须一致）、`i18n/i18n.js`；**切换仍是整页重载**（D-141），**D-244 只加观感**：`shell/app-nav.js::localeReload` 写一次性 `sessionStorage` 标记 + 淡入遮罩后再 `replace`，启动页 `localeVeilConsume` 首帧覆盖再淡出；`case=` fixture / 无桥静态预览 / reduced-motion 三类一律拒绝接管（返回 false，调用方回落 `location.replace`）；**首启语言检测（D-147）**：`bootstrap-trust.ts::resolveStartupLanguage`（纯函数，S1 D-314 起）+ 空串哨兵 `general.language: ''`——首次启动检测一次并经 `SETTINGS_SET` await 写回，之后永不重检测；`readRawLanguage` 走 config 端口（`readAppearance` 会把 `''` 归一化，哨兵只能从端口观察） |
@@ -217,7 +220,7 @@ ui（零依赖） ← preload ← apps/desktop
 | **全局导航 / 返回下载队列 / 队列视图状态** | `packages/ui/src/shell/app-nav.js`（导航条注入、`saveView/restoreView`）、`pages/queue/queue.js::saveView/restoreView` |
 | **全屏唯一真相（菜单 / 按钮 / 所有页面）** | `apps/desktop/src/main/bootstrap.ts`（`WINDOW_FULLSCREEN` handler + 事件推送）、`main/app-menu.ts`（F11 click）、`ui/src/shell/app-nav.js`（按钮与 Esc）；**过渡遮罩（D-217）**：真实变化挂 `.ytv-fs-veil`（live-only，layout.css），基线同步推送不挂，遮罩纯装饰绝不影响全屏操作本身 |
 | **主题 / 强调色 / 动效全局状态与持久化** | `packages/ui/src/theme/theme.js`（`set/sync/listen/state`）、`pages/settings/settings.js`、`main/m5-settings-handlers.ts::SETTINGS_GET/SET`（经组合根 `m5-channels.ts`） |
-| **本地文件状态探测 / 删除任务时文件已不存在 / 打开文件与打开文件夹反馈** | `apps/desktop/src/main/local-file-status.ts`（errno 分类 + 短 TTL 缓存 + force 重查；**D-248：批量探测单飞 + 4 worker 上界**——非强制调用共享在跑轮次、强制调用先等旧轮再跑自己的，`probeTask()` 不进池；**D-291：单次 stat 有 deadline（默认 1200 ms，超时报 `unavailable`）与隔离期（默认 5 min），probeTask/force 不受隔离**，§9 坑 49）、`apps/desktop/src/main/adapters/local-file-status-port.ts`（真实 `stat` + 幂等回收）、`main/m5-task-handlers.ts::TASK_ACTION` / `TASK_LIST`（经组合根 `m5-channels.ts`）、`core/src/task-detail/task-detail.ts::open`、`ui/src/pages/queue/queue-model.js::fileStateKey`（经 queue.js 委托）/ `queue.js::openActionMessage` / `performRemoval`；卡片「打开文件」按钮**只在 live 模式注入**（静态预览不注入，保住冻结基线）；原理见 §9 坑 22 |
+| **本地文件状态探测 / 删除任务时文件已不存在 / 打开文件与打开文件夹反馈** | `apps/desktop/src/main/local-file-status.ts`（errno 分类 + 短 TTL 缓存 + force 重查；**D-248：批量探测单飞 + 4 worker 上界**——非强制调用共享在跑轮次、强制调用先等旧轮再跑自己的，`probeTask()` 不进池；**D-291：单次 stat 有 deadline（默认 1200 ms，超时报 `unavailable`）与隔离期（默认 5 min），probeTask/force 不受隔离**，§9 坑 49）、`apps/desktop/src/main/adapters/local-file-status-port.ts`（真实 `stat` + 幂等回收；回收站预检与错误分类自 S9 D-317 起在 `trash-preflight.ts` / `trash-errors.ts`）、`main/m5-task-handlers.ts::TASK_ACTION` / `TASK_LIST`（经组合根 `m5-channels.ts`）、`core/src/task-detail/task-detail.ts::open`、`ui/src/pages/queue/queue-model.js::fileStateKey`（经 queue.js 委托）/ `queue.js::openActionMessage` / `performRemoval`；卡片「打开文件」按钮**只在 live 模式注入**（静态预览不注入，保住冻结基线）；原理见 §9 坑 22 |
 | **产物路径封链（回收/打开防越界）** | `core/src/path-resolver/containment.ts`（纯函数：归一/大小写/拒 `..`/按段前缀）→ `core/src/task-queue/artifact-acceptance.ts::evaluateArtifactAcceptance`（P8 8A D-306 起；入库主门纯核：roots=该请求的 videoDir/audioDir/tempDir，全拒产出 `ARTIFACT_INCOMPLETE`+`ARTIFACT_OUTSIDE_ROOTS` 拒绝形状，经 `task-queue.ts` 编排写日志与 transition）→ `main/m5-task-handlers.ts::TASK_ACTION`（withFiles 整批拒绝，经组合根 `m5-channels.ts`）与 `core/src/task-detail/task-detail.ts::open`（REFUSED）两道副门；**request 缺失/损坏/根不可判定一律拒绝、记录保留**（D-203，业主授权推翻 D-120 旧宽容）；withFiles 在 trash 前有 **realpath 整批预检**（`TrashFilesPort.preflight?` → `local-file-status-port.ts::preflightTrashPaths`：symlink/junction/根外/上下文不可解析 → 整批拒绝、回收站零调用，D-207）；open 门 realpath 解析最终目标后重校验（D-204）。**D-209：realpath 判定用的 canonical 根（`canonicalContainmentRoots`）只收仍是 `isSpecificRoot` 的别名 —— 配置根本身是指向 `C:\` 的 junction 时，别名绝不能让整盘变成「根内」**。**D-221/D-223：执行器 `trash()` 逐条 realpath 复检紧贴 `trashItem`，并绑定预检确认的信任根（执行期重推导与预检基线双向集合比对，根换身份/悬空/不可解析整批拒绝；空 roots fail-closed、缺省走旧路径）**。D-184/D-203/D-204/D-207/D-209/D-221/D-223 |
 | **spawn 前取消（pre-spawn 窗口）** | `engine-ytdlp/src/yt-dlp-engine.ts`：runDownload 每个 pre-spawn await 后查 `isCanceled()`（最后一处紧贴 spawn，其后到 register 是同一同步块）→ `cancelBeforeSpawn()`（空 tempDir 非递归 rmdir + canceled 事件）；`cancel()` 在 killTree===null 时返回 **true**（false 仅保留 D-142「树没死仍在跑」语义）。D-182 |
 | **响应式布局（视口宽高驱动）** | `packages/ui/src/styles/layout.css`（`--ui-step` + 高特异性覆盖）；`ytvdlt.css` 仍是 M3 固定画幅，**不要改它** |
@@ -231,6 +234,9 @@ ui（零依赖） ← preload ← apps/desktop
 > `adapters/http-policy.ts` 的 Node DNS 钉扎；**只有两条更新链路**走
 > `adapters/electron-update-network.ts` 的 Electron `net.request()`——代理 /
 > TUN / Fake-IP 交给 Chromium 与系统路由，应用不再自行解析并钉住目标 IP。
+> 纯策略层自 S6 D-317 起分居 `adapters/update-proxy-config.ts`（代理解析 / 会话
+> key）与 `adapters/update-redirect-policy.ts`（同步逐跳判定），传输与 session
+> 生命周期仍留原文件。
 > 装配点在 `main/electron-entry.ts::electronUpdateNetworkSurface()`（surface
 > 函数仍在 entry；**装配消费点在 `main/startup/host.ts`，P7 D-305**）：注入 `net`
 > 与 `session`，生成 `updatePorts`，把 `updateHttp` / `downloadInstaller` 显式
