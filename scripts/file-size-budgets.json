@@ -51,7 +51,7 @@
     "packages/core/src/task-queue/copy-suffix.ts": 274,
     "packages/core/src/task-queue/subtitle-ownership.ts": 100,
     "apps/desktop/src/main/adapters/electron-update-network.ts": 738,
-    "apps/desktop/src/main/adapters/node-ports.ts": 664,
+    "apps/desktop/src/main/adapters/node-ports.ts": 477,
     "apps/desktop/src/main/m5-download-handlers.ts": 30,
     "packages/ui/src/playlists/playlist-import.js": 623,
     "apps/desktop/src/main/adapters/http-policy.ts": 568,
