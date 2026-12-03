@@ -81,7 +81,13 @@ export function playlistTitleTemplateLayer(
   if (trimmed === '') return '';
   // sanitizeFileName never returns '' or a separator-carrying value; it maps
   // `.`/`..`-like input to `_` (trailing-dot strip + empty fallback).
-  let name = sanitizeFileName(trimmed);
+  // D-318 (external audit P3): `%` is LEGAL on Windows but is yt-dlp's output-
+  // template escape. A title such as `Top 50%(Live) Sessions` became a literal
+  // `%(Live)_` token inside `-o`, and yt-dlp refused the whole batch with
+  // "unsupported format character". Neutralise every `%` here — NOT `%%`,
+  // because the preview's renderTemplate() does not unescape it and the
+  // preview would then disagree with the on-disk name.
+  let name = sanitizeFileName(trimmed).replace(/%/g, '_');
   if (name.length > PLAYLIST_TITLE_LAYER_MAX) {
     name = name.slice(0, PLAYLIST_TITLE_LAYER_MAX);
     // The cap can cut inside a dots/spaces run and re-expose a trailing run.

@@ -278,6 +278,45 @@ export function truncateWindowsPath(path: string, max?: number): string {
   return analyzeWindowsPath(path, max).path;
 }
 
+/** yt-dlp `%(field)flags.width.precisionTYPE` conversion characters (incl. B). */
+const TEMPLATE_TYPE_RE = /^[#0\-+ ]*[0-9]*(?:\.[0-9]+)?[diouxXeEfFgGcrsaB%]/;
+
+/**
+ * D-318 (external audit P4): truncate an `-o` TEMPLATE — never a concrete path.
+ *
+ * `truncateWindowsPath()` may cut at any character, which is fine for a path
+ * but fatal for a template: a cut inside `%(title)s` leaves `%(title` and
+ * yt-dlp refuses the task with "incomplete format key". This variant cuts
+ * BEFORE the token that would straddle the boundary and preserves a trailing
+ * `%(ext)s` so the file still gets an extension. Only templates longer than
+ * the cap are touched, so ordinary templates are byte-identical.
+ */
+export function truncateOutputTemplate(template: string, max: number = WINDOWS_SAFE_PATH): string {
+  if (typeof template !== 'string' || template.length === 0) return '';
+  if (template.length <= max) return template;
+  const ext = '%(ext)s';
+  const keepExt = template.endsWith(ext);
+  const budget = Math.max(1, max - (keepExt ? ext.length : 0));
+  let cut = Math.min(budget, template.length);
+  const open = template.lastIndexOf('%(', cut - 1);
+  if (open >= 0) {
+    const close = template.indexOf(')', open + 2);
+    if (close < 0) {
+      cut = open;
+    } else {
+      const spec = TEMPLATE_TYPE_RE.exec(template.slice(close + 1));
+      // The token ends after `)` + its conversion spec; if that end is past
+      // the cut, back off to the token start.
+      if (spec === null || close + 1 + spec[0].length > cut) cut = open;
+    }
+  }
+  // A cut can land on a dangling `%` / path separator / dot; none of them may
+  // be the last character of an output template.
+  while (cut > 0 && '%/\\ .'.includes(template[cut - 1] as string)) cut -= 1;
+  const out = template.slice(0, cut);
+  return keepExt ? `${out}${ext}` : out;
+}
+
 /**
  * Q-M3-09 fixed order: render -> sanitize filename -> build dir -> truncate /
  * extended prefix. Returns a preview plus the flags the plan needs.

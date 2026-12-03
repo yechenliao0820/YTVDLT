@@ -144,3 +144,13 @@
 | 发布后校验 | ① `releases/latest` 返回 `v0.3.3`、`draft=false`；② 三条 `browser_download_url` 跟随跳转均取到字节（302 → 206/200）；③ 线上 `latest.yml` 的 `version` / `size` / `sha512` 与安装包一致；④ 本机 SHA-256 与资产 `digest` 相同 |
 | 上传方式 | 手册 §11 固定路径：`git credential fill` 取凭据 → `POST /releases`（先 draft）→ `POST uploads.github.com/.../assets?name=<点号名>`（顺序 latest.yml → blockmap → exe）→ `PATCH {"draft":false}`。本轮第一次创建时因脚本内的路径写法取不到 release id，草稿（id 458786832）已建但无资产；随后用同一 id 补传并发布，**未产生第二个 Release、未留下悬空 tag** |
 | 未做 | **未做安装 / 升级 / 卸载真机验证**（安装包已发布但未在本机运行）；未打便携版；`main` 尚未合并本提交，PR 由业主创建 |
+
+## 0.3.4 构建（2026-12-03）
+
+| 项 | 内容 |
+|---|---|
+| 版本 | 0.3.4（根 `package.json` 与 `apps/desktop/package.json` 同步；D-318） |
+| 提交 | 打包时工作树提交（待填） |
+| 命令 | `node scripts/build-desktop.mjs` → `npx electron-builder --config apps/desktop/electron-builder.yml --config.directories.buildResources=apps/desktop/build -c.extraMetadata.main=apps/desktop/dist/main/main.cjs --config.directories.output=dist --win nsis`（`CSC_IDENTITY_AUTO_DISCOVERY=false`） |
+| 产物 | `dist/YTVDLT.Setup.0.3.4.exe` / `dist/YTVDLT.Setup.0.3.4.exe.blockmap` / `dist/latest.yml`（打包后补全大小与 SHA-256） |
+| 说明 | 本版是 0.3.3 之后的更新链修复 + 在线审计 P3/P4 收口；未发布、未上传、未推送 |

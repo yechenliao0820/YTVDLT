@@ -88,23 +88,27 @@ describe('P8 8C · sidecar — the D-104/D-219 diagnostic record (never a trust 
   });
 });
 
-describe('P8 8C · isolateFile — move aside, never delete', () => {
-  it('renames the suspect aside and returns the isolated path', async () => {
+describe('P8 8C · isolateFile — move aside, never delete (D-318: honest result)', () => {
+  it('renames the suspect aside and reports moved=true', async () => {
     const dir = await scratch();
     const target = join(dir, 'installer.exe');
     await writeFile(target, 'MZ-installer-bytes', 'utf8'); // a real installer file to move
     const isolated = await isolateFile(target, 'checksum-mismatch');
-    expect(isolated.startsWith(`${target}.checksum-mismatch-`)).toBe(true);
+    expect(isolated.moved).toBe(true);
+    expect(isolated.path.startsWith(`${target}.checksum-mismatch-`)).toBe(true);
     await expect(readFile(target, 'utf8')).rejects.toThrow();
     // The bytes live on under the isolated name — support can still inspect.
-    expect(await readFile(isolated, 'utf8')).toBe('MZ-installer-bytes');
+    expect(await readFile(isolated.path, 'utf8')).toBe('MZ-installer-bytes');
   });
 
-  it('a missing target is swallowed — the caller still gets a path', async () => {
+  it('a missing target is reported as moved=false — never a fake path', async () => {
     const dir = await scratch();
     const target = join(dir, 'never-existed.exe');
     const isolated = await isolateFile(target, 'rejected');
-    expect(isolated.startsWith(`${target}.rejected-`)).toBe(true);
+    expect(isolated.moved).toBe(false);
+    expect(isolated.path.startsWith(`${target}.rejected-`)).toBe(true);
+    // The caller must say "still at the original path"; that path is absent here.
+    await expect(readFile(target, 'utf8')).rejects.toThrow();
   });
 });
 

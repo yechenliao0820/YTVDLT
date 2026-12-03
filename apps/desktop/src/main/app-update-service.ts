@@ -38,7 +38,9 @@
  */
 import { rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { isolateFile, installBaseline, readSidecar, safeFileName, writeSidecar } from './app-update-artifacts.js';
+import {
+  isolateFile, installBaseline, readSidecar, safeFileName, writeSidecar, type IsolateResult,
+} from './app-update-artifacts.js';
 import type {
   AppRelease, AppReleaseAsset, AppReleaseNote, AppUpdateAction, AppUpdateActionResult,
   AppUpdateState, CorePorts, HttpPort,
@@ -353,7 +355,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     if (actual === null || actual.toLowerCase() !== expected) {
       const isolated = await isolateFile(path, 'checksum-mismatch');
       await logger.warn('app-update', 'cached installer failed SHA-256; isolated and re-downloading', {
-        detail: isolated,
+        detail: isolated.moved ? isolated.path : `isolation failed; file left at ${path}`,
       });
       return null;
     }
@@ -390,14 +392,19 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     stagedPath: string,
     canonicalPath: string,
   ): Promise<{ path: string; reason: string }> {
-    let movedAside: string | null = null;
+    let movedAside: IsolateResult | null = null;
     if ((await fileSize(canonicalPath)) >= 0) {
       movedAside = await isolateFile(canonicalPath, 'replaced');
-      if ((await fileSize(movedAside)) < 0) {
-        return { path: stagedPath, reason: `existing file could not be moved aside (${movedAside})` };
+      // D-318: a failed rename leaves the old file AT the canonical name; do
+      // not pretend it moved, and do not let the publish overwrite it.
+      if (!movedAside.moved && (await fileSize(canonicalPath)) >= 0) {
+        return { path: stagedPath, reason: `existing file could not be moved aside (${canonicalPath})` };
+      }
+      if (movedAside.moved && (await fileSize(movedAside.path)) < 0) {
+        return { path: stagedPath, reason: `existing file could not be moved aside (${movedAside.path})` };
       }
       await logger.warn('app-update', 'existing installer kept aside; publishing the new one', {
-        detail: movedAside,
+        detail: movedAside.moved ? movedAside.path : `isolation failed; file left at ${canonicalPath}`,
       });
     }
     try {
@@ -407,8 +414,8 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       // Swap failed: put the previous file back under its own name (best
       // effort) and report the staging path so the caller can name it. Neither
       // version is lost; nothing is installable.
-      if (movedAside !== null && (await fileSize(canonicalPath)) < 0) {
-        await rename(movedAside, canonicalPath).catch(() => undefined);
+      if (movedAside !== null && movedAside.moved && (await fileSize(canonicalPath)) < 0) {
+        await rename(movedAside.path, canonicalPath).catch(() => undefined);
       }
       return { path: stagedPath, reason: messageOf(error) };
     }
@@ -516,7 +523,9 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         installerPath = null;
         verifiedSha256 = null;
         phase = 'error';
-        message = `安装包校验失败：${problems.join('；')}（文件保留为 ${rejected}）`;
+        message = `安装包校验失败：${problems.join('；')}（${rejected.moved
+          ? `文件已隔离为 ${rejected.path}`
+          : `隔离失败，文件仍在原路径 ${target}`}）`;
         return state();
       }
 
@@ -639,7 +648,9 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       installerPath = null;
       verifiedSha256 = null;
       phase = 'error';
-      message = `安装前完整性校验失败：${problems.join('；')}（文件已隔离为 ${isolated}，请重新下载）`;
+      message = `安装前完整性校验失败：${problems.join('；')}（${isolated.moved
+        ? `文件已隔离为 ${isolated.path}`
+        : `隔离失败，文件仍在原路径 ${executable}`}，请重新下载）`;
       return result(false, 'install', message);
     }
     try {
