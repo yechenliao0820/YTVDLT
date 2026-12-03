@@ -150,7 +150,9 @@
 | 项 | 内容 |
 |---|---|
 | 版本 | 0.3.4（根 `package.json` 与 `apps/desktop/package.json` 同步；D-318） |
-| 提交 | 打包时工作树提交（待填） |
-| 命令 | `node scripts/build-desktop.mjs` → `npx electron-builder --config apps/desktop/electron-builder.yml --config.directories.buildResources=apps/desktop/build -c.extraMetadata.main=apps/desktop/dist/main/main.cjs --config.directories.output=dist --win nsis`（`CSC_IDENTITY_AUTO_DISCOVERY=false`） |
-| 产物 | `dist/YTVDLT.Setup.0.3.4.exe` / `dist/YTVDLT.Setup.0.3.4.exe.blockmap` / `dist/latest.yml`（打包后补全大小与 SHA-256） |
-| 说明 | 本版是 0.3.3 之后的更新链修复 + 在线审计 P3/P4 收口；未发布、未上传、未推送 |
+| 提交 | `9eeaede`（D-318 修复 + 预算；打包时工作树干净） |
+| 命令 | `node scripts/build-desktop.mjs` → `node_modules/.bin/electron-builder --config apps/desktop/electron-builder.yml --config.directories.buildResources=apps/desktop/build -c.extraMetadata.main=apps/desktop/dist/main/main.cjs --config.directories.output=dist --win nsis`（`CSC_IDENTITY_AUTO_DISCOVERY=false`） |
+| 产物 | `dist/YTVDLT.Setup.0.3.4.exe` 229,241,057 B `sha256:c2548c98…cd12`；`dist/YTVDLT.Setup.0.3.4.exe.blockmap` 240,481 B `sha256:f57d4d11…8a1e`；`dist/latest.yml` 341 B `sha256:d861a32d…cce5` |
+| latest.yml | `version: 0.3.4`，`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.4.exe`，`size` 229,241,057，`sha512` 与安装包实算的 base64 逐字符一致；`releaseDate` 2026-12-03T09:57:00.352Z |
+| 校验 | `check-release --latest-yml dist/latest.yml` **8 pass / 0 fail**；安装包 `FileVersion` / `ProductVersion` 均为 `0.3.4`；`win-unpacked/resources/runtime/runtime-manifest.json` 与源码树清单 SHA-256 相同；随包 yt-dlp / node / ffmpeg 均在位 |
+| 发布状态 | **未发布、未上传、未推送**；`latest.yml` 与 blockmap 仅本地产出，等待业主上传 |
