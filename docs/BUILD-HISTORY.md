@@ -155,4 +155,8 @@
 | 产物 | `dist/YTVDLT.Setup.0.3.4.exe` 229,241,057 B `sha256:c2548c98…cd12`；`dist/YTVDLT.Setup.0.3.4.exe.blockmap` 240,481 B `sha256:f57d4d11…8a1e`；`dist/latest.yml` 341 B `sha256:d861a32d…cce5` |
 | latest.yml | `version: 0.3.4`，`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.4.exe`，`size` 229,241,057，`sha512` 与安装包实算的 base64 逐字符一致；`releaseDate` 2026-12-03T09:57:00.352Z |
 | 校验 | `check-release --latest-yml dist/latest.yml` **8 pass / 0 fail**；安装包 `FileVersion` / `ProductVersion` 均为 `0.3.4`；`win-unpacked/resources/runtime/runtime-manifest.json` 与源码树清单 SHA-256 相同；随包 yt-dlp / node / ffmpeg 均在位 |
-| 发布状态 | **未发布、未上传、未推送**；`latest.yml` 与 blockmap 仅本地产出，等待业主上传 |
+| 发布 | **v0.3.4**，id `467550479`，`published_at` 2026-12-03T10:08:49Z，<https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.4>；tag `v0.3.4` 指向打包提交 `016a695` |
+| 资产 | `latest.yml` 341 B `sha256:d861a32d…cce5`；`YTVDLT.Setup.0.3.4.exe.blockmap` 240,481 B `sha256:f57d4d11…8a1e`；`YTVDLT.Setup.0.3.4.exe` 229,241,057 B `sha256:c2548c98…cd12`。三个资产的 GitHub `digest` 均非空，且与本机实算逐字符一致 |
+| latest.yml 回读 | 从 Release 下载 `latest.yml` 与本地逐字节相同（341 B，`d861a32d…cce5`） |
+| 发布后校验 | ① `releases/latest` 返回 `v0.3.4`、`draft=false`；② 三个资产 `digest` 与本地 SHA-256 相同；③ `git rev-list -n1 v0.3.4` == 打包提交 `016a695`（发布时的 dev HEAD；发布后仅追加文档提交，未移动 tag） |
+| 发布状态 | **已发布**（业主明确指令）；`main` 尚未合并本版，PR 仍由业主创建 |
