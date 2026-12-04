@@ -11,10 +11,10 @@
  * Levels: L0（in-memory CorePorts 跑 SelfUpdater）+ L2-local（tmpdir 放状态/缓存）。
  */
 import { afterAll, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EngineUpdateService } from '../../apps/desktop/src/main/engine-update-service.js';
+import { EngineUpdateService, createEngineUpdateService } from '../../apps/desktop/src/main/engine-update-service.js';
 import { createInMemoryPorts, sha256Of } from './helpers/in-memory-ports.js';
 
 const ENGINE = 'C:/runtime/yt-dlp.exe';
@@ -232,5 +232,71 @@ describe('D-321 · persisted hint', () => {
     expect(state.phase).toBe('available');
     expect(state.latestVersion).toBe(NEW_VERSION);
     expect(state.updateAvailable).toBe(true);
+  });
+});
+
+describe('D-321 · factory + real staging file', () => {
+  it('createEngineUpdateService seeds the installed version and setInstalledVersion updates it', () => {
+    const dataDir = tempDir();
+    const { ports } = createInMemoryPorts();
+    const deps = {
+      ports,
+      logger: { debug: async () => undefined, info: async () => undefined, warn: async () => undefined, error: async () => undefined } as any,
+      enginePath: ENGINE,
+      statePath: join(dataDir, 'runtime-state.json'),
+      cachePath: join(dataDir, 'runtime-hash-cache.json'),
+      fetchChecksums: async () => '',
+      binaryUrl: 'https://x/yt-dlp.exe',
+      checkLatest: async () => ({
+        id: 'yt-dlp', label: 'yt-dlp', installedVersion: '2026.10.26',
+        latestVersion: null, updateAvailable: false, error: null,
+      }),
+      readPersistedLatest: () => '',
+      persistLatest: async () => undefined,
+      intakeGate: null,
+      installedVersion: '2026.10.26',
+    };
+    const service = createEngineUpdateService(deps);
+    expect(service.stateOf().installedVersion).toBe('2026.10.26');
+    service.setInstalledVersion('2026.11.23');
+    expect(service.stateOf().installedVersion).toBe('2026.11.23');
+  });
+
+  it('without an injected fileIo the staging file is read from disk and removed', async () => {
+    const dataDir = tempDir();
+    const enginePath = join(dataDir, 'yt-dlp.exe');
+    const { ports, state } = createInMemoryPorts();
+    state.files.set(enginePath, OLD);
+    state.spawnResults.set('yt-dlp.exe', {
+      exitCode: 0, stdout: `${NEW_VERSION}\n`, stderr: '', timedOut: false,
+    });
+    const service = new EngineUpdateService({
+      ports,
+      logger: { debug: async () => undefined, info: async () => undefined, warn: async () => undefined, error: async () => undefined } as any,
+      enginePath,
+      statePath: join(dataDir, 'runtime-state.json'),
+      cachePath: join(dataDir, 'runtime-hash-cache.json'),
+      fetchChecksums: async () => `${sha256Of(NEW)}  yt-dlp.exe\n`,
+      binaryUrl: 'https://x/yt-dlp.exe',
+      checkLatest: async () => ({
+        id: 'yt-dlp', label: 'yt-dlp', installedVersion: '2026.10.26',
+        latestVersion: NEW_VERSION, updateAvailable: true, error: null,
+      }),
+      readPersistedLatest: () => '',
+      persistLatest: async () => undefined,
+      intakeGate: null,
+      installedVersion: '2026.10.26',
+      download: async (request: any) => {
+        // The REAL node:fs path is exercised here: write the staging file, let
+        // the service read it back and then remove it.
+        writeFileSync(request.targetPath, NEW, 'utf8');
+        request.onProgress?.({ downloadedBytes: NEW.length, totalBytes: NEW.length });
+        return { path: request.targetPath, bytes: NEW.length, sha256: sha256Of(NEW) };
+      },
+    });
+    await service.check();
+    const result = await service.download();
+    expect(result.ok).toBe(true);
+    expect(existsSync(`${enginePath}.download`)).toBe(false);
   });
 });

@@ -6,60 +6,56 @@
  *   2. 下载中主按钮变成「取消下载」且**保持可点**（下载调用仍 pending）；
  *   3. 取消后回到可下载状态；失败态显示主进程给的原因。
  *
- * 视图模块按真实加载方式跑：整段脚本放进 vm，向假的全局注册工厂，再由测试
- * 用假 doc / t / invokeBridge 实例化 —— 与设置页里的加载路径一致。
+ * 用 D-187 的 import 装载架加载模块（而不是 vm）：v8 覆盖率只统计 import
+ * 过的文件，vm 里跑等于新文件 0% —— 覆盖率棘轮会直接把 CI 判红。
  */
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  installUiGlobals, loadUiModule, type UiGlobals, type UiNode,
+} from './helpers/ui-harness.js';
 
-const source = readFileSync('packages/ui/src/pages/settings/panels/engine-update-view.js', 'utf8');
+let globals: UiGlobals;
+let factory: ((ctx: unknown) => Record<string, unknown>) | null = null;
 
-interface FakeNode {
-  textContent: string;
-  disabled: boolean;
-  attributes: Record<string, string>;
-  setAttribute(key: string, value: string): void;
-  getAttribute(key: string): string | null;
-  removeAttribute(): void;
-  addEventListener(_event: string, callback: () => void): void;
-  click?(): void;
+beforeAll(async () => {
+  globals = installUiGlobals();
+  await loadUiModule('pages/settings/panels/engine-update-view.js', globals);
+  const panels = globals.window.YTVDLTSettingsPanels as Record<string, unknown>;
+  const candidate = panels?.engineUpdateView;
+  factory = typeof candidate === 'function' ? candidate as (ctx: unknown) => Record<string, unknown> : null;
+});
+
+afterAll(() => {
+  globals?.restore();
+});
+
+interface Harness {
+  view: any;
+  calls: Array<{ channel: string; payload: unknown }>;
+  button: UiNode;
+  check: UiNode;
+  status: UiNode;
+  latest: UiNode;
+  current: UiNode;
+  install(): void;
+  resolveLast(value: unknown): void;
+  resolveAll(value: unknown): void;
+  flush(): Promise<void>;
 }
 
-function harness() {
-  const nodes = new Map<string, FakeNode>();
-  const node = (id: string): FakeNode => {
-    if (!nodes.has(id)) {
-      nodes.set(id, {
-        textContent: '', disabled: false, attributes: {},
-        setAttribute(key: string, value: string) { this.attributes[key] = value; },
-        getAttribute(key: string) { return this.attributes[key] ?? null; },
-        removeAttribute() {},
-        addEventListener(_event: string, callback: () => void) { this.click = callback; },
-      });
-    }
-    return nodes.get(id) as FakeNode;
-  };
-
+function harness(): Harness {
+  const node = (id: string): UiNode => globals.document.getElementById(id) as UiNode;
   const calls: Array<{ channel: string; payload: unknown }> = [];
   const pending: Array<(value: unknown) => void> = [];
 
-  const sandbox: Record<string, any> = {
-    setInterval: () => 1,
-    clearInterval: () => undefined,
-    YTVDLTSettingsPanels: {},
-  };
-  runInNewContext(source, sandbox);
-  const factory = sandbox.YTVDLTSettingsPanels.engineUpdateView;
-
-  const view = factory({
-    doc: { visibilityState: 'visible', getElementById: node },
+  const view = factory?.({
+    doc: globals.document,
     t: (key: string) => key,
     call: (channel: string, payload: unknown) => {
       calls.push({ channel, payload });
       return new Promise((resolve) => { pending.push(resolve); });
     },
-  });
+  }) as any;
 
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
@@ -71,13 +67,11 @@ function harness() {
     button: node('settings-engine-update'),
     check: node('settings-engine-check'),
     status: node('settings-components'),
-    current: node('settings-engine-current'),
     latest: node('settings-engine-latest'),
+    current: node('settings-engine-current'),
     install: () => view.install(),
     resolveLast(value: unknown) { pending.pop()?.(value); },
-    resolveAll(value: unknown) {
-      while (pending.length > 0) pending.pop()?.(value);
-    },
+    resolveAll(value: unknown) { while (pending.length > 0) pending.pop()?.(value); },
     flush,
   };
 }
@@ -92,6 +86,10 @@ function engineState(patch: Record<string, unknown> = {}) {
 }
 
 describe('D-321 · engine update view · painting', () => {
+  it('is registered by the module', () => {
+    expect(typeof factory).toBe('function');
+  });
+
   it('an available update enables the primary button and names the version', () => {
     const app = harness();
     app.view.paint(engineState({
@@ -137,7 +135,7 @@ describe('D-321 · engine update view · actions', () => {
     const app = harness();
     app.install();
     app.view.paint(engineState({ phase: 'available', latestVersion: '2026.11.23', updateAvailable: true }));
-    app.button.click?.();
+    app.button.click();
     expect(app.calls.filter((c) => c.channel.endsWith('component:download'))).toHaveLength(1);
   });
 
@@ -147,7 +145,7 @@ describe('D-321 · engine update view · actions', () => {
     app.view.paint(engineState({
       phase: 'downloading', latestVersion: '2026.11.23', updateAvailable: true, canCancel: true,
     }));
-    app.button.click?.();
+    app.button.click();
     expect(app.calls.map((c) => c.channel)).toContain('ytvdlt:component:cancel');
   });
 
@@ -157,7 +155,7 @@ describe('D-321 · engine update view · actions', () => {
     app.view.paint(engineState({
       phase: 'downloading', latestVersion: '2026.11.23', updateAvailable: true, canCancel: true,
     }));
-    app.button.click?.();
+    app.button.click();
     app.resolveLast({
       ok: true, action: 'cancel-download', message: '已取消下载，可以重新下载',
       state: engineState({ phase: 'available', latestVersion: '2026.11.23', updateAvailable: true }),
@@ -171,7 +169,7 @@ describe('D-321 · engine update view · actions', () => {
     const app = harness();
     app.install();
     app.view.paint(engineState({ phase: 'available', latestVersion: '2026.11.23', updateAvailable: true }));
-    app.button.click?.();
+    app.button.click();
     app.resolveLast({
       ok: true, action: 'download', message: '已更新到 2026.11.23',
       state: engineState({
@@ -201,7 +199,7 @@ describe('D-321 · engine update view · actions', () => {
   it('the check button uses the shared check channel', () => {
     const app = harness();
     app.install();
-    app.check.click?.();
+    app.check.click();
     expect(app.calls.map((c) => c.channel)).toContain('ytvdlt:component:check');
   });
 });
