@@ -24,10 +24,14 @@ import {
   readManifest, writeManifest, upsertItem, verifyManifestOnDisk,
   buildItem, fromManifestPath, MANIFEST_FILENAME,
 } from './lib/manifest.mjs';
+import { pickYtdlpRelease, mergeLock } from './lib/runtime-lock.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const RUNTIME_DIR = join(ROOT, 'resources', 'runtime', 'win-x64');
+/** D-322: committed record of what each build actually fetched. */
+const LOCK_PATH = join(ROOT, 'resources', 'runtime-lock.json');
+const YTDLP_LATEST_API = 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest';
 const FFMPEG_DIR = join(RUNTIME_DIR, 'ffmpeg');
 const CACHE_DIR = join(ROOT, 'resources', '.cache');
 const MANIFEST_PATH = join(RUNTIME_DIR, MANIFEST_FILENAME);
@@ -66,11 +70,12 @@ function log(...args) { console.log(...args); }
 function fail(message) { console.error(`[fetch-runtime] ERROR: ${message}`); process.exitCode = 3; }
 
 function parseArgs(argv) {
-  const args = { only: 'all', verifyOnly: false, finalize: false };
+  const args = { only: 'all', verifyOnly: false, finalize: false, latest: false };
   for (const raw of argv) {
     if (raw.startsWith('--only=')) args.only = raw.slice('--only='.length);
     else if (raw === '--verify-only') args.verifyOnly = true;
     else if (raw === '--finalize') args.finalize = true;
+    else if (raw === '--latest') args.latest = true;
     else if (raw === '--json') args.json = true;
   }
   return args;
@@ -110,15 +115,55 @@ async function resolveLatestRelease() {
   return null;
 }
 
+/**
+ * D-322: ask GitHub for the newest yt-dlp release. Same child-process technique
+ * as `resolveLatestRelease()` (the token must never appear in argv). Any
+ * failure returns null and the caller falls back to the pinned tag — a release
+ * build must not hinge on one API call.
+ */
+async function resolveYtdlpLatest() {
+  try {
+    const script = [
+      "const h={'User-Agent':'YTVDLT-M1'};",
+      "if(process.env.GITHUB_TOKEN)h.Authorization='Bearer '+process.env.GITHUB_TOKEN;",
+      `fetch('${YTDLP_LATEST_API}',{headers:h})`,
+      '.then(r=>r.json())',
+      '.then(j=>process.stdout.write(JSON.stringify({tag:j.tag_name,assets:(j.assets||[]).map(a=>({name:a.name,size:a.size}))})))',
+      ".catch(()=>process.stdout.write('{}'))",
+    ].join('');
+    const { stdout } = await execFileAsync(
+      process.execPath, ['-e', script],
+      { windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024 },
+    );
+    return JSON.parse(stdout || '{}');
+  } catch {
+    return null;
+  }
+}
+
+/** Merge one section into `resources/runtime-lock.json` (committed). */
+async function writeRuntimeLock(section) {
+  let existing = null;
+  try {
+    existing = JSON.parse(await readFile(LOCK_PATH, 'utf8'));
+  } catch { /* first run in this checkout */ }
+  const lock = mergeLock(existing, section, new Date().toISOString());
+  await writeFile(LOCK_PATH, `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
+  return lock;
+}
+
 /** Fetch + place yt-dlp.exe and the official SHA2-256SUMS; cross-verify. */
-async function fetchYtDlp() {
+async function fetchYtDlp(release) {
   const exePath = join(RUNTIME_DIR, 'yt-dlp.exe');
   const sumsPath = join(RUNTIME_DIR, 'SHA2-256SUMS');
   const cachedExe = join(CACHE_DIR, 'yt-dlp.exe');
   const cachedSums = join(CACHE_DIR, 'SHA2-256SUMS');
+  const tag = release.tag;
+  const url = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/yt-dlp.exe`;
+  const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/SHA2-256SUMS`;
 
-  await downloadFile(YTDLP_URL, cachedExe, { label: 'yt-dlp.exe', expectedSize: YTDLP_EXPECTED_SIZE });
-  await downloadFile(YTDLP_SUMS_URL, cachedSums, { label: 'SHA2-256SUMS' });
+  await downloadFile(url, cachedExe, { label: `yt-dlp.exe (${tag})`, expectedSize: release.sizeBytes });
+  await downloadFile(sumsUrl, cachedSums, { label: 'SHA2-256SUMS' });
 
   const check = await verifyAgainstSums(cachedSums, 'yt-dlp.exe', await sha256File(cachedExe));
   if (!check.ok) {
@@ -129,7 +174,23 @@ async function fetchYtDlp() {
   await rename(cachedExe, exePath);
   await rm(sumsPath, { force: true });
   await rename(cachedSums, sumsPath);
-  log(`[fetch-runtime] ytdlp OK sha256=${check.actual} size=${await fileSize(exePath)}`);
+
+  // D-322 smoke gate: a binary that cannot print its own version never ships.
+  // This is what stops "latest" from meaning "whatever upstream broke today".
+  const probed = await probeVersion(exePath, ['--version']);
+  if (probed === '') throw new Error(`yt-dlp.exe ${tag} did not answer --version; aborting`);
+  if (probed !== tag) {
+    log(`[fetch-runtime] WARN yt-dlp ${tag} self-reports ${probed}`);
+  }
+
+  const sizeBytes = await fileSize(exePath);
+  await writeRuntimeLock({
+    ytdlp: {
+      tag, version: probed, sha256: check.actual, sizeBytes,
+      source: release.source, fallback: release.fallback === true, sourceUrl: url,
+    },
+  });
+  log(`[fetch-runtime] ytdlp OK tag=${tag} (${release.source}) sha256=${check.actual} size=${sizeBytes} version=${probed}`);
   return { check, sumsText: await readFile(sumsPath, 'utf8') };
 }
 
@@ -391,8 +452,19 @@ async function main() {
     if (!['ytdlp', 'node', 'ffmpeg'].includes(key)) throw new Error(`unknown --only key: ${key}`);
   }
   await mkdir(CACHE_DIR, { recursive: true });
+  // D-322: `--latest` resolves the newest upstream tag; anything that can go
+  // wrong in that lookup falls back to the pinned tag instead of failing the
+  // build. The chosen tag + hash land in `resources/runtime-lock.json`.
+  const ytdlpRelease = args.latest
+    ? pickYtdlpRelease(await resolveYtdlpLatest(), { tag: YTDLP_TAG, sizeBytes: YTDLP_EXPECTED_SIZE })
+    : { tag: YTDLP_TAG, sizeBytes: YTDLP_EXPECTED_SIZE, source: 'pinned', fallback: false };
+  if (args.latest) {
+    log(ytdlpRelease.fallback
+      ? `[fetch-runtime] WARN latest lookup failed; falling back to pinned ${ytdlpRelease.tag}`
+      : `[fetch-runtime] ytdlp latest = ${ytdlpRelease.tag}`);
+  }
   for (const key of keys) {
-    if (key === 'ytdlp') await fetchYtDlp();
+    if (key === 'ytdlp') await fetchYtDlp(ytdlpRelease);
     if (key === 'node') await fetchNode();
     if (key === 'ffmpeg') {
       const result = await fetchFfmpeg();

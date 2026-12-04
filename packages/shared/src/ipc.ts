@@ -43,6 +43,12 @@ export const IPC_CHANNELS = {
   APP_UPDATE_STATUS: 'ytvdlt:appUpdate:status',
   APP_UPDATE_ACTION: 'ytvdlt:appUpdate:action',
   COMPONENT_CHECK: 'ytvdlt:component:check',
+  // D-321 (append-only): one-click engine download with progress + cancel.
+  // Deliberately separate from COMPONENT_UPDATE (the blocking check+swap call
+  // D-94 shipped): the panel needs a phase it can paint and a way out of a
+  // transfer that takes minutes.
+  COMPONENT_DOWNLOAD: 'ytvdlt:component:download',
+  COMPONENT_CANCEL: 'ytvdlt:component:cancel',
   // 0.2.1 (append-only, D-98): pick / reset / open a download directory.
   PATH_ACTION: 'ytvdlt:path:action',
   // D-103 (append-only): cover-cache occupancy / auto-clean switch / prune.

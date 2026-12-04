@@ -138,6 +138,9 @@ export const DEFAULT_DOMAINS: Readonly<Record<ConfigDomainName, Record<string, u
     skippedAppVersion: '',
     lastAppUpdateCheckAt: '',
     lastEngineUpdateCheckAt: '',
+    // D-321 (append-only): the version the last engine check found. Persisted so
+    // 「发现新版本 x」 survives a restart instead of being a log line nobody sees.
+    engineUpdateLatest: '',
     // D-103 (append-only): cover-image cache retention. The cache lives next
     // to the config (`<dataDir>/thumbs`); these are the shipped defaults and
     // can be changed from Settings or by editing config.json.

@@ -16,6 +16,7 @@ import { createM4Host, type M4Host, type M4HostOptions } from './m4-host.js';
 import {
   createM5Handlers, M5_CHANNELS,
   type AppUpdatePortLike, type AppearanceDto, type ComponentUpdatePortLike,
+  type EngineUpdatePortLike,
   type PathPickerPort, type SubtitlePreviewPortLike, type SystemAppearancePort,
   type TaskDetailPort, type TaskListPort, type ThumbnailPort, type TrashFilesPort,
 } from './m5-channels.js';
@@ -46,6 +47,8 @@ export interface M5HostOptions extends M4HostOptions {
   readonly dataDirReason?: string;
   /** D-67: component (yt-dlp / aria2c) updater; absent = button disabled. */
   readonly componentUpdate?: ComponentUpdatePortLike;
+  /** D-321: stateful engine update surface (check / download / cancel). */
+  readonly engineUpdate?: EngineUpdatePortLike;
   /** D-93: app updater (GitHub Releases); absent = "此构建不含更新器". */
   readonly appUpdate?: AppUpdatePortLike;
   /** D-96: cached cover images; absent = letter badges. */

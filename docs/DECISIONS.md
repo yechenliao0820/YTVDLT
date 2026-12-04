@@ -3389,3 +3389,43 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 边界 | 只改 `title-layer.ts`、`path-resolver.ts`、`download-plan.ts`、`app-update-artifacts.ts`、`app-update-service.ts`、两个 `package.json`、`release-notes.js`、`CHANGELOG.md`、`BUILD-HISTORY.md`、本决策与三个测试文件；**不改** Linux 环境失败、不改 E2E 像素基线、不改运行时分发策略。版本升 0.3.4 是发版动作，**已按业主明确指令推送 `dev`、创建 `v0.3.4` tag 并发布 GitHub Release**；`main` 未合并，PR 仍由业主创建。四个被修文件的预算按实测上调（`path-resolver` 361→400、`release-notes` 135→145、`title-layer` 107→113、`app-update-artifacts` 83→103），增量全部来自本次修复的代码/文案，属 D-313 允许的「合法上调须登记」例外。 |
 | 验证 | `packages/core` / `apps/desktop` tsc 通过；目标测试 139/139（playlist-batch / path-resolver / download-plan / app-update-artifacts / app-update-service-cache）；用真实随包 yt-dlp 复现：`Top_50%(Live)_Sessions/...` 报 `unsupported format character '_'`，改后模板正常进入抓取；全量 **184 文件 / 3281 例 / 3275 passed / 6 skipped / 0 failed**；`verify:quick` **7/7 PASS**；`check-runtime` 3/3 必需 OK；离线集成 **43/43**（首次与打包并行时 1 例因资源竞争失败，独立复跑全绿）；e2e **31/31 + 反例 5/5**，`pixel 0 px`；`check-release --latest-yml dist/latest.yml` **8 pass / 0 fail**；安装包 `dist/YTVDLT.Setup.0.3.4.exe` 229,241,057 B `sha256:c2548c98…cd12`，`latest.yml` 与 blockmap 同批产出，`sha512` 与实算一致；发布后三条硬校验全过——`releases/latest` 返回 `v0.3.4`、三个资产 `digest` 非空且与本地 SHA-256 逐字符一致、`git rev-list -n1 v0.3.4` == `016a695`。 |
 | 未覆盖 | ① Linux 的 25 个 `node.exe ENOENT` 失败与像素 0/31 不在本轮修（Windows 基准下不复现）；② 0.3.3→0.3.4 应用内升级真机冒烟**未执行**（D-284 未覆盖项）：安装包已发布，但未在本机安装/升级验证；③ 超长模板修复只保证不切断 token，极端模板仍可能因 259 上限丢失部分字段（这是既有预算，不是本轮新增）。 |
+
+## D-319 · 2026-12-04 · 应用内引擎更新后启动自检永久误报：新增有效运行时状态 `runtime-state.json`
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主本机 0.3.3：启动弹 `YTVDLT - runtime incomplete`，正文只列 `yt-dlp.exe`；关掉弹框后主界面照常出现、下载正常。关闭后再双击两次即恢复（实为等首个进程做完自检）。 |
+| 根因 | 两条链路从未交汇。① `component-updater`（D-94）走 `SelfUpdater` 换掉 `resources/runtime/yt-dlp.exe`（本机 2026-10-26 → 2026-11-23，size 23,575,744 → 23,627,865），**全仓没有任何一处写 `runtime-manifest.json`**（grep 只有读）；② 启动自检（D-169）拿包内**冻结**清单逐文件比 SHA-256/尺寸 → `HASH_MISMATCH` → `allRequiredOk=false` → `host.ts` 弹框。安装目录只读（`C:/Program Files`）时改包内清单会 EPERM，所以不能靠「更新后改清单」解决。 |
+| 决策 | 新增 `apps/desktop/src/main/runtime-state.ts`：在可写 dataDir 记 `runtime-state.json`（`entries[path] = {sha256,sizeBytes,version,source,updatedAt}`），**只记录经校验的安装事实**（上游 `SHA2-256SUMS` 通过 + 换件后复验通过才写）。`checkRuntimeForApp` 新增 `statePath`：读包内清单 → 校验 → 用状态文件**叠加** → `checkRuntime(ports, manifest)`。叠加只改 `sha256/sizeBytes/version`，**不能新增条目、不能改 `required`/`group`**，因此洗不掉真缺件；状态文件缺失/损坏/版本不符一律退回只用包内清单（fail closed）。写入为原子 tmp+rename 且尽力而为：写不进去不改更新结论。`host.ts` 同时传入 `statePath` 与既有 `cachePath`。 |
+| 验证 | 本机实测：安装目录 13 个清单条目，**只有 `yt-dlp.exe` 不一致**（实际 23,627,865 / `622ed480…` / `--version` 2026.11.23，期望 23,575,744 / `f5389d36…` / 2026.10.26），与弹框列出的 label 完全对应。新增 `tests/unit/runtime-state.test.ts` 13 例：叠加只作用于既有路径、不新增/不改 required、空版本保留原值、缺失/损坏/异版本 schema 退化为空、写只读目标返回 false、接入 `checkRuntime()` 后合法更新通过而缺件/半写仍报错。全量 3314/3320 通过；`verify:quick` 7/7。 |
+| 未覆盖 | ① 已发布的 0.3.3 / 0.3.4 不含本修复，老安装要么重装要么手改清单；② 未在打包后的真机跑「更新→重启」端到端（本轮按铁律 9 未打包）；③ 状态文件与包内清单同为未签名 JSON、同属当前用户可写，威胁模型未变——它只区分「合法更新」与「意外损坏」，不防有写权限的攻击者。 |
+
+## D-320 · 2026-12-04 · 设置页应用更新下载中无法取消（只有弹窗能取消）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主：设置页点「检查更新」→ 下载并安装后没有任何取消入口，只能退出整个应用；同一个下载在更新**弹窗**里却能取消。 |
+| 根因 | 主进程早已实现 `cancel-download`（0.3.2 / D-233 的 abort + 暂存文件回收，`app-update-service.ts:602`），断的是 UI：① 面板只有一个按钮，`phase === 'downloading'` 时被强制 `disabled`，且文案仍是「检查更新」；② `appAction()` 开头 `if (appBusy) return`——`download` 的 promise 要等整个传输结束才 resolve，`appBusy` 全程为 true，即使有取消按钮也会被这行吞掉。弹窗走的是另一套 `cancelling` 状态，所以两边行为不一致。 |
+| 决策 | 只改 `app-update-panel.js`：下载中同一按钮变「取消下载」且保持可点；点击按 `data-update-state` 路由（`downloading → cancel-download`）；`appAction` 放行 `cancel-download`（其余动作仍排队）。取消后主进程把相位退回 `available`，按钮回到「下载」，可随时再来。 |
+| 验证 | `tests/unit/settings-app-update.test.ts` 新增 3 例（下载中按钮=取消且可点 / `appBusy` 为真时仍派发 cancel / 取消后回到 download 可点），既有 7 例不变，共 10 例通过。 |
+| 未覆盖 | 未打包真机点按（需 Electron 窗口），证据止于 vm + 假 bridge。 |
+
+## D-321 · 2026-12-04 · 引擎更新做成真实可用的更新面：可见检查、一键下载、进度、随时取消
+
+| 项 | 内容 |
+|---|---|
+| 现象 | ① 启动自动检查（`autoCheckEngineUpdate` 默认开、24h 节流）只写一行日志 `engine update available`，用户永远不知道；② 设置页「立即更新」是一个阻塞调用，全程只有「正在更新…」，没有进度、没有取消，只能退应用；③ 一旦点了更新，D-319 的误报就跟着来。 |
+| 根因 | D-94 的 `ComponentUpdater.run()` 把「查清单 + 下载 + 换件」塞在一个 await 里：下载是 `HttpPort.getBytes`（整包进内存、无进度、无 AbortSignal），UI 拿不到中间态，也就不可能提供取消。D-169 加的启动自检只解决「缺件要被看见」，没解决「引擎坏了等于所有下载都坏」的用户可操作性。 |
+| 决策 | 新增 `apps/desktop/src/main/engine-update-service.ts`（`EngineUpdateService`：`stateOf / check / download / cancel`，相位 idle/checking/available/downloading/installing/done/error）与 `packages/ui/src/pages/settings/panels/engine-update-view.js`（状态绘制 + 按钮路由，独立成文件以免撑爆面板预算）。通道新增 `COMPONENT_DOWNLOAD` / `COMPONENT_CANCEL`，`COMPONENT_STATUS` 附带 `engine` 状态供轮询；`COMPONENT_CHECK` 在引擎面存在时转由它处理，使「手动检查」与「启动自动检查」共享同一份结论。下载用 `downloadToFile` 流式落盘（进度、idle 超时、`maxBytes` 96 MB、AbortSignal）；校验上游 `SHA2-256SUMS` 后才换件；**换件仍交给 `SelfUpdater`**（pause intake → waitForIdle 60s → `.bak` → rename → 换后复验 → 回滚，D-62/D-171/P3-1 语义零改动）；成功后写 `runtime-state.json`（D-319）并同步 `runtime-hash-cache.json`，下一步启动不再重算 23 MB。自动检查结果持久化到 `advanced.engineUpdateLatest`，重启后设置页仍显示「发现新版本 x，可以一键下载」。取消把相位退回 `available`、清字节数、删暂存文件，**不碰现有引擎**；不做断点续传（yt-dlp 每周发版，续传字节很快作废），但可随时重下。 |
+| 验证 | `tests/unit/engine-update-service.test.ts` 8 例（可见结果与持久化、up-to-date、失败原因透传、下载→校验→换件→写状态、校验失败不改现有引擎、无更新时拒绝、取消中止且留住可下载状态、持久化提示）；`tests/unit/settings-engine-update.test.ts` 10 例（可用/下载中/替换中/失败四态绘制、按钮路由、取消后回到可下载、完成后不再提示、检查走共享通道）。通道数量断言同步 31→33（`m5-host` / `m5-channels`）。全量 3314/3320；`verify:quick` 7/7。 |
+| 未覆盖 | ① **系统级通知未做**（托盘气泡 / `Notification` 适配器存在但未接线），「提示」目前落在设置页：打开即见「发现新版本」；② 未打包真机验证下载/取消/换件（铁律 9 未打包）；③ 取消后只能从头下载（刻意取舍，见决策）；④ 引擎契约仍以 `enginePath` 为准，`aria2c` 不在本面内。 |
+
+## D-322 · 2026-12-04 · 打包默认取上游最新 yt-dlp + `runtime-lock.json` + 冒烟门禁 + 回落
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 包内 yt-dlp 钉在 2026.10.26，用户装完第一次打开就看到「可更新」；想跟版必须人工改 `YTDLP_TAG` / `YTDLP_EXPECTED_SIZE`，发版流程里没有这一步。 |
+| 决策 | `scripts/fetch-runtime.mjs` 新增 `--latest`：经 GitHub `/releases/latest` 解析 tag 与 `yt-dlp.exe` 资产尺寸（子进程 + `GITHUB_TOKEN`，token 不进 argv），按该 tag 下载并与同 tag 的官方 `SHA2-256SUMS` 交叉校验，随后**冒烟**（`--version` 必须返回非空；自报版本与 tag 不符只告警不阻断）。取到的 `tag / version / sha256 / sizeBytes / source / fallback` 写入 `resources/runtime-lock.json`（入库，可按版本精确重抓）。解析失败（限流/断网/缺资产/字段畸形）→ **回落钉住的 tag**，打包不因上游抽风失败。纯决策层抽到 `scripts/lib/runtime-lock.mjs`（`pickYtdlpRelease` / `mergeLock`）。`desktop-pack.yml` 的 fetch 步骤改 `--only=all --latest`；node / ffmpeg 策略不变（node 仍钉 `v24.22.2`，ffmpeg 原本就滚动）。 |
+| 验证 | `tests/unit/runtime-lock.test.ts` 5 例：可用载荷取 latest、缺资产回落、空 tag/非对象/缺尺寸回落、lock 合并保留旧段、损坏文件新建。预算文件按实测上调 12 个文件（见下「边界」）。 |
+| 边界 | 本轮按业主要求**不打包、不发版**，`--latest` 的真实网络下载未执行；`runtime-lock.json` 要等下一次真实打包才会生成并被提交。预算上调：`startup/host.ts` 616→681、`m5-channels` 542→556、`settings/index.html` 481→482、`m5-host` 398→401、`m5-contracts` 395→399、`m5-settings-handlers` 351→377、`runtime-resolver` 239→268、`engine-panel.js` 244→250、`app-update-panel.js` 224→238、`config-store/defaults.ts` 194→197、`shared/app-update.ts` 116→148、`shared/ipc.ts` 125→131；增量全部来自 D-319…D-322 的新增代码/文案，属 D-313 允许的「合法上调须登记」例外，无一处为绕过门禁而放宽。 |
+| 未覆盖 | ① CI 首次以 `--latest` 打包前需要一次真实观察（上游限流时的回落日志、lock 内容）；② lock 目前只记 yt-dlp 段，node/ffmpeg 仍由 `runtime-manifest.json` 记录；③ 冒烟只能证明「能跑起来」，挡不住某个站点的解析回归。 |

@@ -59,7 +59,11 @@ jobs:
       - name: Fetch bundled runtime (yt-dlp / node / ffmpeg)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/fetch-runtime.mjs --only=all
+        # D-322: `--latest` packs the newest yt-dlp instead of the pinned tag,
+        # so a fresh install is current out of the box. Any lookup failure
+        # falls back to the pin; the resolved tag + sha256 are written to
+        # `resources/runtime-lock.json` for after-the-fact traceability.
+        run: node scripts/fetch-runtime.mjs --only=all --latest
 
       - name: Finalize runtime manifest
         run: node scripts/fetch-runtime.mjs --finalize

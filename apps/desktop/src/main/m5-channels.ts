@@ -77,6 +77,18 @@ export interface ComponentUpdatePortLike {
   run(): Promise<unknown>;
 }
 
+/**
+ * D-321: the engine's own update surface (check / download / cancel).
+ * Kept apart from `ComponentUpdatePortLike` because it is stateful: the panel
+ * polls it for bytes while a transfer is in flight.
+ */
+export interface EngineUpdatePortLike {
+  stateOf(): unknown;
+  check(): Promise<unknown>;
+  download(): Promise<unknown>;
+  cancel(): Promise<unknown>;
+}
+
 /** 0.2.1 (D-93): the app-update surface, injected from the main process. */
 export interface AppUpdatePortLike {
   state(): AppUpdateState;
@@ -299,6 +311,8 @@ export interface M5ChannelDeps {
   readonly onAppearanceChanged?: (snapshot: AppearanceDto) => void;
   /** D-67: absent means the build ships no updater (button stays disabled). */
   readonly componentUpdate?: ComponentUpdatePortLike;
+  /** D-321: absent = the panel only shows the legacy check/update pair. */
+  readonly engineUpdate?: EngineUpdatePortLike;
   /** D-69: real single-video enqueue; absent = DOWNLOAD_START reports disabled. */
   readonly enqueueSingle?: (input: SingleEnqueueRequest) => Promise<readonly string[]>;
   /** D-87: absent = "also delete local files" is refused instead of deleting anything. */

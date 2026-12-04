@@ -119,8 +119,9 @@ describe('m5 ipc · channel inventory', () => {
   // + the two Star-prompt channels (D-148, append-only)
   // + the two pre-check cancel/status channels (T5, append-only)
   // + the clipboard-write channel (D-173, append-only).
-  it('exposes exactly the thirty-one M5 channels, all present in IPC_CHANNELS', () => {
-    expect(M5_CHANNELS).toHaveLength(31);
+  it('exposes exactly the thirty-three M5 channels, all present in IPC_CHANNELS', () => {
+    // D-321: COMPONENT_DOWNLOAD + COMPONENT_CANCEL (engine one-click download).
+    expect(M5_CHANNELS).toHaveLength(33);
     const values = Object.values(IPC_CHANNELS);
     for (const channel of M5_CHANNELS) expect(values).toContain(channel);
     expect(new Set(M5_CHANNELS).size).toBe(M5_CHANNELS.length);

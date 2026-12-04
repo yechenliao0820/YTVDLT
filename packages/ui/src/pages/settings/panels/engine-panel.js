@@ -1,21 +1,15 @@
 /**
- * engine-panel.js — settings page · yt-dlp 引擎更新面板 (P2, D-297).
+ * engine-panel.js — settings page · yt-dlp 引擎更新面板 (P2, D-297 / D-321).
  *
- * Moved VERBATIM from settings.js (owner task book P2: settings.js 面板拆分，
- * 行为等价). The only non-verbatim adaptations, both recorded in D-297:
- *   - re-indentation to the factory nesting level;
- *   - `offlineText()` → `t('settings.offlineCheck')` — the literal strings moved
- *     into the i18n catalogue byte-for-byte, so the locale lookup goes through
- *     the ctx translator instead of THEME_STATE (panels never touch THEME_STATE).
+ * D-297 拆分时本文件是 `settings.js` 的逐字搬迁。D-321 起，带状态的更新界面
+ * （检查 → 提示 → 一键下载 → 进度 → 取消）搬到了 `engine-update-view.js`，
+ * 本文件只保留：自动检查开关、快照重绘，以及**没有该视图时的旧路径**兜底
+ * （旧构建 / 只加载本文件的测试替身）。这样这个文件不会因为新功能膨胀。
  *
  * Load-time contract (P2): zero DOM, zero bridge calls — the IIFE below only
  * registers the factory on the shared `YTVDLTSettingsPanels` namespace.
- * settings.js calls `install()` in its fixed boot order.
  *
  * ctx: { doc, t, call, notify }
- *   - doc / t / call: the page document, translator and bridge invoker;
- *   - notify(handler): subscribe to the page-level SETTINGS_GET snapshot
- *     fan-out (D-166 engine-auto switch repaint).
  */
 (function (global) {
   'use strict';
@@ -31,7 +25,7 @@
       return injected !== null && typeof injected === 'object' ? injected : {};
     }
 
-    /* --- D-67 / 0.2.1 (D-94): yt-dlp 引擎更新 ----------------------------- */
+    /* --- D-67 / 0.2.1 (D-94): yt-dlp 引擎更新（旧路径，D-321 之前） -------- */
 
     var COMPONENT_CHANNELS = {
       status: 'ytvdlt:component:status',
@@ -229,6 +223,18 @@
             }
           }
         });
+      }
+
+      // D-321: the stateful view owns the two buttons when it is loaded. It is a
+      // separate file so this panel stays within its size budget; without it the
+      // 0.2.1 blocking path below keeps working unchanged.
+      var viewFactory = global.YTVDLTSettingsPanels.engineUpdateView;
+      if (typeof viewFactory === 'function') {
+        var view = viewFactory(ctx);
+        if (view !== null && view !== undefined && typeof view.install === 'function') {
+          view.install();
+          return;
+        }
       }
 
       var engineCheck = doc.getElementById('settings-engine-check');

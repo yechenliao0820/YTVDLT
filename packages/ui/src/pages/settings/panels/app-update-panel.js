@@ -91,10 +91,15 @@
       }
       if (block !== null) block.setAttribute('data-update-state', phase);
       if (checkButton !== null) {
-        checkButton.disabled = appBusy || phase === 'checking' || phase === 'downloading';
+        // D-320: while a download is in flight the SAME button becomes the
+        // cancel affordance. It used to stay disabled with the label
+        // 「检查更新」 for the whole transfer — the only way out was quitting
+        // the app (the dialog had a cancel button, Settings never did).
+        checkButton.disabled = phase === 'downloading' ? false : (appBusy || phase === 'checking');
         checkButton.removeAttribute('data-i18n');
-        checkButton.textContent = phase === 'ready' ? t('update.install')
-          : phase === 'available' ? t('update.download') : t('settings.app.check');
+        checkButton.textContent = phase === 'downloading' ? t('update.cancelDownload')
+          : phase === 'ready' ? t('update.install')
+            : phase === 'available' ? t('update.download') : t('settings.app.check');
       }
       if (pageButton !== null) {
         var hasPage = Boolean(update.latest && update.latest.pageUrl);
@@ -111,7 +116,11 @@
     }
 
     function appAction(action) {
-      if (appBusy) return;
+      // D-320: `appBusy` stays true for the WHOLE transfer (the main process
+      // answers `download` only when it finishes or fails), so the guard used
+      // to swallow the one action that must break that wait. Cancelling is the
+      // exception; every other action still queues behind the download.
+      if (appBusy && action !== 'cancel-download') return;
       appBusy = true;
       appFeedback = '';
       var button = doc.getElementById('settings-app-update');
@@ -197,7 +206,12 @@
         appCheck.addEventListener('click', function () {
           var current = doc.getElementById('settings-app-block');
           var phase = current === null ? 'idle' : current.getAttribute('data-update-state');
-          appAction(phase === 'ready' ? 'install' : phase === 'available' ? 'download' : 'check');
+          // D-320: one button, four states. `downloading` must reach the
+          // cancel channel — the poll keeps `data-update-state` in sync even
+          // while the download action's own promise is still pending (D-141).
+          appAction(phase === 'downloading' ? 'cancel-download'
+            : phase === 'ready' ? 'install'
+              : phase === 'available' ? 'download' : 'check');
         });
       }
       var appPage = doc.getElementById('settings-app-page');
