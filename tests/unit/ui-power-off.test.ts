@@ -159,4 +159,91 @@ describe('D-324 · queue power-off control', () => {
     expect(host.children).toHaveLength(4); // 现有实例没被影响
     preview.dispose();
   });
+
+  it('无 #queue-tools 锚点 → 不装、不抛（页面被裁剪也能安全启动）', () => {
+    const factory = (globals.window as any).YTVDLTQueuePowerOff;
+    const realGet = globals.document.getElementById;
+    globals.document.getElementById = (id: string) => (id === 'queue-tools' ? null : realGet(id));
+    try {
+      const orphan = factory({ doc: globals.document, t, call: () => null, notify, isLive: () => true });
+      expect(orphan.install()).toBe(false);
+      expect(orphan.state()).toMatchObject({ supported: true, phase: 'idle' });
+    } finally {
+      globals.document.getElementById = realGet;
+    }
+  });
+
+  it('重复 install 幂等：不复制元素，也不再排第二个定时器', () => {
+    expect(control.install()).toBe(true);
+    expect(host.children).toHaveLength(4);
+  });
+
+  it('桥接中途失效（返回 null / 拒绝）→ 置灰而不是假装支持', async () => {
+    const factory = (globals.window as any).YTVDLTQueuePowerOff;
+    const dead = factory({
+      doc: globals.document, t, call: () => null, notify, isLive: () => true,
+    });
+    const blank = uiNode('div');
+    const realGet = globals.document.getElementById;
+    globals.document.getElementById = (id: string) => (id === 'queue-tools' ? blank : realGet(id));
+    try {
+      expect(dead.install()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dead.state().supported).toBe(false);
+    } finally {
+      globals.document.getElementById = realGet;
+      dead.dispose();
+    }
+  });
+
+  it('真实渲染层分支：window 自带定时器时走 window.setTimeout（取消也走 window）', async () => {
+    const scheduled: number[] = [];
+    const cleared: number[] = [];
+    const originalSet = globals.window.setTimeout;
+    const originalClear = globals.window.clearTimeout;
+    globals.window.setTimeout = (fn: () => void, ms: number) => {
+      scheduled.push(ms);
+      return setTimeout(fn, ms);
+    };
+    globals.window.clearTimeout = (handle: number) => { cleared.push(handle); clearTimeout(handle); };
+    try {
+      control.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(scheduled.length).toBeGreaterThan(0);
+      control.dispose();
+      expect(cleared.length).toBeGreaterThan(0);
+    } finally {
+      globals.window.setTimeout = originalSet;
+      globals.window.clearTimeout = originalClear;
+    }
+  });
+
+  it('"已退出应用" 的原因不给用户看文案；unavailable 有话可说', async () => {
+    const factory = (globals.window as any).YTVDLTQueuePowerOff;
+    const target = uiNode('div');
+    const realGet = globals.document.getElementById;
+    globals.document.getElementById = (id: string) => (id === 'queue-tools' ? target : realGet(id));
+    const status = { supported: true, armed: false, phase: 'canceled', secondsLeft: 0, reason: 'quit', failedTasks: 0 };
+    const inst = factory({
+      doc: globals.document,
+      t,
+      call: () => Promise.resolve(status),
+      notify,
+      isLive: () => true,
+    });
+    try {
+      inst.install();
+      await vi.advanceTimersByTimeAsync(0);
+      const hint = target.children.find((n) => (n as unknown as { id?: string }).id === 'queue-power-off-status');
+      expect(hint?.hidden).toBe(true);
+
+      status.reason = 'unavailable';
+      inst.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hint?.textContent).toBe('系统拒绝了关机请求。');
+    } finally {
+      globals.document.getElementById = realGet;
+      inst.dispose();
+    }
+  });
 });

@@ -287,7 +287,7 @@
     "packages/core/src/thumbnail-cache-policy/index.ts": 1,
     "packages/ui/src/pages/settings/panels/app-update-panel.js": 238,
     "packages/ui/src/pages/settings/panels/cache-panel.js": 197,
-    "packages/ui/src/pages/settings/panels/template-panel.js": 279,
+    "packages/ui/src/pages/settings/panels/template-panel.js": 285,
     "packages/ui/src/pages/settings/panels/paths-panel.js": 91,
     "packages/ui/src/pages/settings/panels/engine-panel.js": 250
   }

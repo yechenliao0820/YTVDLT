@@ -1066,6 +1066,64 @@ describe('命令模板就地编辑（D-324）', () => {
     expect(node('settings-template-note').textContent)
       .toBe('参数未通过安全校验：只允许白名单内的 yt-dlp 选项。');
   });
+
+  it('编辑态下名单里已没有这条记录（别处删了）→ 自动退出编辑态，不留失效 id', async () => {
+    const rows: any = { templates: [EDIT_ROW, { id: 't2', name: '第二条', args: ['--a'] }], rejectedAtLoad: [] };
+    reply = (channel: string) => {
+      if (channel === 'ytvdlt:template:list') return rows;
+      if (channel === 'ytvdlt:template:delete') return { removed: true };
+      if (channel === 'ytvdlt:template:save') return { created: { id: 'x' } };
+      return {};
+    };
+    node('settings-template-name').value = 'dummy';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    // 编辑 t1，然后删除 t2，并让重载后的名单里连 t1 也没有
+    node('settings-template-list').children[0].children[2].dispatch('click');
+    expect(node('settings-template-save').textContent).toBe('保存修改');
+    rows.templates = [];
+    node('settings-template-list').children[1].children[3].dispatch('click');
+    await flush();
+    expect(node('settings-template-save').textContent).toBe('保存模板');
+    expect(node('settings-template-cancel').style.display).toBe('none');
+    expect(node('settings-template-name').value).toBe('');
+  });
+
+  it('名单 / 表单节点缺失时不抛（页面被裁剪也能安全跑）', async () => {
+    reply = (channel: string) => (channel === 'ytvdlt:template:list'
+      ? { templates: [EDIT_ROW], rejectedAtLoad: [] }
+      : channel === 'ytvdlt:template:save' ? { created: { id: 'x' } } : {});
+    const realGet = doc.getElementById.bind(doc);
+    // 先正常灌一次名单，让行存在
+    node('settings-template-name').value = 'x';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    expect(realGet('settings-template-list').children.length).toBeGreaterThan(0);
+
+    // ① 名单节点缺失：重载静默跳过，不抛
+    try {
+      doc.getElementById = (id: string) => (id === 'settings-template-list' ? null : realGet(id));
+      node('settings-template-name').value = 'y';
+      node('settings-template-args').value = '--b';
+      node('settings-template-save').dispatch('click');
+      await flush();
+    } finally {
+      doc.getElementById = realGet;
+    }
+    expect(realGet('settings-template-save').textContent).toBe('保存模板');
+
+    // ② 表单字段缺失：点「编辑」静默不动，不抛
+    try {
+      doc.getElementById = (id: string) => (id === 'settings-template-name' ? null : realGet(id));
+      realGet('settings-template-list').children[0].children[2].dispatch('click');
+      expect(realGet('settings-template-save').textContent).toBe('保存模板');
+    } finally {
+      doc.getElementById = realGet;
+    }
+  });
+
 });
 
 describe('目录侧边栏与滚动联动（D-99，内层 .settings-scroll）', () => {
