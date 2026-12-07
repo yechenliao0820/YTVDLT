@@ -324,6 +324,19 @@ describe('P2 fix · playlistTitleTemplateLayer (pure rules)', () => {
       .toBe(`${'A'.repeat(PLAYLIST_TITLE_LAYER_MAX - 1)}/`);
   });
 
+  it('D-318: literal % in a title is neutralised, never a yt-dlp template token', () => {
+    // `Top 50%(Live) Sessions` used to bake `%(Live)_` into the `-o` value;
+    // yt-dlp 2026.10.26 refused the whole batch with "unsupported format
+    // character '_'". `%%` is not an option: the preview never unescapes it.
+    expect(playlistTitleTemplateLayer('Top 50%(Live) Sessions', true))
+      .toBe('Top 50_(Live) Sessions/');
+    expect(playlistTitleTemplateLayer('100% Hits', true)).toBe('100_ Hits/');
+    const layer = playlistTitleTemplateLayer('Top 50%(Live) Sessions', true);
+    const baked = bakePlaylistTitleLayer('%(title)s.%(ext)s', layer);
+    expect(baked).toBe('Top 50_(Live) Sessions/%(title)s.%(ext)s');
+    expect(baked).not.toContain('%(Live)');
+  });
+
   it('bakePlaylistTitleLayer: plain prefix; behind a leading chapter: selector (手册坑 46)', () => {
     expect(bakePlaylistTitleLayer('%(title)s.%(ext)s', 'My_List/'))
       .toBe('My_List/%(title)s.%(ext)s');

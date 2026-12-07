@@ -990,6 +990,12 @@
     if (typeof global.YTVDLTQueueTaskActions !== 'function') {
       throw new Error('queue-task-actions.js must load before queue.js: YTVDLTQueueTaskActions missing');
     }
+    // D-324: the live-only "全部完成后关机" control. Same boot contract as the
+    // controllers above — a missing factory is a load-order bug, not a silent
+    // no-op (the feature would otherwise be invisible with no error anywhere).
+    if (typeof global.YTVDLTQueuePowerOff !== 'function') {
+      throw new Error('queue-power-off.js must load before queue.js: YTVDLTQueuePowerOff missing');
+    }
     var starPrompt = global.YTVDLTQueueStarPrompt({
       doc: doc,
       t: t,
@@ -1057,7 +1063,20 @@
       || typeof queueDownload.dispose !== 'function') {
       throw new Error('queue-download.js must expose downloadPayload/enqueueSingleDownload/startRealDownload/state/dispose');
     }
-    return { starPrompt: starPrompt, taskActions: taskActions, queueDownload: queueDownload };
+    // D-324: the power-off control owns its own DOM/timer/poll; the page only
+    // creates it (live mode is decided inside install(), so the static preview
+    // never grows an element and the frozen PNG/DOM baselines stay identical).
+    var powerOff = global.YTVDLTQueuePowerOff({
+      doc: doc,
+      t: t,
+      call: call,
+      notify: notify,
+      isLive: isLive
+    });
+    if (!powerOff || typeof powerOff.install !== 'function' || typeof powerOff.state !== 'function') {
+      throw new Error('queue-power-off.js must expose install/state');
+    }
+    return { starPrompt: starPrompt, taskActions: taskActions, queueDownload: queueDownload, powerOff: powerOff };
   }
 
   // ---- wiring ----
@@ -1153,6 +1172,10 @@
   var starPrompt = controllers.starPrompt;
   var taskActions = controllers.taskActions;
   var queueDownload = controllers.queueDownload;
+  var powerOff = controllers.powerOff;
+  // D-324: live-only — a no-bridge static preview installs nothing, so the
+  // frozen PNG/DOM baselines keep the exact DOM they had before this feature.
+  powerOff.install();
   installTaskManagement();
   restoreView();
   viewReady = true;
@@ -1297,6 +1320,10 @@
     scheduleStarPrompt: function (delay) { return starPrompt.schedule(delay); },
     maybeCheckStarPrompt: function () { return starPrompt.maybeCheck(); },
     showStarPrompt: function () { return starPrompt.show(); },
-    closeStarPrompt: function () { return starPrompt.close(); }
+    closeStarPrompt: function () { return starPrompt.close(); },
+    // D-324: read-only state of the "shut down when finished" control (unit
+    // tests + the packaged-app smoke driver). No command can be sent through
+    // this surface; arming goes through the checkbox like a real click.
+    powerOff: function () { return powerOff.state(); }
   };
 })(typeof window === 'undefined' ? this : window);

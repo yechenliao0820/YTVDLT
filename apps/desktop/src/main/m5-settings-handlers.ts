@@ -116,7 +116,11 @@ export function createSettingsHandlers(ctx: M5HandlerContext): M5HandlerMap {
     if (deps.componentUpdate === undefined) {
       return { components: [], source: null, updating: false };
     }
-    return deps.componentUpdate.status();
+    const status = await deps.componentUpdate.status();
+    // D-321: the engine's own phase rides along, so the panel can paint progress
+    // and the cancel affordance without a second polling channel.
+    const engine = deps.engineUpdate === undefined ? null : deps.engineUpdate.stateOf();
+    return { ...(status as Record<string, unknown>), engine };
   });
 
   handlers.set(IPC_CHANNELS.COMPONENT_UPDATE, async (payload) => {
@@ -132,10 +136,32 @@ export function createSettingsHandlers(ctx: M5HandlerContext): M5HandlerMap {
   // pay for a request when the user (or the startup toggle) asks for one.
   handlers.set(IPC_CHANNELS.COMPONENT_CHECK, async (payload) => {
     validateM5Payload(IPC_CHANNELS.COMPONENT_CHECK, payload);
+    // D-321: when the stateful engine surface exists it owns `check`, so the
+    // panel's 检查更新 and the start-up auto-check share ONE last-checked state.
+    if (deps.engineUpdate !== undefined) return deps.engineUpdate.check();
     if (deps.componentUpdate === undefined) {
       return { checkedAt: '', results: [] };
     }
     return deps.componentUpdate.check();
+  });
+
+  // D-321: one-click engine download + cancel. Both answer when the transfer
+  // ends (cancelled, failed or swapped), exactly like APP_UPDATE_ACTION's
+  // `download`; the panel polls COMPONENT_STATUS for bytes meanwhile.
+  handlers.set(IPC_CHANNELS.COMPONENT_DOWNLOAD, async (payload) => {
+    validateM5Payload(IPC_CHANNELS.COMPONENT_DOWNLOAD, payload);
+    if (deps.engineUpdate === undefined) {
+      return { ok: false, action: 'download', message: '当前构建未启用引擎更新', state: null };
+    }
+    return deps.engineUpdate.download();
+  });
+
+  handlers.set(IPC_CHANNELS.COMPONENT_CANCEL, async (payload) => {
+    validateM5Payload(IPC_CHANNELS.COMPONENT_CANCEL, payload);
+    if (deps.engineUpdate === undefined) {
+      return { ok: false, action: 'cancel-download', message: '当前构建未启用引擎更新', state: null };
+    }
+    return deps.engineUpdate.cancel();
   });
 
   // 0.2.1 (D-93): app update. `status` is a pure read of the in-memory state, so

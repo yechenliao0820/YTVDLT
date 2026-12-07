@@ -1,0 +1,229 @@
+/**
+ * D-324 · "shut down when this queue finishes" (main-process service).
+ *
+ * Every case here drives an INJECTED spawn / clock / scheduler: nothing in this
+ * file can shut the machine down, and no test waits for a real second. The
+ * owner task book's safety rules are each pinned by a case:
+ *   - an empty queue never fires (the "user ticked the box at boot" trap),
+ *   - a parked (pending) record keeps the queue busy,
+ *   - Error / Canceled cancels the whole thing and reports how many failed,
+ *   - a new task during the countdown issues `shutdown /a`,
+ *   - a real quit issues `shutdown /a` and stops evaluating,
+ *   - the arm is one-shot per arm() call.
+ */
+import { describe, it, expect } from 'vitest';
+import type { TaskEvent } from '@ytvdlt/shared';
+import {
+  createPowerOffService, DEFAULT_POWER_OFF_SECONDS, POWER_OFF_SECONDS,
+  type PowerOffChild, type PowerOffQueue,
+} from '../../apps/desktop/src/main/power-off-service.js';
+
+interface FakeRecord { readonly id: string; state: string }
+
+/** Minimal queue: mutable records + synchronous listener fan-out. */
+function makeQueue(initial: readonly { id: string; state: string }[], pending: readonly string[] = []) {
+  const records: FakeRecord[] = initial.map((entry) => ({ ...entry }));
+  const pendingIds = new Set(pending);
+  const listeners = new Set<(event: TaskEvent) => void>();
+  return {
+    records,
+    list: (): readonly FakeRecord[] => records.map((entry) => ({ ...entry })),
+    isPending: (taskId: string): boolean => pendingIds.has(taskId),
+    onEvent(listener: (event: TaskEvent) => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    emit(event: TaskEvent): void {
+      for (const listener of [...listeners]) listener(event);
+    },
+    /** Move one record and emit the matching state-changed event. */
+    move(taskId: string, from: string, to: string): void {
+      const record = records.find((entry) => entry.id === taskId);
+      if (record !== undefined) record.state = to;
+      this.emit({ type: 'state-changed', taskId, from: from as never, to: to as never });
+    },
+    add(taskId: string): void {
+      records.push({ id: taskId, state: 'Idle' });
+      this.emit({ type: 'state-changed', taskId, from: 'Idle' as never, to: 'Idle' as never });
+    },
+  };
+}
+
+/** Deterministic clock + one-shot timers. */
+function makeClock() {
+  let clock = 1_000;
+  let timers: { fn: () => void; at: number }[] = [];
+  return {
+    now: (): number => clock,
+    schedule(fn: () => void, delayMs: number): () => void {
+      const timer = { fn, at: clock + delayMs };
+      timers.push(timer);
+      return () => { timers = timers.filter((entry) => entry !== timer); };
+    },
+    advance(ms: number): void {
+      clock += ms;
+      const due = timers.filter((entry) => entry.at <= clock);
+      timers = timers.filter((entry) => entry.at > clock);
+      for (const timer of due) timer.fn();
+    },
+    pending: (): number => timers.length,
+  };
+}
+
+function makeSpawn() {
+  const calls: { command: string; args: readonly string[]; options: Record<string, unknown> }[] = [];
+  const spawn = (command: string, args: readonly string[], options: Record<string, unknown>): PowerOffChild => {
+    calls.push({ command, args: [...args], options });
+    return { once: () => undefined, unref: () => undefined };
+  };
+  return { calls, spawn };
+}
+
+function boot(options: {
+  records?: readonly { id: string; state: string }[];
+  pending?: readonly string[];
+  supported?: boolean;
+} = {}) {
+  const queue = makeQueue(options.records ?? [], options.pending ?? []);
+  const clock = makeClock();
+  const spawner = makeSpawn();
+  const service = createPowerOffService({
+    supported: options.supported ?? true,
+    queue: queue as unknown as PowerOffQueue,
+    spawn: spawner.spawn,
+    now: clock.now,
+    schedule: clock.schedule,
+  });
+  return { queue, clock, spawns: spawner.calls, service };
+}
+
+const shutdownCalls = (calls: readonly { command: string }[]): number =>
+  calls.filter((call) => call.command === 'shutdown').length;
+
+describe('D-324 · power-off service · arming rules', () => {
+  it('空队列勾选后等到天亮也不关机（必须见过至少一个活跃任务）', () => {
+    const { service, clock, spawns } = boot();
+    const status = service.arm();
+    expect(status).toMatchObject({ supported: true, armed: true, phase: 'idle', secondsLeft: 0 });
+    clock.advance(10 * 60 * 1000);
+    expect(shutdownCalls(spawns)).toBe(0);
+  });
+
+  it('非 Windows 构建如实报告 supported:false，连 arm 都不执行', () => {
+    const { service, spawns } = boot({ supported: false });
+    const status = service.arm();
+    expect(status).toMatchObject({ supported: false, armed: false });
+    expect(shutdownCalls(spawns)).toBe(0);
+  });
+
+  it('活跃任务跑完 → 默认 60 秒倒计时，argv 由主进程拼好', () => {
+    const { service, queue, clock, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    expect(spawns).toHaveLength(0); // 队列还忙，不能提前开火
+    queue.move('t1', 'Running', 'Completed');
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]).toMatchObject({
+      command: 'shutdown',
+      args: ['/s', '/t', String(DEFAULT_POWER_OFF_SECONDS), '/c', 'YTVDLT: 下载已完成，60 秒后关机'],
+    });
+    // 直接 spawn，不经 shell；窗口隐藏、无 stdio
+    expect(spawns[0]?.options).toMatchObject({ windowsHide: true, stdio: 'ignore' });
+    expect(service.status()).toMatchObject({ phase: 'counting', secondsLeft: 60, armed: true });
+
+    clock.advance(30 * 1000);
+    expect(service.status().secondsLeft).toBe(30);
+    clock.advance(30 * 1000);
+    expect(service.status().phase).toBe('done');
+    // 倒计时结束时不再发第二条命令：关机由系统侧执行
+    expect(shutdownCalls(spawns)).toBe(1);
+  });
+
+  it('countdown 长度可选（白名单内），非法值在服务层也拒绝', () => {
+    const { service, queue, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    expect(POWER_OFF_SECONDS).toContain(120);
+    expect(() => service.arm(45)).toThrow(/countdown must be/);
+    service.arm(120);
+    queue.move('t1', 'Running', 'Completed');
+    expect(spawns[0]?.args.slice(0, 3)).toEqual(['/s', '/t', '120']);
+    expect(String(spawns[0]?.args[4])).toContain('120');
+  });
+
+  it('排队中的 pending 记录也算“还在忙”', () => {
+    const { service, queue, spawns } = boot({
+      records: [{ id: 't1', state: 'Running' }, { id: 't2', state: 'Completed' }],
+      pending: ['t2'],
+    });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    // 状态全settled，但 t2 还停在 FIFO 里 → 不能关机
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ phase: 'idle', armed: true });
+  });
+
+  it('一次性 arm：倒计时结束（done）后队列再忙再闲也不二次关机', () => {
+    const { service, queue, clock, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    clock.advance(60 * 1000);
+    expect(service.status().phase).toBe('done');
+
+    queue.add('t2');
+    queue.move('t2', 'Running', 'Completed');
+    clock.advance(60 * 1000);
+    expect(shutdownCalls(spawns)).toBe(1);
+  });
+});
+
+describe('D-324 · power-off service · cancel rules', () => {
+  it('有任务 Error / Canceled → 不关机，报告失败数', () => {
+    const { service, queue, spawns } = boot({ records: [{ id: 't1', state: 'Running' }, { id: 't2', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Error');
+    queue.move('t2', 'Running', 'Canceled');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({
+      armed: false, phase: 'canceled', reason: 'failed', failedTasks: 2, secondsLeft: 0,
+    });
+  });
+
+  it('倒计时期间来了新任务 → shutdown /a，界面能看到原因', () => {
+    const { service, queue, clock, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    expect(spawns[0]?.args[0]).toBe('/s');
+    queue.add('t2');
+    expect(spawns[1]).toMatchObject({ command: 'shutdown', args: ['/a'] });
+    expect(service.status()).toMatchObject({ armed: false, phase: 'canceled', reason: 'new-task' });
+    clock.advance(120 * 1000);
+    // 取消之后不会再自己开回去
+    expect(shutdownCalls(spawns)).toBe(2);
+  });
+
+  it('手动取消关机 → 只对本进程发起的倒计时发 /a', () => {
+    const { service, queue, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    const status = service.disarm();
+    expect(spawns[1]).toMatchObject({ command: 'shutdown', args: ['/a'] });
+    expect(status).toMatchObject({ armed: false, phase: 'canceled', reason: 'user' });
+  });
+
+  it('没有待定关机时 disarm 不发 /a（不盲调）', () => {
+    const { service, spawns } = boot();
+    service.disarm();
+    expect(shutdownCalls(spawns)).toBe(0);
+  });
+
+  it('退出应用（will-quit）→ /a，且之后不再评估队列', () => {
+    const { service, queue, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    service.abortOnQuit();
+    expect(spawns[1]).toMatchObject({ command: 'shutdown', args: ['/a'] });
+    expect(service.status()).toMatchObject({ armed: false, reason: 'quit' });
+
+    queue.add('t2');
+    queue.move('t2', 'Running', 'Completed');
+    expect(shutdownCalls(spawns)).toBe(2);
+  });
+});

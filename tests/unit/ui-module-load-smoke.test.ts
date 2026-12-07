@@ -64,6 +64,10 @@ const MODULES: string[] = [
   // load immediately before the page — same order as index.html. Independent
   // top-level `YTVDLTQueueModuleLoader` factory global.
   'pages/queue/queue-module-loader.js',
+  // D-324: the live-only power-off control loads immediately before the page —
+  // same order as index.html. Independent top-level `YTVDLTQueuePowerOff`
+  // factory global; it creates no DOM and no timer at load time.
+  'pages/queue/queue-power-off.js',
   'pages/queue/queue.js',
   'pages/queue/playlist-batch.js',
   // P2 (D-297): the settings page loads its five panels BEFORE settings.js —

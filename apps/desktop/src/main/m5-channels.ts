@@ -49,7 +49,16 @@ import { createDownloadHandlers } from './m5-download-handlers.js';
 import { createSettingsHandlers } from './m5-settings-handlers.js';
 import { createSiteHandlers } from './m5-site-handlers.js';
 import { createTaskHandlers } from './m5-task-handlers.js';
+import { createPowerOffHandlers } from './m5-power-off-handlers.js';
+import type { PowerOffService } from './power-off-service.js';
 export { readPaths } from './m5-settings-handlers.js';
+/**
+ * D-324: the Windows shutdown surface the two power-off channels drive.
+ * Optional in `M5ChannelDeps` — a build without it answers `supported:false`
+ * and must not pretend to arm anything.
+ */
+export type PowerOffPort = PowerOffService;
+export type { PowerOffStatus } from './power-off-service.js';
 
 /** Minimal slice of the queue this layer needs (tests inject a fake). */
 export interface TaskListPort {
@@ -75,6 +84,18 @@ export interface ComponentUpdatePortLike {
   /** 0.2.1 (D-94): network lookup of the latest published version. */
   check(): Promise<unknown>;
   run(): Promise<unknown>;
+}
+
+/**
+ * D-321: the engine's own update surface (check / download / cancel).
+ * Kept apart from `ComponentUpdatePortLike` because it is stateful: the panel
+ * polls it for bytes while a transfer is in flight.
+ */
+export interface EngineUpdatePortLike {
+  stateOf(): unknown;
+  check(): Promise<unknown>;
+  download(): Promise<unknown>;
+  cancel(): Promise<unknown>;
 }
 
 /** 0.2.1 (D-93): the app-update surface, injected from the main process. */
@@ -292,6 +313,12 @@ export interface M5ChannelDeps {
   readonly taskDetail: TaskDetailPort;
   readonly templates: CommandTemplateStore;
   readonly config: IConfigStore;
+  /**
+   * D-324: "shut down when this queue finishes". Absent = the two channels
+   * answer `supported:false` (unit harnesses, non-Windows builds) instead of
+   * silently accepting an arm that nothing will honour.
+   */
+  readonly powerOff?: PowerOffPort;
   readonly systemAppearance: SystemAppearancePort;
   /** D-166: absent on non-Windows / test builds; SETTINGS_SET then refuses. */
   readonly systemStartup?: ISystemStartupPort;
@@ -299,6 +326,8 @@ export interface M5ChannelDeps {
   readonly onAppearanceChanged?: (snapshot: AppearanceDto) => void;
   /** D-67: absent means the build ships no updater (button stays disabled). */
   readonly componentUpdate?: ComponentUpdatePortLike;
+  /** D-321: absent = the panel only shows the legacy check/update pair. */
+  readonly engineUpdate?: EngineUpdatePortLike;
   /** D-69: real single-video enqueue; absent = DOWNLOAD_START reports disabled. */
   readonly enqueueSingle?: (input: SingleEnqueueRequest) => Promise<readonly string[]>;
   /** D-87: absent = "also delete local files" is refused instead of deleting anything. */
@@ -537,6 +566,9 @@ export function createM5Handlers(deps: M5ChannelDeps): M5HandlerMap {
   for (const [channel, handler] of createDownloadHandlers(ctx)) handlers.set(channel, handler);
   for (const [channel, handler] of createSiteHandlers(ctx)) handlers.set(channel, handler);
   for (const [channel, handler] of createSettingsHandlers(ctx)) handlers.set(channel, handler);
+  // D-324: the fifth domain — Windows power-off. Same rule as the other four:
+  // registered only through this root, so no domain can bypass the gateway.
+  for (const [channel, handler] of createPowerOffHandlers(deps)) handlers.set(channel, handler);
 
   return handlers;
 }

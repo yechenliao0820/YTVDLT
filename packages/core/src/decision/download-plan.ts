@@ -15,7 +15,7 @@ import type {
   FormatDomain, SubtitleDomain,
 } from '@ytvdlt/shared';
 import {
-  buildOutputDir, categorizedTemplatePrefix, sanitizeToken, truncateWindowsPath,
+  buildOutputDir, categorizedTemplatePrefix, sanitizeToken, truncateOutputTemplate,
 } from '../path-resolver/index.js';
 
 /**
@@ -259,7 +259,7 @@ export function resolveDownloadPlan(
   // The `chapter:` per-chapter template SELECTOR must stay the `-o` value's
   // first token, so the prefix is inserted AFTER it when one is present.
   const categorizedPrefix = categorizedTemplatePrefix(paths);
-  const outputTemplate = truncateWindowsPath(
+  const outputTemplate = truncateOutputTemplate(
     categorizedPrefix === ''
       ? `${chapterPrefix}${safeTemplate}`
       : `${chapterPrefix}${categorizedPrefix}/${safeTemplate}`,

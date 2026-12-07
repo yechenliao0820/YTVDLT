@@ -52,7 +52,12 @@
     // calls the wire string directly today (no ipc-bridge.js on that page, the
     // settings.js pattern); §5 requires all THREE cable tables to agree so a
     // future caller is never rejected with `command-not-allowed`.
-    'CLIPBOARD_WRITE'
+    'CLIPBOARD_WRITE',
+    // D-324 (append-only): "shut down when this queue finishes". The queue
+    // page's own CHANNELS table is the caller today; registering the names
+    // here + below keeps the three cable tables (§5) in agreement so no future
+    // renderer caller is silently rejected.
+    'POWER_OFF_STATUS', 'POWER_OFF_ARM'
   ];
 
   function bridge() {
@@ -107,7 +112,10 @@
     STAR_PROMPT_CHECK: 'ytvdlt:starPrompt:check',
     STAR_PROMPT_ACTION: 'ytvdlt:starPrompt:action',
     // D-173: exact wire strings from shared/src/ipc.ts (append-only).
-    CLIPBOARD_WRITE: 'ytvdlt:clipboard:write'
+    CLIPBOARD_WRITE: 'ytvdlt:clipboard:write',
+    // D-324: exact wire strings from shared/src/ipc.ts (append-only).
+    POWER_OFF_STATUS: 'ytvdlt:powerOff:status',
+    POWER_OFF_ARM: 'ytvdlt:powerOff:arm'
   };
 
   /** Whitelisted, synchronous-safe command dispatch. Never builds a command. */

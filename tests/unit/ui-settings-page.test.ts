@@ -60,6 +60,16 @@ const MESSAGES: Record<string, string> = {
   'settings.templates.invalid': '模板未通过校验：{reason}',
   'settings.templates.missing': '请填写名称，并至少给一个参数。',
   'settings.templates.delete': '删除',
+  // D-324: in-place editing copy (mirrors the shipped zh-CN catalogue).
+  'settings.templates.edit': '编辑',
+  'settings.templates.save': '保存模板',
+  'settings.templates.saveEdit': '保存修改',
+  'settings.templates.cancelEdit': '取消编辑',
+  'settings.templates.editing': '正在编辑「{name}」，保存后覆盖原模板。',
+  'settings.templates.updated': '已保存修改。',
+  'settings.templates.unknownId': '这条模板已不存在，请重新选择。',
+  'settings.templates.rejectedArgs': '参数未通过安全校验：只允许白名单内的 yt-dlp 选项。',
+  'settings.templates.genericReason': '主进程拒绝了这个操作，请检查参数后重试。',
   'settings.component.idle': '组件：{list}',
 };
 
@@ -812,7 +822,9 @@ describe('命令模板面板（D-139）', () => {
     expect(row.children[1].tagName).toBe('CODE');
     expect(row.children[1].textContent).toBe('--write-subs');
     expect(row.children[2].type).toBe('button');
-    expect(row.children[2].textContent).toBe('删除');
+    expect(row.children[2].textContent).toBe('编辑');
+    expect(row.children[3].type).toBe('button');
+    expect(row.children[3].textContent).toBe('删除');
     expect(node('settings-template-empty').hidden).toBe(true);
     // 保存成功后的重载把“拒绝计数”提示写上（覆盖掉已保存提示）
     expect(node('settings-template-note').textContent).toBe('有 1 条模板在加载时被拒绝。');
@@ -820,7 +832,7 @@ describe('命令模板面板（D-139）', () => {
     reply = (channel) => channel === 'ytvdlt:template:delete'
       ? { removed: true }
       : channel === 'ytvdlt:template:list' ? { templates: [], rejectedAtLoad: [] } : {};
-    row.children[2].dispatch('click');
+    row.children[3].dispatch('click');
     await flush();
     expect(lastCall('ytvdlt:template:delete')?.payload).toEqual({ id: 't1' });
     expect(node('settings-template-note').textContent).toBe('已删除。');
@@ -841,13 +853,16 @@ describe('命令模板面板（D-139）', () => {
     reply = (channel) => channel === 'ytvdlt:template:save' ? { message: '危险参数被拒绝' } : {};
     node('settings-template-save').dispatch('click');
     await flush();
-    expect(node('settings-template-note').textContent).toBe('模板未通过校验：危险参数被拒绝');
+    // D-324: 原始异常文本不再回显，未知拒绝原因统一映射成可读句。
+    expect(node('settings-template-note').textContent)
+      .toBe('模板未通过校验：主进程拒绝了这个操作，请检查参数后重试。');
     expect(name.value).toBe('危险模板'); // 失败不清表单
 
     reply = (channel) => channel === 'ytvdlt:template:save' ? Promise.reject(new Error('bad')) : {};
     node('settings-template-save').dispatch('click');
     await flush();
-    expect(node('settings-template-note').textContent).toBe('模板未通过校验：Error: bad');
+    expect(node('settings-template-note').textContent)
+      .toBe('模板未通过校验：主进程拒绝了这个操作，请检查参数后重试。');
 
     // 保存成功但名单应答形状不对 → 不可用文案
     reply = (channel, payload: any) => channel === 'ytvdlt:template:save'
@@ -872,7 +887,7 @@ describe('命令模板面板（D-139）', () => {
     const ghostRow = node('settings-template-list').children[0];
     expect(ghostRow.children[0].textContent).toBe('ghost');
     const before = callsOn('ytvdlt:template:delete').length;
-    ghostRow.children[2].dispatch('click');
+    ghostRow.children[3].dispatch('click');
     await flush();
     expect(callsOn('ytvdlt:template:delete').length).toBe(before);
 
@@ -885,7 +900,7 @@ describe('命令模板面板（D-139）', () => {
     node('settings-template-args').value = '--a';
     node('settings-template-save').dispatch('click');
     await flush();
-    node('settings-template-list').children[0].children[2].dispatch('click');
+    node('settings-template-list').children[0].children[3].dispatch('click');
     await flush();
     expect(node('settings-template-note').textContent).toBe('模板未通过校验：');
   });
@@ -899,10 +914,216 @@ describe('命令模板面板（D-139）', () => {
     node('settings-template-args').value = '--a';
     node('settings-template-save').dispatch('click');
     await flush();
-    node('settings-template-list').children[0].children[2].dispatch('click');
+    node('settings-template-list').children[0].children[3].dispatch('click');
     await flush();
     expect(node('settings-template-note').textContent).toBe('当前构建不可用。');
   });
+});
+
+/* D-324：就地编辑。后端 TEMPLATE_SAVE 早已接受可选 id（m5-task-handlers.ts），
+ * 这一组只证明 UI 真的用上了它：id 只在编辑态出现、取消不落盘、编辑中删除
+ * 同一条不会带着失效 id 保存、未知 id 给可读句而不是原始异常。 */
+describe('命令模板就地编辑（D-324）', () => {
+  const EDIT_ROW = { id: 't1', name: '仅字幕', args: ['--write-subs'] };
+
+  it('编辑 → 表单回填 + 按钮切「保存修改」；保存带 id 且 args 真的变了', async () => {
+    reply = (channel, payload: any) => {
+      if (channel === 'ytvdlt:template:list') return { templates: [EDIT_ROW], rejectedAtLoad: [] };
+      if (channel === 'ytvdlt:template:save') return { created: false, template: { id: payload?.id } };
+      return {};
+    };
+    node('settings-template-name').value = '';
+    node('settings-template-args').value = '';
+    // 先按一次保存让名单进来（新建一条 dummy，随后重载为 EDIT_ROW）
+    node('settings-template-name').value = 'dummy';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+
+    const editButton = node('settings-template-list').children[0].children[2];
+    expect(editButton.textContent).toBe('编辑');
+    editButton.dispatch('click');
+    expect(node('settings-template-name').value).toBe('仅字幕');
+    expect(node('settings-template-args').value).toBe('--write-subs');
+    expect(node('settings-template-save').textContent).toBe('保存修改');
+    expect(node('settings-template-cancel').style.display).toBe('');
+    expect(node('settings-template-editing').style.display).toBe('');
+    expect(node('settings-template-editing').textContent).toBe('正在编辑「仅字幕」，保存后覆盖原模板。');
+
+    // 改掉参数再保存：payload 必须带 id，且 args 是新的那份
+    node('settings-template-args').value = '--write-subs\n--sub-langs en';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    expect(lastCall('ytvdlt:template:save')?.payload)
+      .toEqual({ id: 't1', name: '仅字幕', args: ['--write-subs', '--sub-langs en'] });
+    expect(node('settings-template-note').textContent).toBe('已保存修改。');
+    // 退出编辑态：按钮文案还原、取消按钮收起、表单清空
+    expect(node('settings-template-save').textContent).toBe('保存模板');
+    expect(node('settings-template-cancel').style.display).toBe('none');
+    expect(node('settings-template-editing').style.display).toBe('none');
+    expect(node('settings-template-name').value).toBe('');
+  });
+
+  it('取消编辑不落盘：不发 SAVE，之后保存仍是新建（无 id）', async () => {
+    reply = (channel, payload: any) => {
+      if (channel === 'ytvdlt:template:list') return { templates: [EDIT_ROW], rejectedAtLoad: [] };
+      if (channel === 'ytvdlt:template:save') return { created: { id: payload?.name } };
+      return {};
+    };
+    node('settings-template-name').value = 'dummy';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    node('settings-template-list').children[0].children[2].dispatch('click');
+    const savesBefore = callsOn('ytvdlt:template:save').length;
+    node('settings-template-name').value = '改了一半';
+    node('settings-template-args').value = '--exec rm';
+    node('settings-template-cancel').dispatch('click');
+    // 取消不发 SAVE，也不改名单
+    expect(callsOn('ytvdlt:template:save').length).toBe(savesBefore);
+    expect(node('settings-template-name').value).toBe('');
+    expect(node('settings-template-save').textContent).toBe('保存模板');
+
+    // 取消后重新填一份再保存：payload 里绝不能残留 id
+    node('settings-template-name').value = '新模板';
+    node('settings-template-args').value = '--sub-langs ja';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    expect(lastCall('ytvdlt:template:save')?.payload)
+      .toEqual({ name: '新模板', args: ['--sub-langs ja'] });
+  });
+
+  it('编辑中删除同一条 → 退出编辑态，不报错、不带失效 id', async () => {
+    let listReply: unknown = { templates: [EDIT_ROW], rejectedAtLoad: [] };
+    reply = (channel, payload: any) => {
+      if (channel === 'ytvdlt:template:list') return listReply;
+      if (channel === 'ytvdlt:template:delete') return { removed: true };
+      if (channel === 'ytvdlt:template:save') return { created: { id: payload?.name } };
+      return {};
+    };
+    node('settings-template-name').value = 'dummy';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+
+    node('settings-template-list').children[0].children[2].dispatch('click');
+    listReply = { templates: [], rejectedAtLoad: [] };
+    node('settings-template-list').children[0].children[3].dispatch('click');
+    await flush();
+    expect(lastCall('ytvdlt:template:delete')?.payload).toEqual({ id: 't1' });
+    expect(node('settings-template-note').textContent).toBe('已删除。');
+    // 编辑态已退出：没有残留的「保存修改」/取消按钮
+    expect(node('settings-template-save').textContent).toBe('保存模板');
+    expect(node('settings-template-cancel').style.display).toBe('none');
+
+    node('settings-template-name').value = '另一条';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    expect(lastCall('ytvdlt:template:save')?.payload).toEqual({ name: '另一条', args: ['--a'] });
+  });
+
+  it('id 已不存在 → 可读中文句，不回显原始异常', async () => {
+    reply = (channel, payload: any) => {
+      if (channel === 'ytvdlt:template:list') return { templates: [EDIT_ROW], rejectedAtLoad: [] };
+      if (channel === 'ytvdlt:template:save') {
+        if (payload?.id !== undefined) return Promise.reject(new Error('unknown command template: t1'));
+        return { created: { id: 'x' } };
+      }
+      return {};
+    };
+    node('settings-template-name').value = 'dummy';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    node('settings-template-list').children[0].children[2].dispatch('click');
+    node('settings-template-save').dispatch('click');
+    await flush();
+    expect(node('settings-template-note').textContent).toBe('这条模板已不存在，请重新选择。');
+    // 仍留在编辑态（表单没被清空），用户可自行取消
+    expect(node('settings-template-save').textContent).toBe('保存修改');
+  });
+
+  it('参数被白名单拒绝 → 固定可读句，不回显主进程原文', async () => {
+    reply = (channel, payload: any) => {
+      if (channel === 'ytvdlt:template:list') return { templates: [EDIT_ROW], rejectedAtLoad: [] };
+      if (channel === 'ytvdlt:template:save') {
+        if (payload?.args?.[0] === '--exec') {
+          return Promise.reject({ code: 'CUSTOM_COMMAND_REJECTED', message: '自定义命令被拒绝' });
+        }
+        return { created: { id: 'x' } };
+      }
+      return {};
+    };
+    node('settings-template-name').value = 'dummy';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    node('settings-template-list').children[0].children[2].dispatch('click');
+    node('settings-template-args').value = '--exec';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    expect(node('settings-template-note').textContent)
+      .toBe('参数未通过安全校验：只允许白名单内的 yt-dlp 选项。');
+  });
+
+  it('编辑态下名单里已没有这条记录（别处删了）→ 自动退出编辑态，不留失效 id', async () => {
+    const rows: any = { templates: [EDIT_ROW, { id: 't2', name: '第二条', args: ['--a'] }], rejectedAtLoad: [] };
+    reply = (channel: string) => {
+      if (channel === 'ytvdlt:template:list') return rows;
+      if (channel === 'ytvdlt:template:delete') return { removed: true };
+      if (channel === 'ytvdlt:template:save') return { created: { id: 'x' } };
+      return {};
+    };
+    node('settings-template-name').value = 'dummy';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    // 编辑 t1，然后删除 t2，并让重载后的名单里连 t1 也没有
+    node('settings-template-list').children[0].children[2].dispatch('click');
+    expect(node('settings-template-save').textContent).toBe('保存修改');
+    rows.templates = [];
+    node('settings-template-list').children[1].children[3].dispatch('click');
+    await flush();
+    expect(node('settings-template-save').textContent).toBe('保存模板');
+    expect(node('settings-template-cancel').style.display).toBe('none');
+    expect(node('settings-template-name').value).toBe('');
+  });
+
+  it('名单 / 表单节点缺失时不抛（页面被裁剪也能安全跑）', async () => {
+    reply = (channel: string) => (channel === 'ytvdlt:template:list'
+      ? { templates: [EDIT_ROW], rejectedAtLoad: [] }
+      : channel === 'ytvdlt:template:save' ? { created: { id: 'x' } } : {});
+    const realGet = doc.getElementById.bind(doc);
+    // 先正常灌一次名单，让行存在
+    node('settings-template-name').value = 'x';
+    node('settings-template-args').value = '--a';
+    node('settings-template-save').dispatch('click');
+    await flush();
+    expect(realGet('settings-template-list').children.length).toBeGreaterThan(0);
+
+    // ① 名单节点缺失：重载静默跳过，不抛
+    try {
+      doc.getElementById = (id: string) => (id === 'settings-template-list' ? null : realGet(id));
+      node('settings-template-name').value = 'y';
+      node('settings-template-args').value = '--b';
+      node('settings-template-save').dispatch('click');
+      await flush();
+    } finally {
+      doc.getElementById = realGet;
+    }
+    expect(realGet('settings-template-save').textContent).toBe('保存模板');
+
+    // ② 表单字段缺失：点「编辑」静默不动，不抛
+    try {
+      doc.getElementById = (id: string) => (id === 'settings-template-name' ? null : realGet(id));
+      realGet('settings-template-list').children[0].children[2].dispatch('click');
+      expect(realGet('settings-template-save').textContent).toBe('保存模板');
+    } finally {
+      doc.getElementById = realGet;
+    }
+  });
+
 });
 
 describe('目录侧边栏与滚动联动（D-99，内层 .settings-scroll）', () => {

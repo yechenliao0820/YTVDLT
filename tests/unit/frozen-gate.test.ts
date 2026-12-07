@@ -193,6 +193,44 @@ describe('frozen gate · package.json (R2)', () => {
     expect(verdict.ok).toBe(false);
     expect(verdict.reasons.join()).toContain('scripts');
   });
+
+  /* D-325 · 发版必须改 version（手册 §7），所以它不是「不许动」的字段；
+     但它也不是随便改：必须 semver、必须严格递增，删除照样违规。 */
+  it('accepts a strictly increasing release version and reports it', () => {
+    const pkgWork = { ...HEAD_PKG, version: '0.1.1' };
+    const verdict = checkFrozen({ ...clean(), pkgWork });
+    expect(verdict.ok).toBe(true);
+    expect(verdict.stats.versionBump).toEqual({ from: '0.1.0', to: '0.1.1' });
+  });
+
+  it('accepts a multi-step release jump (0.3.9 → 0.4.0) and numeric ordering', () => {
+    const head = { ...HEAD_PKG, version: '0.3.9' };
+    expect(checkFrozen({ ...clean(), pkgHead: head, pkgWork: { ...head, version: '0.4.0' } }).ok).toBe(true);
+    // 0.3.10 > 0.3.9 numbering-wise (string sort would say otherwise)
+    expect(checkFrozen({ ...clean(), pkgWork: { ...HEAD_PKG, version: '0.3.10' } }).ok).toBe(true);
+  });
+
+  it('rejects a downgrade or a re-used version number', () => {
+    const down = checkFrozen({ ...clean(), pkgHead: { ...HEAD_PKG, version: '0.3.4' }, pkgWork: { ...HEAD_PKG, version: '0.3.3' } });
+    expect(down.ok).toBe(false);
+    expect(down.reasons.join()).toContain('单调递增');
+
+    const same = checkFrozen({ ...clean(), pkgWork: { ...HEAD_PKG, version: '0.1.0' } });
+    expect(same.ok).toBe(true); // unchanged is not a bump at all
+    expect(same.stats.versionBump).toBeUndefined();
+  });
+
+  it('rejects a non-semver version and a removed version field', () => {
+    for (const bad of ['0.4', 'v0.4.0', '0.4.0-beta', 1, null]) {
+      const verdict = checkFrozen({ ...clean(), pkgWork: { ...HEAD_PKG, version: bad } });
+      expect(verdict.ok).toBe(false);
+      expect(verdict.reasons.join()).toContain('version');
+    }
+    const { version: _dropped, ...noVersion } = HEAD_PKG;
+    const verdict = checkFrozen({ ...clean(), pkgWork: noVersion });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reasons.join()).toContain('删除了顶层字段 version');
+  });
 });
 
 describe('frozen gate · pnpm-lock.yaml (R3)', () => {

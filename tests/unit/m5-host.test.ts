@@ -99,8 +99,10 @@ describe('m5 host · gateway composition', () => {
     // + the two supported-sites / URL pre-check channels (D-134, append-only)
     // + the two Star-prompt channels (D-148, append-only)
     // + the two pre-check cancel/status channels (T5, append-only)
-    // + the clipboard-write channel (D-173, append-only).
-    expect(built.channels).toHaveLength(31);
+    // + the clipboard-write channel (D-173, append-only)
+    // + the two engine-download channels (D-321, append-only)
+    // + the two Windows power-off channels (D-324, append-only).
+    expect(built.channels).toHaveLength(35);
     expect(new Set(channels).size).toBe(channels.length);
     built.dispose();
   });

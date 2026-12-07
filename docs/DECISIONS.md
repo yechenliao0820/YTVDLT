@@ -3379,3 +3379,99 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 边界 | 只改八个适配器源文件、新增七个文件（`node-fs-port` / `node-process-port` / `http-address-classify` / `trash-errors` / `trash-preflight` / `update-proxy-config` / `update-redirect-policy`）与一个测试文件、`scripts/file-size-budgets.json`、文档。**未动**产品行为、IPC 字段、错误码、日志文案、DOM/CSS、CI、package.json；不升版本、不打包、不推送、不建 PR。S4（toolbar）仍按 D-314 不做。 |
 | 验证 | 每批独立验证（均为真实入口）：S7A `apps/desktop tsc` + `node-ports-atomic-write` **12/12**；S7B `probe-output-limit` / `termination-confirmation` / `precheck-cancel` **57/57**（真实随包 node.exe 子进程）；S8 `http-address-classify` 新测 + 三个既有 http 套件 **42/42**；S9 `local-file-status-adapter` / `artifact-containment-actions` / `win-fs-link-security` / `path-containment` **110 passed / 5 skipped**（5 个均为既有 A-D206 能力门：file-symlink ×3、UNC ×2，非新增跳过）；S6 `electron-update-network` **24/24**。每批 `check-file-size` **0 violations**、`check-import-cycles` **0 new**。保真复核用机器比对：把源文件被删块与新文件正文逐行比较，**唯一允许差异是 `export` 关键字**（S9 因三段拼接另折叠了一处空行）；S7A/S7B/S8/S6 均 0 差异。全量 `run-tests all --coverage` **184 文件 / 3277 例 / 3271 passed / 6 skipped / 0 failed**（6 个为既有符号链接与 UNC 能力门），覆盖率最低 **86.91%**，`check-coverage-ratchet` **0 violations**；`test:integration:offline` **13 文件 / 43 例全绿**；`verify:quick` **7/7 PASS**（build-desktop 重新打包后五个新模块均被 esbuild 解析）；e2e **31/31 用例 + 5/5 反例**，`pixel 0 px`。 |
 | 未覆盖 | ① e2e 只证明 DOM/像素未变，不覆盖主进程适配器的分支（node 端口 / 回收站 / 更新网络由单测与离线集成覆盖）。② 未重打包（铁律 9）；新模块进 asar 由 `build-desktop` 的 esbuild 解析证明，未做安装包实测。③ 云端 CI 只能首跑实证。④ S9 的预检块与新错误模块之间只做了「归一化空行后逐字相等」比对，拼接处的一处空行折叠未计入字节级 diff。 |
+
+## D-318 · 2026-12-03 · 在线审计 P3/P4 复核与 0.3.4 发版准备：播放列表标题 `%(`、隔离提示诚实性、`-o` 模板 token 边界截断
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主转来在线审计（基线 `main @ 7e6bf76`，Linux。Windows 为项目基准）。**先做平台分诊**：25 个单测失败全部是 `spawn .../resources/runtime/win-x64/node.exe ENOENT`（Linux 没有随包 Windows node.exe），E2E 像素 0/31 是字体渲染差异、覆盖率因 25 个环境失败被 guard 拒绝——**均非代码缺陷，不在 Windows 上复现**。真实问题 4 项：① **P3-1** `playlistTitleTemplateLayer()` 只做 Windows 非法字符清洗，不处理 `%`；标题 `Top 50%(Live) Sessions` 会把 `%(Live)_` 原样拼进 yt-dlp 的 `-o`，yt-dlp 2026.10.26 直接 `unsupported format character '_'`，整批失败。② **P3-2** `release-notes.js` 的 0.3.4 条目仍写 3,073 / 6、日期 2026-11-26，与实际（3,275 / 6 / 2026-12-03）不符。③ **P4-1** `isolateFile()` 的 `rename` 失败被 `.catch(() => undefined)` 吞掉，仍返回一个路径，调用方提示「文件已隔离为 …」但文件可能还在原路径或已不存在。④ **P4-2** `download-plan.ts` 用 `truncateWindowsPath()` 把 `-o` 模板按 259 字符硬切，切点落在 `%(title)s` 中间时 yt-dlp 报 `incomplete format key`。 |
+| 决策 | ① **P3-1**：在 `playlistTitleTemplateLayer()` 的 `sanitizeFileName()` 之后把 `%` 全部替换为 `_`（不用 `%%`：preview 的 `renderTemplate()` 不还原，预览会与磁盘名不一致）；补 `Top 50%(Live) Sessions` / `100% Hits` 单测。② **P3-2**：根与 `apps/desktop` 两个 `package.json` 升 **0.3.4**；release-notes 日期改 **2026-12-03**、验证改 **3,275 过 / 6 跳过；契约 53/53；离线集成 43/43；E2E 31/31 + 5/5**；`CHANGELOG.md` 加 0.3.4 行、`BUILD-HISTORY.md` 加 `## 0.3.4 构建（2026-12-03）`。③ **P4-1**：`isolateFile()` 改为返回 `{ path, moved }`（`moved` 仅在 rename 成功后为 true）；四个调用点分别处理——缓存校验失败只记真实 detail；发布前「旧文件移不走」直接放弃发布；两个用户可见提示在失败时改说「隔离失败，文件仍在原路径」。④ **P4-2**：新增 `truncateOutputTemplate()`（仅用于 `-o` 模板，不动 `truncateWindowsPath()` 的具体路径语义）：只截断超长模板，切点回退到跨界的 `%(…)x` token 之前，保留结尾 `%(ext)s`，并去掉悬空 `%` / 分隔符。 |
+| 边界 | 只改 `title-layer.ts`、`path-resolver.ts`、`download-plan.ts`、`app-update-artifacts.ts`、`app-update-service.ts`、两个 `package.json`、`release-notes.js`、`CHANGELOG.md`、`BUILD-HISTORY.md`、本决策与三个测试文件；**不改** Linux 环境失败、不改 E2E 像素基线、不改运行时分发策略。版本升 0.3.4 是发版动作，**已按业主明确指令推送 `dev`、创建 `v0.3.4` tag 并发布 GitHub Release**；`main` 未合并，PR 仍由业主创建。四个被修文件的预算按实测上调（`path-resolver` 361→400、`release-notes` 135→145、`title-layer` 107→113、`app-update-artifacts` 83→103），增量全部来自本次修复的代码/文案，属 D-313 允许的「合法上调须登记」例外。 |
+| 验证 | `packages/core` / `apps/desktop` tsc 通过；目标测试 139/139（playlist-batch / path-resolver / download-plan / app-update-artifacts / app-update-service-cache）；用真实随包 yt-dlp 复现：`Top_50%(Live)_Sessions/...` 报 `unsupported format character '_'`，改后模板正常进入抓取；全量 **184 文件 / 3281 例 / 3275 passed / 6 skipped / 0 failed**；`verify:quick` **7/7 PASS**；`check-runtime` 3/3 必需 OK；离线集成 **43/43**（首次与打包并行时 1 例因资源竞争失败，独立复跑全绿）；e2e **31/31 + 反例 5/5**，`pixel 0 px`；`check-release --latest-yml dist/latest.yml` **8 pass / 0 fail**；安装包 `dist/YTVDLT.Setup.0.3.4.exe` 229,241,057 B `sha256:c2548c98…cd12`，`latest.yml` 与 blockmap 同批产出，`sha512` 与实算一致；发布后三条硬校验全过——`releases/latest` 返回 `v0.3.4`、三个资产 `digest` 非空且与本地 SHA-256 逐字符一致、`git rev-list -n1 v0.3.4` == `016a695`。 |
+| 未覆盖 | ① Linux 的 25 个 `node.exe ENOENT` 失败与像素 0/31 不在本轮修（Windows 基准下不复现）；② 0.3.3→0.3.4 应用内升级真机冒烟**未执行**（D-284 未覆盖项）：安装包已发布，但未在本机安装/升级验证；③ 超长模板修复只保证不切断 token，极端模板仍可能因 259 上限丢失部分字段（这是既有预算，不是本轮新增）。 |
+
+## D-319 · 2026-12-04 · 应用内引擎更新后启动自检永久误报：新增有效运行时状态 `runtime-state.json`
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主本机 0.3.3：启动弹 `YTVDLT - runtime incomplete`，正文只列 `yt-dlp.exe`；关掉弹框后主界面照常出现、下载正常。关闭后再双击两次即恢复（实为等首个进程做完自检）。 |
+| 根因 | 两条链路从未交汇。① `component-updater`（D-94）走 `SelfUpdater` 换掉 `resources/runtime/yt-dlp.exe`（本机 2026-10-26 → 2026-11-23，size 23,575,744 → 23,627,865），**全仓没有任何一处写 `runtime-manifest.json`**（grep 只有读）；② 启动自检（D-169）拿包内**冻结**清单逐文件比 SHA-256/尺寸 → `HASH_MISMATCH` → `allRequiredOk=false` → `host.ts` 弹框。安装目录只读（`C:/Program Files`）时改包内清单会 EPERM，所以不能靠「更新后改清单」解决。 |
+| 决策 | 新增 `apps/desktop/src/main/runtime-state.ts`：在可写 dataDir 记 `runtime-state.json`（`entries[path] = {sha256,sizeBytes,version,source,updatedAt}`），**只记录经校验的安装事实**（上游 `SHA2-256SUMS` 通过 + 换件后复验通过才写）。`checkRuntimeForApp` 新增 `statePath`：读包内清单 → 校验 → 用状态文件**叠加** → `checkRuntime(ports, manifest)`。叠加只改 `sha256/sizeBytes/version`，**不能新增条目、不能改 `required`/`group`**，因此洗不掉真缺件；状态文件缺失/损坏/版本不符一律退回只用包内清单（fail closed）。写入为原子 tmp+rename 且尽力而为：写不进去不改更新结论。`host.ts` 同时传入 `statePath` 与既有 `cachePath`。 |
+| 验证 | 本机实测：安装目录 13 个清单条目，**只有 `yt-dlp.exe` 不一致**（实际 23,627,865 / `622ed480…` / `--version` 2026.11.23，期望 23,575,744 / `f5389d36…` / 2026.10.26），与弹框列出的 label 完全对应。新增 `tests/unit/runtime-state.test.ts` 13 例：叠加只作用于既有路径、不新增/不改 required、空版本保留原值、缺失/损坏/异版本 schema 退化为空、写只读目标返回 false、接入 `checkRuntime()` 后合法更新通过而缺件/半写仍报错。全量 3314/3320 通过；`verify:quick` 7/7。 |
+| 未覆盖 | ① 已发布的 0.3.3 / 0.3.4 不含本修复，老安装要么重装要么手改清单；② 未在打包后的真机跑「更新→重启」端到端（本轮按铁律 9 未打包）；③ 状态文件与包内清单同为未签名 JSON、同属当前用户可写，威胁模型未变——它只区分「合法更新」与「意外损坏」，不防有写权限的攻击者。 |
+
+## D-320 · 2026-12-04 · 设置页应用更新下载中无法取消（只有弹窗能取消）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主：设置页点「检查更新」→ 下载并安装后没有任何取消入口，只能退出整个应用；同一个下载在更新**弹窗**里却能取消。 |
+| 根因 | 主进程早已实现 `cancel-download`（0.3.2 / D-233 的 abort + 暂存文件回收，`app-update-service.ts:602`），断的是 UI：① 面板只有一个按钮，`phase === 'downloading'` 时被强制 `disabled`，且文案仍是「检查更新」；② `appAction()` 开头 `if (appBusy) return`——`download` 的 promise 要等整个传输结束才 resolve，`appBusy` 全程为 true，即使有取消按钮也会被这行吞掉。弹窗走的是另一套 `cancelling` 状态，所以两边行为不一致。 |
+| 决策 | 只改 `app-update-panel.js`：下载中同一按钮变「取消下载」且保持可点；点击按 `data-update-state` 路由（`downloading → cancel-download`）；`appAction` 放行 `cancel-download`（其余动作仍排队）。取消后主进程把相位退回 `available`，按钮回到「下载」，可随时再来。 |
+| 验证 | `tests/unit/settings-app-update.test.ts` 新增 3 例（下载中按钮=取消且可点 / `appBusy` 为真时仍派发 cancel / 取消后回到 download 可点），既有 7 例不变，共 10 例通过。 |
+| 未覆盖 | 未打包真机点按（需 Electron 窗口），证据止于 vm + 假 bridge。 |
+
+## D-321 · 2026-12-04 · 引擎更新做成真实可用的更新面：可见检查、一键下载、进度、随时取消
+
+| 项 | 内容 |
+|---|---|
+| 现象 | ① 启动自动检查（`autoCheckEngineUpdate` 默认开、24h 节流）只写一行日志 `engine update available`，用户永远不知道；② 设置页「立即更新」是一个阻塞调用，全程只有「正在更新…」，没有进度、没有取消，只能退应用；③ 一旦点了更新，D-319 的误报就跟着来。 |
+| 根因 | D-94 的 `ComponentUpdater.run()` 把「查清单 + 下载 + 换件」塞在一个 await 里：下载是 `HttpPort.getBytes`（整包进内存、无进度、无 AbortSignal），UI 拿不到中间态，也就不可能提供取消。D-169 加的启动自检只解决「缺件要被看见」，没解决「引擎坏了等于所有下载都坏」的用户可操作性。 |
+| 决策 | 新增 `apps/desktop/src/main/engine-update-service.ts`（`EngineUpdateService`：`stateOf / check / download / cancel`，相位 idle/checking/available/downloading/installing/done/error）与 `packages/ui/src/pages/settings/panels/engine-update-view.js`（状态绘制 + 按钮路由，独立成文件以免撑爆面板预算）。通道新增 `COMPONENT_DOWNLOAD` / `COMPONENT_CANCEL`，`COMPONENT_STATUS` 附带 `engine` 状态供轮询；`COMPONENT_CHECK` 在引擎面存在时转由它处理，使「手动检查」与「启动自动检查」共享同一份结论。下载用 `downloadToFile` 流式落盘（进度、idle 超时、`maxBytes` 96 MB、AbortSignal）；校验上游 `SHA2-256SUMS` 后才换件；**换件仍交给 `SelfUpdater`**（pause intake → waitForIdle 60s → `.bak` → rename → 换后复验 → 回滚，D-62/D-171/P3-1 语义零改动）；成功后写 `runtime-state.json`（D-319）并同步 `runtime-hash-cache.json`，下一步启动不再重算 23 MB。自动检查结果持久化到 `advanced.engineUpdateLatest`，重启后设置页仍显示「发现新版本 x，可以一键下载」。取消把相位退回 `available`、清字节数、删暂存文件，**不碰现有引擎**；不做断点续传（yt-dlp 每周发版，续传字节很快作废），但可随时重下。 |
+| 验证 | `tests/unit/engine-update-service.test.ts` 8 例（可见结果与持久化、up-to-date、失败原因透传、下载→校验→换件→写状态、校验失败不改现有引擎、无更新时拒绝、取消中止且留住可下载状态、持久化提示）；`tests/unit/settings-engine-update.test.ts` 10 例（可用/下载中/替换中/失败四态绘制、按钮路由、取消后回到可下载、完成后不再提示、检查走共享通道）。通道数量断言同步 31→33（`m5-host` / `m5-channels`）。全量 3314/3320；`verify:quick` 7/7。 |
+| 未覆盖 | ① **系统级通知未做**（托盘气泡 / `Notification` 适配器存在但未接线），「提示」目前落在设置页：打开即见「发现新版本」；② 未打包真机验证下载/取消/换件（铁律 9 未打包）；③ 取消后只能从头下载（刻意取舍，见决策）；④ 引擎契约仍以 `enginePath` 为准，`aria2c` 不在本面内。 |
+
+## D-322 · 2026-12-04 · 打包默认取上游最新 yt-dlp + `runtime-lock.json` + 冒烟门禁 + 回落
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 包内 yt-dlp 钉在 2026.10.26，用户装完第一次打开就看到「可更新」；想跟版必须人工改 `YTDLP_TAG` / `YTDLP_EXPECTED_SIZE`，发版流程里没有这一步。 |
+| 决策 | `scripts/fetch-runtime.mjs` 新增 `--latest`：经 GitHub `/releases/latest` 解析 tag 与 `yt-dlp.exe` 资产尺寸（子进程 + `GITHUB_TOKEN`，token 不进 argv），按该 tag 下载并与同 tag 的官方 `SHA2-256SUMS` 交叉校验，随后**冒烟**（`--version` 必须返回非空；自报版本与 tag 不符只告警不阻断）。取到的 `tag / version / sha256 / sizeBytes / source / fallback` 写入 `resources/runtime-lock.json`（入库，可按版本精确重抓）。解析失败（限流/断网/缺资产/字段畸形）→ **回落钉住的 tag**，打包不因上游抽风失败。纯决策层抽到 `scripts/lib/runtime-lock.mjs`（`pickYtdlpRelease` / `mergeLock`）。`desktop-pack.yml` 的 fetch 步骤改 `--only=all --latest`；node / ffmpeg 策略不变（node 仍钉 `v24.22.2`，ffmpeg 原本就滚动）。 |
+| 验证 | `tests/unit/runtime-lock.test.ts` 5 例：可用载荷取 latest、缺资产回落、空 tag/非对象/缺尺寸回落、lock 合并保留旧段、损坏文件新建。预算文件按实测上调 12 个文件（见下「边界」）。 |
+| 边界 | 本轮按业主要求**不打包、不发版**，`--latest` 的真实网络下载未执行；`runtime-lock.json` 要等下一次真实打包才会生成并被提交。预算上调：`startup/host.ts` 616→681、`m5-channels` 542→556、`settings/index.html` 481→482、`m5-host` 398→401、`m5-contracts` 395→399、`m5-settings-handlers` 351→377、`runtime-resolver` 239→268、`engine-panel.js` 244→250、`app-update-panel.js` 224→238、`config-store/defaults.ts` 194→197、`shared/app-update.ts` 116→148、`shared/ipc.ts` 125→131；增量全部来自 D-319…D-322 的新增代码/文案，属 D-313 允许的「合法上调须登记」例外，无一处为绕过门禁而放宽。 |
+| 未覆盖 | ① CI 首次以 `--latest` 打包前需要一次真实观察（上游限流时的回落日志、lock 内容）；② lock 目前只记 yt-dlp 段，node/ffmpeg 仍由 `runtime-manifest.json` 记录；③ 冒烟只能证明「能跑起来」，挡不住某个站点的解析回归。 |
+
+## D-323 · 2026-12-05 · 全屏切换整页空白 1-2 s → 删除过渡遮罩，直接重排
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主截图（`YTVDLT_1125----1796222874.png`）：切全屏时整页变成一片纯浅灰、没有任何 UI，持续一两秒。业主反馈这比改造前「卡一下」更难受——「之前是切换全屏的时候会卡一下，不连贯，我叫他做个动画，结果他直接改成这个样子」。 |
+| 根因 | **那层浅灰就是 D-217 的遮罩本身**（`layout.css` 的 `.ytv-fs-veil`，不透明 `background: var(--bg)`，浅色主题下 `--bg: #eef2f6` 与截图颜色逐字节一致；CDP 注入旧遮罩复现出 `opacity=1 / bg=rgb(238,242,246)` 且视口中心元素变成 `ytvdlt-fs-veil`）。它本该只盖住 420 ms，实际却是 1-2 s，两个原因叠加：① **每次状态推送都重新武装同一个节点**——`requestFullscreen` 在 IPC 往返前挂一次，`applyFullscreen` 推送新状态再挂一次，`enter-full-screen` 事件第三次挂，每次都 `clearTimeout` 后重置完整 240 ms 不透明保持，于是总时长 = 多次推送间隔之和 + 240 ms + 180 ms 淡出；② **重排阻塞主线程时 `setTimeout` 根本不会触发**，遮罩的计时被重排本身拖长。**遮罩要盖的东西其实很便宜**：无头 Chrome 实测 1280×800 → 1920×1080 → 2560×1440 在 6 张卡时 layout 26.6 ms / 总 task 33.1 ms，126 张卡（克隆压测）时 layout 77-110 ms / 总 task 132-164 ms——遮罩的代价比它要盖的重排贵一个数量级。 |
+| 决策 | **删除全屏过渡遮罩**，与 Chrome / Edge / VS Code / Slack 一致：全屏就是主进程单一真相（D-106 不变），渲染层直接重排重绘，不挂任何覆盖层。① `shell/app-nav.js` 删除 `veilStart` / `veilDetach` / `FS_VEIL_*` 常量与 `veilNode`，`requestFullscreen` 与 `setFullscreenState` 不再挂遮罩（`setFullscreenState` 退化为纯 `paintFullscreen`）；② 随之 `state.fsSynced` 成为死状态，一并删除；③ `styles/layout.css` 删除 `.ytv-fs-veil` 两条规则。**按钮标签仍只按权威应答/推送绘制**（D-217 的这条正确约定保留：乐观绘制会让被拒绝的请求谎报窗口状态）。**语言切换遮罩 D-244 完全不动**——那是整页重载，语义不同。 |
+| 验证 | `ui-shell-family.test.ts` 的 D-217 用例改写为 **D-323 回归守卫**：同值同步 / 真实变化 / 点击 / 无桥四条路径 + 推进 5000 ms 后，一律断言 `body` 里不存在 `ytvdlt-fs-veil`（守卫计时器驱动的旧实现复活）。定向 45 passed；`typecheck` 5/5；全量 `npm test` **188 文件 / 3317 passed / 6 skipped / 0 failed**；`check-file-size` 0 violations（`app-nav.js` 509→461、`layout.css` 254→239，只降不升）、`check-layering` 0 violations、`frozen-gate` PASS。**真机行为验证**（CDP 驱动真实队列页）：1280×800 → 1920×1080 → 2560×1440 → 1280×800 四次切换，视口中心元素始终是真实内容（`card` / `queue-cards`），`veilPresent=false`；反向注入旧遮罩能复现原症状，证明探针有效。 |
+| 未覆盖 | ① 业主真机手感（原先那 0.1 s「冻住再跳」是否可接受）待用新构建确认；**若仍嫌跳，正确方向是降低重排成本**（126 张卡时 layout 110 ms 是上界），而不是再盖一层——本轮实测数据已留作依据；② 打包需业主点名（铁律 9）；③ 未推送、未发版（铁律 12）。 |
+
+---
+
+## D-324 · 2026-12-07 · 命令模板就地编辑 + Windows「本次队列全部完成后自动关机」
+
+| 项 | 内容 |
+|---|---|
+| 现象 | ① 设置页「命令模板」只有新建/删除：后端 `TEMPLATE_SAVE` 自 D-139 起就接受可选 `id`（`m5-task-handlers.ts` 有 id → `update`），`template-panel.js` 注释明写 "no in-place edit yet"——改一个参数只能删了重建。② 队列页没有「下完这批就关机」的开关；长批次夜里跑完只能等机器空转。 |
+| 根因 | ① 纯 UI 缺口：`CommandTemplateStore.update()`（D-262 已锁定「unknown-id 先于校验」的错误优先级）与通道白名单 `['id','name','args']` 都已就绪，缺的只是渲染层一条编辑路径。② 关机能力从未接入：主进程没有任何 `shutdown` 调用面，也没有「队列空闲」的判定点，`armed` 之类的状态不存在。 |
+| 决策 | **模板就地编辑（只动 UI）**：每行加「编辑」，把 name/args 回填表单并记 `editingId`，保存按钮文案切「保存修改」、旁边出现「取消编辑」+ 一行「正在编辑「X」」提示；保存时 `editingId` 非空则 payload 带 `id`（走 `update`），成功后退出编辑态并重载名单；编辑中删除同一条**先退出编辑态再发 delete**，避免 id 失效后仍被保存；名单里已不含被编辑记录时也自动退出。**错误文案三分类**：`unknown command template` → 「这条模板已不存在」、`CUSTOM_COMMAND_REJECTED`/`自定义命令被拒绝` → 「参数未通过安全校验」、其它 → 固定「主进程拒绝了这个操作」，**一律不回显原始异常文本**。两个新控件写在 `index.html`（结构改动，预算按 §3.1 上调）但用 `style="display:none"` 而非 `hidden` 属性切换——共享的 `button` 选择器带 `display`，会压过 UA 的 `[hidden]`（坑 44，实测加了 hidden 属性仍多出 1944 px）。<br>**自动关机（Windows only）**：新 `power-off-service.ts` 主进程单例，`arm/disarm/status/abortOnQuit`，`armed` 是内存标志（不落盘、重启即失效）；订阅 `queue.onEvent`，**「队列空闲」= 没有 Idle/FetchingInfo/ReadyWithInfo/Running 的记录且无 pending，并且本次 arm 后见过至少一个活跃任务**（空队列勾选永不触发）；倒计时默认 60 s，可由渲染层在 **`POWER_OFF_SECONDS`（30/60/120/300）白名单**内选择；触发后 `spawn('shutdown', ['/s','/t','<n>','/c', …])` **直接 spawn、不经 shell**，argv 全在主进程拼装。四条安全规则：倒计时中新任务入队 → `shutdown /a` 并 disarm(reason `new-task`)；arm 后出现 Error/Canceled → 不关机，`phase=canceled / reason=failed / failedTasks=N`；真退出（will-quit 发生前的 quit gate 首句）→ `abortOnQuit()` 发 `/a` 并停止评估；**`/a` 只在本进程确实发过 `/s`（`issued`）时才发**。IPC 追加 `POWER_OFF_STATUS`（零载荷）/`POWER_OFF_ARM`（只 `armed`+`seconds`），三处登记（`shared/ipc.ts`、`m5-contracts.ts` 白名单+M5_CHANNELS、`ipc-bridge.js` 两表），handler 独立成 `m5-power-off-handlers.ts` 由 `m5-channels.ts` 组合根合并；无服务/非 win32 一律 `supported:false`，不假装能 arm。UI 是 `queue-power-off.js`（独立工厂），**live-only 动态建 DOM**，只轮询 STATUS（不自开推送通道），倒计时 1 s / 武装 2 s / 其余 5 s。 |
+| 验证 | 新增 `power-off-service.test.ts`（13 例：空队列不触发、pending 阻断、Error/Canceled 计数、倒计时中新任务 `/a`、手动取消、无倒计时时不盲调 `/a`、will-quit 后不再评估、一次性 arm、秒数白名单、argv 逐字、非 Windows 不 arm）、`power-off-ipc.test.ts`（6 例：零载荷、`armed` 必须布尔、`seconds` 白名单拒绝 45/0/-60/60.5/"60"/null/true、无服务返回 supported:false、服务自称不支持不转发）、`ui-power-off.test.ts`（7 例：四件套、arm payload、倒计时文案与锁定、取消、失败/新任务原因句、不支持置灰、无 bridge 零 DOM）；`ui-settings-page.test.ts` 追加 5 例（编辑后 args 真的变、取消不落盘、编辑中删除、unknown-id 人话、白名单拒绝人话）。定向 90 tests 全绿；`typecheck` 5/5（turbo）；全量 `npm test` **204 文件 / 3390 passed / 8 skipped / 0 failed**，覆盖率四维 92.49 / 86.54 / 93.42 / 92.49；`node scripts/run-e2e.mjs` **31/31 cases + 5/5 反例全绿**（队列 7 个 DOM 基线只手工补一条确定性 `<script>`，PNG 0 px；设置页两条因**存量基线落后于 D-319…D-322 的引擎更新面板**（`disabled` 与 `engine-update-view.js` 两处差异，非本轮引入）按 case 重建）；`check-file-size` 0 violations（预算按 §3.1 逐条上调并在此记录）、`check-layering` 0 violations、`import-cycles` 0、`frozen-gate` PASS；`acceptance --milestone M5` 中 **A-D324 PASS（90 tests / 0 failed）**，两红门为**存量债**（D-283 缺号、9 个旧测试文件未登记），按业主 2026-11-25 裁定不补假号、不塞假映射，本轮新增的三个测试文件已全部登记。 |
+| 未覆盖 | ① **打包版真机手工闭环未做**（铁律 9：需业主点名打包 + 放行国际网）：勾选 → 下 2 个视频 → 出现倒计时 → 点取消不关机 → 再来一次 60 s 后关机；本轮只做到「主进程逻辑 + IPC + UI 全部有真断言」，**真 `shutdown.exe` 从未被本机执行过一次**（单测一律走注入的假 spawn，这是刻意的——真跑会关掉开发机）。② 关机期间用户另开其它程序触发的系统行为、休眠/快速启动对 `/t` 的影响未验；③ 非 Windows 平台只验证「通道返回 supported:false、UI 置灰」，没有也不应有 osascript/systemctl 分支；④ 未打包、未推送、未发版（铁律 12）。 |
+
+---
+
+## D-325 · 2026-12-07 · frozen-gate 误判发版版本号：version 改为「只许单调递增」，其余顶层字段仍锁死
+
+| 项 | 内容 |
+|---|---|
+| 现象 | PR（`dev` → `main`）的 CI 在 `Local gates (verify:quick)` 第 4 步红：`[frozen-gate] FAIL — package.json 改写了顶层字段 version`；后续 4 个步骤（tests / security / ratchet / integration）全部 skipped。PR 内容与 `version` 无关。 |
+| 根因 | R2 的规则是「除 `devDependencies` 外，每个顶层字段必须与基准逐字相同」。而 **发版必须改 `version`**（手册 §7：发版前同时改根与 `apps/desktop` 两处 `package.json`），两条规则直接冲突。这个冲突一直没暴露，是因为 0.3.1–0.3.3 的版本提升都发生在分支保护（2026-11-13）之前、直推 `main`；0.3.4 的提升提交（`41615e8`，D-318）落在 `dev` 上、PR #25 合并之后，**这是第一次让「发版提版」正面撞上 R2**。R2 的真实意图是抓 electron-builder 就地改写 `package.json`（坑 2）与意外漂移，从来不包括「版本号永不移动」。 |
+| 决策 | R2 对 `version` 单列处理，而不是整体放行：① **删除** `version` 仍然违规（沿用原判据）；② 改值必须是 `x.y.z` 纯 semver，且**严格大于**基准——降级、重号、`v0.4.0` / `0.4.0-beta` 一律红；③ 值没变则不算 bump，不写 stats；④ 合法 bump 记入 `stats.versionBump = {from,to}`，PASS 行追加 `release version 0.3.3 → 0.3.4`，CI 日志里能直接看到这次放行的是什么。**其余顶层字段的规则一字未改**（改写 `scripts` 仍红、新增非 `license` 字段仍红、`devDependencies` 白名单不变）。手册 §7 的「每段只许一位十进制」属发版编号规范，**刻意不做门禁规则**——把它写进闸门会让未来 `1.0.0` 之后的合法版本被误杀，编号规范继续由发版审查把关。 |
+| 验证 | 单测 `frozen-gate.test.ts` 23 passed（新增 4 例：严格递增通过并给出 stats；`0.3.9→0.4.0` 与 `0.3.10 > 0.3.9` 的数字序；降级/重号拒绝且「未变不算 bump」；非 semver 与删除 `version` 拒绝）。**用 CI 的原样入参复现并验证修复**：`FROZEN_BASE=7e6bf760…` 下 `node scripts/frozen-gate.mjs` 从 `FAIL 改写了顶层字段 version` 变成 `PASS …；release version 0.3.3 → 0.3.4`。本地 `verify:quick` **7/7 全 PASS**（typecheck / build-desktop / layering / frozen / file-size / cycles / release）。`npm test` **191 文件 / 3358 passed / 6 skipped / 0 failed**；`check-coverage-ratchet` **0 violations**（此前 `packages/ui/branches` 掉 0.55pp > 0.5pp：本轮 UI 新分支未覆盖，补了 11 个真实行为用例——无 bridge/无锚点/重复 install/桥接中途失效/window 定时器分支/quit 与 unavailable 文案/名单与表单节点缺失/编辑中记录消失——把分支补回来，**不是**下调基线）；`scripts/file-size-budgets.json` 把 `template-panel.js` 预算修正为实测 285（D-324 提交时按 279 记，少算 6 行）。 |
+| 未覆盖 | ① 真实 GitHub runner 上的复跑要等这次推送后看 CI（本地只复刻了 `FROZEN_BASE` 这一条最关键入参）；② `integration`（offline · 真实 yt-dlp）本地未跑，本轮改动只碰门禁脚本与测试，不触运行时；③ 安全套件守卫在本机 exit 1 属既有语义（开发机无符号链接权限时 A-3/A-4b/B-11c 必跳，守卫只绑定 CI），**没有**放宽守卫；④ 未打包、未发版。 |
+
+---
+
+## D-326 · 2026-12-07 · 随包运行时清单与上游滚动 ffmpeg 漂移：重新 fetch + finalize 收口
+
+| 项 | 内容 |
+|---|---|
+| 现象 | PR #26 的 CI 第二次红在 `Verify bundled runtime against the committed manifest`：`ffmpeg HASH_MISMATCH FFMPEG_MISSING`，`allRequiredOk=false`；同一份工作树在业主本机 `node scripts/check-runtime.mjs` 是 `allRequiredOk=true`（ffmpeg `n9.1-7-gb19b76de55-20261202`）。 |
+| 根因 | ffmpeg 取的是 FFmpeg-Builds 的**滚动 `latest` 资产**（`…/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip`）。manifest 记的是 2026-12-03 那次 fetch 的字节哈希，而上游此后重传过（现为 `n9.1-12-g79619c55e3-20261206`）。CI 每次 job 都重新 fetch 滚动资产 → 只要上游重传，提交内 manifest 与新鲜字节必然不符 → `check-runtime` fail-closed 变红。这不是 D-324/D-325 引入的回归，是手册坑 55 已写明的「滚动资产每次重传都要重新 fetch + `--finalize` + 提交 manifest——这是流程的一部分」。 |
+| 决策 | 按既定流程收口，**不放宽校验**：① `node scripts/fetch-runtime.mjs --only=ffmpeg` 重新取滚动资产；② `node scripts/fetch-runtime.mjs --finalize` 重算哈希并落盘 `resources/runtime/win-x64/runtime-manifest.json`（22 行：ffmpeg 10 个文件的 `sha256`/`version` + `generatedAt`；ytdlp / node 条目一字未动）；③ 明确**不**把 `check-runtime` 降级成「只查存在与尺寸」——那等于关掉 D-319 的期望值比对。同时登记结构性缺陷：ffmpeg 的 `releaseTag` 记的是 `latest/…`（滚动地址），所以这份 manifest 无法自证可复现，**上游每次重传都会重演一次**；正确方向是把 ffmpeg 钉到具体 autobuild tag（要改 `fetch-runtime` 的资产解析 + 加锁文件，属独立一轮 + 独立决策），本轮不做。 |
+| 验证 | `fetch-runtime --only=ffmpeg` OK（10 个 bin 文件）；`--finalize` 写出 13 条目；`node scripts/check-runtime.mjs` → `ytdlp OK / ffmpeg OK n9.1-12-g79619c55e3-20261206 / node OK`，`allRequiredOk=true`；受影响单测 45 passed（`runtime-resolver` / `runtime-lock` / `runtime-startup-check` / `runtime-state` / `u3-verify-manifest-preserve`）。 |
+| 未覆盖 | ① 上游下次重传仍会让 CI 变红（结构性缺陷未修，已在上方登记方向）；② 业主本机 `resources/runtime/win-x64/ffmpeg` 二进制已被替换为新构建（二进制不入库，仅 manifest 提交），若要复现旧构建需按 manifest 里的历史哈希另行取回；③ 未在 GitHub runner 上复验——推送后看第三步 CI；④ 未打包、未发版。 |

@@ -21,7 +21,7 @@
   var NOTES = [
     {
       version: '0.3.4',
-      date: '2026-11-26',
+      date: '2026-12-03',
       zh: [
         '本版全部是修复，没有新增下载功能。',
         '',
@@ -43,7 +43,12 @@
         '· 系统代理 / TUN / Fake-IP 环境下，YouTube 等境外站点封面能正常显示：直连被 Fake-IP 拒绝时自动改用 Chromium 网络栈重试（仍需 https 且通过公网校验）。',
         '· 封面抓取失败后 5 分钟内不再重复请求，日志不再刷屏。',
         '',
-        '验证：typecheck 5/5；单测 3,073 过 / 6 跳过；契约 53/53；离线集成 42/42；E2E 31/31 + 反例 5/5。'
+        '本版补充（在线审计）',
+        '· 播放列表标题含 `%(`（如「Top 50%(Live) Sessions」）时，按播放列表分类的整批下载不再被 yt-dlp 拒绝；标题里的 % 统一改写为 _。',
+        '· 安装包隔离失败时如实提示「文件仍在原路径」，不再显示一个并不存在的隔离路径。',
+        '· 超长自定义命令模板按 token 边界截断，不再把 %(title)s 切成半个 token 导致任务失败。',
+        '',
+        '验证：typecheck 5/5；单测 3,275 过 / 6 跳过；契约 53/53；离线集成 43/43；E2E 31/31 + 反例 5/5。'
       ].join('\n'),
       en: [
         'A fixes-only release. No new download features.',
@@ -66,9 +71,14 @@
         '· YouTube covers now load behind a system proxy / TUN / Fake-IP: when the pinned fetch is refused for a fake-IP, the same https URL is retried through Chromium\'s network stack.',
         '· A failed cover fetch is not retried for 5 minutes, so the log no longer floods while a task runs.',
         '',
+        'Additional audit fixes',
+        '· A playlist title containing `%(` (e.g. "Top 50%(Live) Sessions") no longer makes yt-dlp reject the whole playlist batch; `%` is rewritten to `_` in the baked directory layer.',
+        '· When an installer cannot be quarantined, the message now says it is still at its original path instead of naming a path that does not exist.',
+        '· Over-long custom output templates are truncated on token boundaries, so `%(title)s` can no longer be cut in half and fail the task.',
+        '',
         'Also in this release: Settings → App update → "What\'s new in this version", readable any time, offline, in both languages.',
         '',
-        'Verification: typecheck 5/5; 3,073 unit tests passed (6 skipped); 53/53 contract; 42/42 offline integration; E2E 31/31 + 5/5 negative checks.'
+        'Verification: typecheck 5/5; 3,275 unit tests passed (6 skipped); 53/53 contract; 43/43 offline integration; E2E 31/31 + 5/5 negative checks.'
       ].join('\n'),
     },
     {

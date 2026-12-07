@@ -114,3 +114,35 @@ export interface ComponentVersionReport {
   readonly checkedAt: string;
   readonly results: readonly ComponentVersionCheck[];
 }
+
+/**
+ * D-321: the engine update surface — check / one-click download / cancel.
+ *
+ * Mirrors `AppUpdateState` on purpose (same phases the panel knows how to
+ * paint), but stays a separate type: an engine failure must never be rendered
+ * as "the app itself is broken", and the two downloads never share a button.
+ */
+export type EngineUpdatePhase =
+  | 'idle' | 'checking' | 'available' | 'downloading' | 'installing' | 'done' | 'error';
+
+export interface EngineUpdateState {
+  readonly phase: EngineUpdatePhase;
+  readonly installedVersion: string;
+  readonly latestVersion: string | null;
+  readonly updateAvailable: boolean;
+  readonly downloadedBytes: number;
+  readonly totalBytes: number | null;
+  readonly message: string;
+  readonly checkedAt: string | null;
+  /** True only while bytes are actually moving; the panel turns the button into 取消下载. */
+  readonly canCancel: boolean;
+}
+
+export type EngineUpdateAction = 'check' | 'download' | 'cancel-download';
+
+export interface EngineUpdateActionResult {
+  readonly ok: boolean;
+  readonly action: EngineUpdateAction;
+  readonly message: string;
+  readonly state: EngineUpdateState;
+}

@@ -170,6 +170,12 @@ export function installShutdownPipeline(deps: {
   // `quitting` flag are untouched — hiding to the tray never reaches this
   // handler, and the window-close purge still runs via `onWindowClose`.
   installShutdownQuitGate(app, async () => {
+    // D-324 FIRST, before any await: a pending `shutdown /s` must be cancelled
+    // the moment the user actually quits, not after the 5 s cancel budget —
+    // otherwise the machine powers off shortly after the window disappeared
+    // and nothing on screen explains why. `abortOnQuit()` only ever cancels a
+    // countdown THIS process issued, and never throws.
+    refs.hostRef?.powerOff?.abortOnQuit();
     try {
       const queue = refs.hostRef?.m4.task.queue ?? null;
       if (queue !== null) {

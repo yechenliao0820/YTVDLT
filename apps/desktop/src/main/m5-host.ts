@@ -16,6 +16,7 @@ import { createM4Host, type M4Host, type M4HostOptions } from './m4-host.js';
 import {
   createM5Handlers, M5_CHANNELS,
   type AppUpdatePortLike, type AppearanceDto, type ComponentUpdatePortLike,
+  type EngineUpdatePortLike,
   type PathPickerPort, type SubtitlePreviewPortLike, type SystemAppearancePort,
   type TaskDetailPort, type TaskListPort, type ThumbnailPort, type TrashFilesPort,
 } from './m5-channels.js';
@@ -32,6 +33,7 @@ import { PlaylistPreviewService } from './playlist-preview-service.js';
 import { SiteSupportService } from './site-support-service.js';
 import type { SiteSupportPortLike } from './m5-channels.js';
 import { createStarPromptService } from './star-prompt-service.js';
+import { createPowerOffService, type PowerOffService } from './power-off-service.js';
 
 export interface M5HostOptions extends M4HostOptions {
   /** OS probe (nativeTheme + registry accent); injected so tests stay offline. */
@@ -46,6 +48,8 @@ export interface M5HostOptions extends M4HostOptions {
   readonly dataDirReason?: string;
   /** D-67: component (yt-dlp / aria2c) updater; absent = button disabled. */
   readonly componentUpdate?: ComponentUpdatePortLike;
+  /** D-321: stateful engine update surface (check / download / cancel). */
+  readonly engineUpdate?: EngineUpdatePortLike;
   /** D-93: app updater (GitHub Releases); absent = "此构建不含更新器". */
   readonly appUpdate?: AppUpdatePortLike;
   /** D-96: cached cover images; absent = letter badges. */
@@ -140,6 +144,13 @@ export interface M5Host {
   readonly aboutInfo: () => AboutInfo;
   /** Delegates to the M4 host; kept here so callers depend on one object. */
   readonly taskDetail: M4Host['taskDetail'];
+  /**
+   * D-324: the Windows "shut down when this queue finishes" singleton, or
+   * `undefined` on a build that cannot power the machine off. The quit
+   * pipeline calls `abortOnQuit()` so a pending `shutdown /s` never outlives
+   * the app.
+   */
+  readonly powerOff?: PowerOffService;
   readonly dispose: () => void;
 }
 
@@ -309,6 +320,19 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
   });
   void starPrompt.recordLaunch().catch(() => undefined);
 
+  // D-324: the Windows-only "shut down when this queue finishes" singleton.
+  // Constructing it costs nothing (no timer, no process until a user arms it);
+  // `armed` is memory only, so a restart simply forgets the request. Every
+  // non-win32 build constructs nothing and the two channels answer
+  // `supported:false` — there is deliberately no osascript / systemctl branch.
+  const powerOff = options.ports.env.platform() === 'win32'
+    ? createPowerOffService({
+      supported: true,
+      queue: m4.task.queue,
+      now: () => options.ports.clock.nowEpochMs(),
+    })
+    : undefined;
+
   const handlers = createM5Handlers({
     queue,
     taskDetail: detailPort(m4),
@@ -339,6 +363,7 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     siteSupport,
     // D-148: assembled above (config + clock + version + injected openExternal).
     starPrompt,
+    ...(powerOff === undefined ? {} : { powerOff }),
     // D-173: the same injected `ClipboardPort` the TASK_ACTION copy actions
     // use (electron-entry hands it in). Absent = CLIPBOARD_WRITE reports
     // `CLIPBOARD_UNAVAILABLE` instead of a silent fake success.
@@ -393,6 +418,10 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     appearance: async () => gateway.dispatch(IPC_CHANNELS.SETTINGS_GET, {}) as Promise<AppearanceDto>,
     aboutInfo,
     taskDetail: m4.taskDetail,
-    dispose: () => m4.dispose(),
+    ...(powerOff === undefined ? {} : { powerOff }),
+    dispose: () => {
+      powerOff?.dispose();
+      m4.dispose();
+    },
   };
 }

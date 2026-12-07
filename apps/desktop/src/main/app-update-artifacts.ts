@@ -51,11 +51,31 @@ export async function writeSidecar(target: string, hex: string): Promise<void> {
   await rename(temp, sidecar);
 }
 
-/** Move a suspect installer aside (never delete): support can still inspect it. */
-export async function isolateFile(target: string, tag: string): Promise<string> {
+/** Where a suspect installer went, and whether the move actually happened. */
+export interface IsolateResult {
+  /** The target name the installer WOULD have been moved to. */
+  readonly path: string;
+  /** true only when `rename` succeeded; false means the bytes may still be at
+   *  the original path (locked by AV, already deleted, permission denied). */
+  readonly moved: boolean;
+}
+
+/**
+ * Move a suspect installer aside (never delete): support can still inspect it.
+ *
+ * D-318 (external audit P4): the old signature returned a path even when the
+ * rename failed, so every caller told the user "quarantined as <path>" while
+ * the file was still (or no longer) at its original name. The caller now gets
+ * `moved` and must say the truth; this helper never throws and never deletes.
+ */
+export async function isolateFile(target: string, tag: string): Promise<IsolateResult> {
   const isolated = `${target}.${tag}-${Date.now()}`;
-  await rename(target, isolated).catch(() => undefined);
-  return isolated;
+  try {
+    await rename(target, isolated);
+    return { path: isolated, moved: true };
+  } catch {
+    return { path: isolated, moved: false };
+  }
 }
 
 /**

@@ -180,27 +180,12 @@ html body .queue-ambient span { font-size: calc(30px + var(--ui-step) * 2); }
    legacy header button in the DOM for compatibility but never show two. */
 html body #queue-fullscreen { display: none; }
 
-/* ---------- D-217: fullscreen transition veil (live-only) --------------------
- * Mounted by shell/app-nav.js only when a preload bridge exists and only on a
- * real fullscreen change: an opaque, theme-coloured layer covers the OS-level
- * resize repaint (the "stuck frame" hitch), then fades out. Never mounts in
- * static preview / e2e, so the frozen baselines are untouched. Reduced motion
- * disables the fade via theme.css's global `transition: none !important`,
- * leaving a brief functional cover instead of an animation. */
-.ytv-fs-veil {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483000;
-  background: var(--bg, #eef2f6);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 180ms ease-out;
-}
-.ytv-fs-veil[data-active="true"] {
-  opacity: 1;
-  pointer-events: auto;
-  transition: none;
-}
+/* ---------- D-323: no fullscreen transition cover ---------------------------
+ * D-217's `.ytv-fs-veil` (opaque `var(--bg)` layer over the whole viewport)
+ * is gone: it re-armed its 240 ms opaque hold on every state push, so the
+ * fullscreen switch showed a blank theme-coloured page for 1-2 s. Measured
+ * relayout for that same switch is 26-110 ms, so there is nothing worth
+ * covering. Fullscreen now just reflows, like Chrome / Edge / VS Code. */
 
 /* ---------- D-244: language-switch transition veil (live-only) ---------------
  * Mounted by shell/app-nav.js only around a real language reload (D-141 keeps

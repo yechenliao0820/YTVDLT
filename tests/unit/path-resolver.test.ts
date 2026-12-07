@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import {
   sanitizeToken, sanitizeFileName, renderTemplate, buildOutputDir,
   categorizedTemplatePrefix,
-  resolveOutputPath, truncateWindowsPath, analyzeWindowsPath, expandEnvVars,
+  resolveOutputPath, truncateWindowsPath, truncateOutputTemplate, analyzeWindowsPath, expandEnvVars,
   hasUnresolvedEnvToken,
   BUILTIN_OUTPUT_TEMPLATES,
   WINDOWS_MAX_PATH, WINDOWS_SAFE_PATH, LONG_PATH_PREFIX, LONG_UNC_PREFIX,
@@ -252,6 +252,30 @@ describe('B2 PathResolver · truncateWindowsPath (A-M3-08 / A-4.6-01)', () => {
     expect(truncateWindowsPath('')).toBe('');
     expect(truncateWindowsPath(null as unknown as string)).toBe('');
     expect(analyzeWindowsPath('').usedLongPathPrefix).toBe(false);
+  });
+});
+
+describe('D-318 · truncateOutputTemplate (never split a %(...)x token)', () => {
+  it('leaves a short template byte-identical', () => {
+    const template = 'chapter:%(title)s_[%(id)s].%(ext)s';
+    expect(truncateOutputTemplate(template)).toBe(template);
+  });
+
+  it('cuts before a token that would straddle the boundary and keeps %(ext)s', () => {
+    const template = `${'a'.repeat(250)}%(title)s/%(id)s.%(ext)s`;
+    const out = truncateOutputTemplate(template);
+    expect(out.length).toBeLessThanOrEqual(WINDOWS_SAFE_PATH);
+    expect(out.endsWith('%(ext)s')).toBe(true);
+    expect(out).not.toMatch(/%\([^)]*$/);
+    expect(out).not.toMatch(/%$/);
+  });
+
+  it('does not split a width/precision token', () => {
+    const template = `${'x'.repeat(240)}%(title).200B.%(ext)s`;
+    const out = truncateOutputTemplate(template);
+    expect(out.length).toBeLessThanOrEqual(WINDOWS_SAFE_PATH);
+    expect(out.endsWith('%(ext)s')).toBe(true);
+    expect(out).not.toMatch(/%\([^)]*$/);
   });
 });
 

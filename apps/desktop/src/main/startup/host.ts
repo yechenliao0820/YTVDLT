@@ -34,7 +34,7 @@ import {
   PRIVATE_OUTPUT_DIR,
   type IConfigStore,
 } from '@ytvdlt/core';
-import { createEngine } from '@ytvdlt/engine-ytdlp';
+import { createEngine, HttpUpdateSource } from '@ytvdlt/engine-ytdlp';
 import { createNodePorts } from '../adapters/node-ports.js';
 import {
   createElectronUpdateNetwork, type UpdateNetworkSurface,
@@ -57,7 +57,10 @@ import { createThumbnailCache, type ThumbnailCache } from '../thumbnail-cache.js
 import {
   createComponentUpdater, allowedComponentFeed, type ComponentUpdatePort,
 } from '../component-updater.js';
+import { createEngineUpdateService, type EngineUpdateService } from '../engine-update-service.js';
+import { isTrustedReleaseHost } from '../github-releases.js';
 import { createM5Host, type M5Host } from '../m5-host.js';
+import type { EngineUpdatePortLike } from '../m5-channels.js';
 import { readSiteSupportNetwork } from '../site-support-network.js';
 import { createTxtFilePicker } from '../adapters/txt-file-picker.js';
 import { createSubtitlePreviewService, type SubtitlePreviewService } from '../subtitle-preview-service.js';
@@ -176,7 +179,13 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       // cached by (path, size, mtimeMs) in the data dir, so a healthy install
       // re-hashes nothing before the first window; a corrupt cache degrades to
       // hashing everything (fail closed).
-      { cachePath: join(dataDir.dataDir, 'runtime-hash-cache.json') },
+      // D-319: the state file carries the hashes of files an in-app component
+      // update legitimately replaced — without it the bundled (frozen) manifest
+      // would flag every engine update as damage on every start.
+      {
+        cachePath: join(dataDir.dataDir, 'runtime-hash-cache.json'),
+        statePath: join(dataDir.dataDir, 'runtime-state.json'),
+      },
     ).catch((error: unknown) => {
       void logger.warn('runtime', 'start-up check threw', {
         detail: error instanceof Error ? error.message : String(error),
@@ -265,6 +274,20 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       run: async () => componentUpdater === null
         ? { ok: false, source: null, reason: '组件更新尚未就绪', results: [] }
         : componentUpdater.run(),
+    };
+
+    // D-321: same holder trick for the stateful engine surface. Until the
+    // service exists the panel gets an honest "not ready" idle state instead
+    // of a half-built one.
+    let engineUpdater: EngineUpdateService | null = null;
+    const engineUpdateProxy: EngineUpdatePortLike = {
+      stateOf: () => engineUpdater?.stateOf() ?? null,
+      check: async () => engineUpdater?.check()
+        ?? { ok: false, action: 'check', message: '引擎更新尚未就绪', state: null },
+      download: async () => engineUpdater?.download()
+        ?? { ok: false, action: 'download', message: '引擎更新尚未就绪', state: null },
+      cancel: async () => engineUpdater?.cancel()
+        ?? { ok: false, action: 'cancel-download', message: '引擎更新尚未就绪', state: null },
     };
 
     // 0.2.1 (D-93): same mutable-holder trick for the app updater.
@@ -364,6 +387,7 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       dataDirReason: dataDir.reason,
       ...(existsSync(aria2cPath) ? { bundledAria2cPath: aria2cPath } : {}),
       componentUpdate: componentUpdateProxy,
+      engineUpdate: engineUpdateProxy,
       appUpdate: appUpdateProxy,
       thumbnails,
       // D-166: `planAutostart` was policy with no caller; this is the caller.
@@ -442,26 +466,67 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       intakeGate,
     });
 
-    // 0.2.1 (D-94): the engine gets its own startup check, throttled to once a
-    // day. It stays silent (a log line only) — a stale yt-dlp is worth telling
-    // the user about in Settings, not worth interrupting start-up with a modal.
+    // D-321: the engine's own update surface — same feed and policy as the
+    // component updater above, but with a streaming download so the settings
+    // panel can paint bytes and offer a cancel. The swap still goes through
+    // SelfUpdater (pause intake → wait idle → .bak → rename → verify → rollback).
+    const engineChecksumSource = new HttpUpdateSource({
+      baseUrl: YTDLP_COMPONENT_FEED,
+      fileName: 'yt-dlp.exe',
+      http: updateNetwork.httpPort,
+      urlPolicy: isTrustedReleaseHost,
+    });
+    engineUpdater = createEngineUpdateService({
+      ports: updatePorts,
+      logger,
+      enginePath,
+      statePath: join(dataDir.dataDir, 'runtime-state.json'),
+      cachePath: join(dataDir.dataDir, 'runtime-hash-cache.json'),
+      fetchChecksums: () => engineChecksumSource.fetchChecksums(),
+      binaryUrl: `${YTDLP_COMPONENT_FEED}/yt-dlp.exe`,
+      checkLatest: async () => {
+        if (componentUpdater === null) {
+          return {
+            id: 'yt-dlp', label: 'yt-dlp', installedVersion: '',
+            latestVersion: null, updateAvailable: false, error: '组件更新尚未就绪',
+          };
+        }
+        const report = await componentUpdater.check();
+        const item = report.results.find((entry) => entry.id === 'yt-dlp');
+        return item ?? {
+          id: 'yt-dlp', label: 'yt-dlp', installedVersion: '',
+          latestVersion: null, updateAvailable: false, error: '检查结果缺少 yt-dlp',
+        };
+      },
+      readPersistedLatest: () => {
+        const raw = host.m4.task.config.get<string>('advanced', 'engineUpdateLatest');
+        return typeof raw === 'string' ? raw.trim() : '';
+      },
+      persistLatest: async (version: string) => {
+        await host.m4.task.config.setDomain('advanced', { engineUpdateLatest: version });
+      },
+      intakeGate,
+      hostPolicy: isTrustedReleaseHost,
+      openResponse: updateNetwork.openResponse,
+      installedVersion: engineVersion === 'unknown' ? '' : engineVersion,
+    });
+
+    // 0.2.1 (D-94) / D-321: the engine gets its own startup check, throttled to
+    // once a day. It still never interrupts start-up with a modal — but it is no
+    // longer a log line nobody sees: the result is persisted and the Settings
+    // panel opens on 「发现新版本 x，可以一键下载」 with a real download button.
     const engineAuto = host.m4.task.config.get<boolean>('advanced', 'autoCheckEngineUpdate') !== false;
     const lastEngineRaw = host.m4.task.config.get<string>('advanced', 'lastEngineUpdateCheckAt');
     const lastEngineMs = typeof lastEngineRaw === 'string' && lastEngineRaw.trim() !== ''
       ? Date.parse(lastEngineRaw)
       : Number.NaN;
     const engineDue = Number.isNaN(lastEngineMs) || Date.now() - lastEngineMs >= 24 * 60 * 60 * 1000;
-    if (engineAuto && engineDue) {
-      void componentUpdater.check().then(async (report) => {
+    if (engineAuto && engineDue && engineUpdater !== null) {
+      const updater = engineUpdater;
+      void updater.check().then(async () => {
         await host.m4.task.config.setDomain('advanced', {
           lastEngineUpdateCheckAt: ports.clock.nowIso(),
         });
-        const updatable = report.results.filter((item) => item.updateAvailable);
-        if (updatable.length > 0) {
-          await logger.info('component-check', 'engine update available', {
-            components: updatable.map((item) => `${item.id}:${item.installedVersion}->${item.latestVersion}`),
-          });
-        }
       }).catch(() => undefined);
     }
 

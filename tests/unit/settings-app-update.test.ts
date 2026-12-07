@@ -41,6 +41,7 @@ function harness(phase: string, ok = true) {
   runInNewContext(section + '\n' + wire + '\nthis.paint = paintApp;', context);
   context.paint(state);
   return { calls, button: node('settings-app-update'), status: node('settings-app-state'),
+    state,
     paint: () => context.paint(state),
     finish: async () => {
       complete({ ok, state, message: ok ? 'launched' : 'launch failed' });
@@ -74,6 +75,49 @@ describe('settings application update action', () => {
     expect(app.status.textContent).toBe('launch failed');
     app.button.click();
     expect(app.calls).toEqual(['install', 'install']);
+  });
+});
+
+/**
+ * D-320: the settings card had no way out of a running download.
+ *
+ * `download` answers only when the transfer ends, so the panel kept `appBusy`
+ * true for its whole duration; the button was force-disabled and the click
+ * handler had no cancel branch. Only the update DIALOG could cancel — the
+ * Settings page forced users to quit the app.
+ */
+describe('settings application update cancel', () => {
+  it('turns the same button into a cancel affordance while downloading', () => {
+    const app = harness('downloading');
+    expect(app.button.textContent).toBe('update.cancelDownload');
+    expect(app.button.disabled).toBe(false);
+    app.button.click();
+    expect(app.calls).toEqual(['cancel-download']);
+  });
+
+  it('dispatches cancel even though the download action is still pending (appBusy)', async () => {
+    const app = harness('available');
+    app.button.click();
+    expect(app.calls).toEqual(['download']);
+    expect(app.button.disabled).toBe(true);
+
+    app.state.phase = 'downloading';
+    app.paint();
+    expect(app.button.textContent).toBe('update.cancelDownload');
+    app.button.click();
+    expect(app.calls).toEqual(['download', 'cancel-download']);
+  });
+
+  it('returns to the download affordance after cancelling, so it can be retried later', async () => {
+    const app = harness('available');
+    app.button.click();
+    app.state.phase = 'downloading';
+    app.paint();
+    app.button.click();
+    app.state.phase = 'available';
+    await app.finish();
+    expect(app.button.textContent).toBe('update.download');
+    expect(app.button.disabled).toBe(false);
   });
 });
 

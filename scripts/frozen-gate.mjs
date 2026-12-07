@@ -73,6 +73,33 @@ export function packageNameOf(blockKey) {
 }
 
 /**
+ * D-325: `version` is the ONE top-level field a release is REQUIRED to change
+ * (handbook §7: 发版前同时改根 package.json 与 apps/desktop/package.json),
+ * so R2 may not treat it like the rest. It is not waved through either:
+ * the new value must be plain semver and STRICTLY GREATER than the base —
+ * a downgrade, a re-used number or a hand-edited typo is still a failure
+ * (handbook §7: 号必须单调递增，不回退、不重号).
+ *
+ * The project's "one decimal digit per segment" rule (0.3.9 → 0.4.0, never
+ * 0.3.10) stays release policy rather than a gate rule: it is a numbering
+ * convention, and a gate that hard-codes it would reject every future 1.x.
+ */
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
+
+export function parseSemver(value) {
+  const match = SEMVER_RE.exec(String(value ?? '').trim());
+  return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+/** True when `a` is a strictly greater semver than `b` (both pre-parsed). */
+function semverGreater(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+/**
  * Every package block key in the `packages:` section of a pnpm lockfile.
  * Lockfile v9 puts them at exactly two spaces of indentation.
  */
@@ -128,7 +155,7 @@ export function lockDiffHasRemoval(lockDiff) {
     .some((line) => line.startsWith('-') && !line.startsWith('--- '));
 }
 
-function checkPackageJson(pkgHead, pkgWork, reasons) {
+function checkPackageJson(pkgHead, pkgWork, reasons, stats) {
   const head = pkgHead ?? {};
   const work = pkgWork ?? {};
   const headDev = head.devDependencies ?? {};
@@ -142,6 +169,8 @@ function checkPackageJson(pkgHead, pkgWork, reasons) {
   const headRest = restOf(head);
   const workRest = restOf(work);
   for (const key of Object.keys(headRest)) {
+    // D-325: `version` is decided below, by monotonicity — not by equality.
+    if (key === 'version') continue;
     if (!(key in workRest)) reasons.push(`package.json 删除了顶层字段 ${key}`);
     else if (canon(headRest[key]) !== canon(workRest[key])) {
       reasons.push(`package.json 改写了顶层字段 ${key}`);
@@ -153,6 +182,28 @@ function checkPackageJson(pkgHead, pkgWork, reasons) {
       reasons.push(`package.json 新增了顶层字段 ${key}`);
     } else if (typeof workRest[key] !== ALLOWED_NEW_TOP_LEVEL[key]) {
       reasons.push(`package.json 顶层字段 ${key} 类型应为 ${ALLOWED_NEW_TOP_LEVEL[key]}`);
+    }
+  }
+
+  // D-325 — the release bump. Deletion is still a violation; a changed value
+  // must be plain semver AND strictly greater than the base (no downgrade, no
+  // re-used number). An unchanged value is not a bump and adds nothing.
+  const headVersion = headRest.version;
+  const workVersion = workRest.version;
+  if (headVersion !== undefined && workVersion === undefined) {
+    reasons.push('package.json 删除了顶层字段 version');
+  } else if (headVersion !== undefined && workVersion !== headVersion) {
+    const parsedWork = parseSemver(workVersion);
+    const parsedHead = parseSemver(headVersion);
+    if (parsedWork === null) {
+      reasons.push(`package.json 的 version 必须是 x.y.z 形式的 semver（实际 ${JSON.stringify(workVersion)}）`);
+    } else if (parsedHead === null) {
+      // Base itself is not semver: compare nothing, record the target only.
+      if (stats !== undefined) stats.versionBump = { from: headVersion, to: workVersion };
+    } else if (!semverGreater(parsedWork, parsedHead)) {
+      reasons.push(`package.json 的 version 必须单调递增（${headVersion} -> ${workVersion}）`);
+    } else if (stats !== undefined) {
+      stats.versionBump = { from: headVersion, to: workVersion };
     }
   }
 
@@ -189,8 +240,9 @@ export function checkFrozen({
     reasons.push(`${FROZEN_CORE_FILE} 对基准提交有改动（D-50 冻结对象；本地基准=HEAD，CI 基准=FROZEN_BASE）`);
   }
 
-  // R2 — package.json: only the two planned dependencies may appear.
-  checkPackageJson(pkgHead, pkgWork, reasons);
+  // R2 — package.json: only the two planned dependencies may appear, and
+  // `version` may only move strictly forward (D-325).
+  checkPackageJson(pkgHead, pkgWork, reasons, stats);
 
   // R3 — nothing may disappear from the lockfile.
   if (typeof lockHead === 'string' && typeof lockWork === 'string') {
@@ -349,10 +401,12 @@ if (cliEntry === 'entry') {
   if (process.argv.includes('--json')) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else if (result.ok) {
+    const bump = result.stats.versionBump;
     process.stdout.write(
       `[frozen-gate] PASS — ${FROZEN_CORE_FILE} 未改动（对比 ${result.comparedWith}）；package.json 白名单合规；`
       + `pnpm-lock.yaml 无依赖消失（新增 ${result.stats.addedPackages?.length ?? 0}，`
-      + `版本变动 ${result.stats.versionChanges ?? 0}）\n`,
+      + `版本变动 ${result.stats.versionChanges ?? 0}）`
+      + `${bump === undefined ? '' : `；release version ${bump.from} → ${bump.to}`}\n`,
     );
   } else {
     process.stdout.write('[frozen-gate] FAIL\n');

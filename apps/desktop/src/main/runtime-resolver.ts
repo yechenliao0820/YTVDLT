@@ -10,10 +10,13 @@
  */
 import { join } from 'node:path';
 import { promises as fs } from 'node:fs';
-import type { HashPort, RuntimeCheckReport } from '@ytvdlt/shared';
-import { checkRuntime } from '@ytvdlt/core';
+import type { HashPort, RuntimeCheckReport, RuntimeManifest } from '@ytvdlt/shared';
+import { checkRuntime, validateManifest } from '@ytvdlt/core';
 import { createNodePorts } from './adapters/node-ports.js';
 import { resolveRuntimeDir } from './runtime-paths.js';
+import {
+  applyRuntimeState, nodeRuntimeStateIo, readRuntimeState,
+} from './runtime-state.js';
 
 /** The three `app.*` reads `checkRuntimeForApp` used to do itself. */
 export interface CheckRuntimeForAppEnv {
@@ -29,6 +32,30 @@ export interface CheckRuntimeForAppOptions {
    * read-only for machine installs). Absent = no cache, every file hashed.
    */
   readonly cachePath?: string;
+  /**
+   * D-319: where the **verified in-place replacements** live (dataDir). The
+   * bundled `runtime-manifest.json` is frozen at build time and cannot be
+   * rewritten from inside a `C:\Program Files` install, so an engine update
+   * would otherwise be reported as `HASH_MISMATCH` forever. Absent = bundled
+   * manifest only (the pre-D-319 behaviour).
+   */
+  readonly statePath?: string;
+}
+
+/**
+ * D-319: bundled manifest + verified replacements ⇒ the manifest the check runs
+ * against. A state file that cannot be read is NOT an error: the bundled
+ * manifest is used as-is, which keeps the check fail-closed.
+ */
+async function effectiveManifest(
+  ports: { fs: { readText(path: string): Promise<string> } },
+  manifestPath: string,
+  statePath: string | undefined,
+): Promise<RuntimeManifest | undefined> {
+  if (statePath === undefined) return undefined;
+  const base = validateManifest(await ports.fs.readText(manifestPath));
+  const state = await readRuntimeState(nodeRuntimeStateIo, statePath);
+  return applyRuntimeState(base, state);
 }
 
 export async function checkRuntimeForApp(
@@ -64,7 +91,9 @@ export async function checkRuntimeForApp(
       sha256Bytes: (data: Uint8Array) => ports.hash.sha256Bytes(data),
     };
 
-  return checkRuntime({ ...ports, hash }, join(runtimeDir, 'runtime-manifest.json'));
+  const manifestPath = join(runtimeDir, 'runtime-manifest.json');
+  const manifest = await effectiveManifest(ports, manifestPath, options.statePath);
+  return checkRuntime({ ...ports, hash }, manifest ?? manifestPath);
 }
 
 /** Comma-joined labels of the REQUIRED items that failed the check (D-169). */
