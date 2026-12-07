@@ -136,6 +136,11 @@ const PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
   // D-173: exactly ONE key, `text`, and nothing else — no paths, no argv, no
   // html. The value itself is length-capped below.
   [IPC_CHANNELS.CLIPBOARD_WRITE]: ['text'],
+  // D-324: the queue page may ask for the shutdown state and may ARM/DISARM
+  // it. `armed` is a boolean and `seconds` is an allowlisted integer — no
+  // command, no argv, no free-form delay ever reaches this channel.
+  [IPC_CHANNELS.POWER_OFF_STATUS]: [],
+  [IPC_CHANNELS.POWER_OFF_ARM]: ['armed', 'seconds'],
 };
 
 export function validateM5Payload(channel: string, payload: unknown): Record<string, unknown> {
@@ -348,6 +353,11 @@ export const M5_CHANNELS: readonly string[] = [
   IPC_CHANNELS.STAR_PROMPT_ACTION,
   // D-173 (append-only): main-process clipboard write (bounded text only).
   IPC_CHANNELS.CLIPBOARD_WRITE,
+  // D-324 (append-only): arm/disarm "shut down when this queue finishes" and
+  // poll its countdown. Windows-only; the renderer can neither name the
+  // command nor choose an arbitrary delay.
+  IPC_CHANNELS.POWER_OFF_STATUS,
+  IPC_CHANNELS.POWER_OFF_ARM,
 ];
 
 /** Longest URL the preview endpoint will look at (matches the service). */

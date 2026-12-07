@@ -1,0 +1,344 @@
+/**
+ * power-off-service.ts — D-324 · "shut the PC down when THIS queue finishes".
+ *
+ * Windows-only by construction. There is no `powerMonitor`, no `app.quit()`
+ * pretending to be a shutdown, no scheduled-time feature and no macOS/Linux
+ * branch: the only side effect is `shutdown.exe`, spawned directly (never
+ * through a shell) with a fixed argv built HERE — the renderer can arm the
+ * feature and pick one of four countdown lengths, never a command.
+ *
+ * Safety model (all four rules are load-bearing; each has a unit case):
+ *   1. `armed` is memory only — a restart clears it, no config key exists.
+ *   2. Firing needs a queue that was seen ACTIVE this session (`sawActive`),
+ *      so ticking the box on an already-empty queue shuts nothing down.
+ *   3. A task that ends `Error` / `Canceled` while armed cancels the whole
+ *      thing ("有 N 个任务未成功") instead of powering the machine off on a
+ *      failed download.
+ *   4. A new task arriving during the countdown — and any real quit of the
+ *      app — issues `shutdown /a`. `shutdown /a` is only ever sent for a
+ *      countdown THIS process started (`issued`), so a pending shutdown the
+ *      user scheduled elsewhere is never touched.
+ *
+ * Everything external is injected (spawn / clock / scheduler) so the unit
+ * tests never call `shutdown.exe` at all.
+ */
+import { spawn as nodeSpawn } from 'node:child_process';
+import type { TaskEvent } from '@ytvdlt/shared';
+
+/**
+ * Countdown lengths the renderer may choose between (seconds). A closed
+ * allowlist, not a number the renderer invents: `seconds` travels into
+ * `shutdown /t` verbatim, so its domain has to be decided in the main process.
+ * 60 s stays the default (业主 2026-12-07: 默认 60 秒，可选）。
+ */
+export const POWER_OFF_SECONDS: readonly number[] = [30, 60, 120, 300];
+
+export const DEFAULT_POWER_OFF_SECONDS = 60;
+
+export type PowerOffPhase = 'idle' | 'counting' | 'canceled' | 'done';
+
+/** Why the feature is not counting right now — shipped copy is the UI's job. */
+export type PowerOffReason = '' | 'user' | 'failed' | 'new-task' | 'quit' | 'unavailable';
+
+export interface PowerOffStatus {
+  /** False on every non-Windows build; ARM refuses there. */
+  readonly supported: boolean;
+  readonly armed: boolean;
+  readonly phase: PowerOffPhase;
+  /** Whole seconds left while `phase === 'counting'`, otherwise 0. */
+  readonly secondsLeft: number;
+  readonly reason: PowerOffReason;
+  /** D-324: how many tasks ended unsuccessfully while armed (for the copy). */
+  readonly failedTasks: number;
+}
+
+/** The queue surface this service reads — `TaskQueue` satisfies it as-is. */
+export interface PowerOffQueue {
+  list(): readonly { readonly id: string; readonly state: string }[];
+  isPending?(taskId: string): boolean;
+  onEvent(listener: (event: TaskEvent) => void): () => void;
+}
+
+/** The narrow child surface a spawn must return (fakes stay trivial). */
+export interface PowerOffChild {
+  once?(event: 'error', listener: (error: unknown) => void): void;
+  unref?(): void;
+}
+
+export type PowerOffSpawn = (
+  command: string,
+  args: readonly string[],
+  options: { windowsHide: boolean; stdio: 'ignore'; detached: boolean },
+) => PowerOffChild;
+
+export interface PowerOffLogger {
+  info(scope: string, message: string, fields?: Record<string, unknown>): void;
+  warn(scope: string, message: string, fields?: Record<string, unknown>): void;
+}
+
+export interface PowerOffServiceDeps {
+  readonly supported: boolean;
+  readonly queue: PowerOffQueue;
+  /** Defaults to `node:child_process.spawn`; tests inject a recorder. */
+  readonly spawn?: PowerOffSpawn;
+  /** Defaults to `Date.now`; tests inject a controllable clock. */
+  readonly now?: () => number;
+  /** One-shot timer factory (returns a cancel function); tests drive it. */
+  readonly schedule?: (fn: () => void, delayMs: number) => () => void;
+  readonly logger?: PowerOffLogger;
+}
+
+export interface PowerOffService {
+  arm(seconds?: number): PowerOffStatus;
+  disarm(): PowerOffStatus;
+  status(): PowerOffStatus;
+  /** Quit path: cancel OUR pending shutdown and stop evaluating. */
+  abortOnQuit(): void;
+  /** Detach the queue listener + timers (tests / hot reload). */
+  dispose(): void;
+}
+
+/**
+ * The states that mean "work is still queued or running". `Idle` counts: it is
+ * both "waiting for a slot" and "restored, will only run when the user retries"
+ * (D-209) — powering off with a parked record still in the list would be a
+ * surprise, so the conservative side wins.
+ */
+const ACTIVE_STATES: readonly string[] = ['Idle', 'FetchingInfo', 'ReadyWithInfo', 'Running'];
+
+/** `shutdown.exe` comment: what the OS dialog shows during the countdown. */
+function shutdownComment(seconds: number): string {
+  return `YTVDLT: 下载已完成，${seconds} 秒后关机`;
+}
+
+function defaultSchedule(fn: () => void, delayMs: number): () => void {
+  const handle = setTimeout(fn, delayMs);
+  return () => { clearTimeout(handle); };
+}
+
+export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffService {
+  const queue = deps.queue;
+  const now = deps.now ?? ((): number => Date.now());
+  const schedule = deps.schedule ?? defaultSchedule;
+  const spawn: PowerOffSpawn = deps.spawn ?? ((
+    command, args, options,
+  ) => nodeSpawn(command, [...args], { ...options }) as PowerOffChild);
+
+  let armed = false;
+  let phase: PowerOffPhase = 'idle';
+  let countdownSeconds = DEFAULT_POWER_OFF_SECONDS;
+  let deadline = 0;
+  /** At most one automatic firing per arm() — "一次性 arm". */
+  let fired = false;
+  /** D-324: the queue was seen non-idle since the last arm(). */
+  let sawActive = false;
+  /** Tasks that ended Error/Canceled while armed. */
+  let failures = 0;
+  /** True while THIS process owns a pending `shutdown /s`. */
+  let issued = false;
+  let reason: PowerOffReason = '';
+  let cancelTimer: (() => void) | null = null;
+  let disposed = false;
+
+  function status(): PowerOffStatus {
+    const secondsLeft = phase === 'counting'
+      ? Math.max(0, Math.ceil((deadline - now()) / 1000))
+      : 0;
+    return {
+      supported: deps.supported,
+      armed,
+      phase,
+      secondsLeft,
+      reason,
+      failedTasks: failures,
+    };
+  }
+
+  /** Every record settled AND nothing parked in the FIFO. */
+  function queueIdle(): boolean {
+    const records = queue.list();
+    for (const record of records) {
+      if (ACTIVE_STATES.indexOf(record.state) !== -1) return false;
+    }
+    if (typeof queue.isPending === 'function') {
+      for (const record of records) {
+        if (queue.isPending(record.id) === true) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Spawn `shutdown.exe` directly. NEVER throws and never reports to the UI:
+   * exit code 1116 ("no shutdown pending" for `/a`) and a missing binary are
+   * both normal outcomes that must not turn into an IPC error.
+   */
+  function fire(args: readonly string[]): boolean {
+    try {
+      const child = spawn('shutdown', args, { windowsHide: true, stdio: 'ignore', detached: true });
+      child.once?.('error', () => undefined);
+      child.unref?.();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function stopTimer(): void {
+    if (cancelTimer !== null) {
+      cancelTimer();
+      cancelTimer = null;
+    }
+  }
+
+  function tick(): void {
+    cancelTimer = null;
+    if (disposed || phase !== 'counting') return;
+    if (now() >= deadline) {
+      phase = 'done';
+      reason = '';
+      deps.logger?.info('power-off', 'countdown elapsed', { seconds: countdownSeconds });
+      return;
+    }
+    cancelTimer = schedule(tick, 1000);
+  }
+
+  function startCountdown(): void {
+    phase = 'counting';
+    reason = '';
+    deadline = now() + countdownSeconds * 1000;
+    const ok = fire([
+      '/s',
+      '/t',
+      String(countdownSeconds),
+      '/c',
+      shutdownComment(countdownSeconds),
+    ]);
+    if (!ok) {
+      // The OS refused to schedule anything: report honestly instead of
+      // painting a countdown that will never fire.
+      phase = 'canceled';
+      reason = 'unavailable';
+      armed = false;
+      issued = false;
+      deps.logger?.warn('power-off', 'shutdown could not be spawned', {});
+      return;
+    }
+    issued = true;
+    cancelTimer = schedule(tick, 1000);
+    deps.logger?.info('power-off', 'countdown started', { seconds: countdownSeconds });
+  }
+
+  /** Cancel a pending countdown (only ever one WE issued) and stand down. */
+  function cancelCountdown(next: PowerOffReason): void {
+    stopTimer();
+    if (issued) {
+      fire(['/a']);
+      issued = false;
+    }
+    armed = false;
+    phase = 'canceled';
+    reason = next;
+  }
+
+  /**
+   * One decision point, called after every queue event and after `arm()`.
+   * Ordering matters: a running/parked task records `sawActive` and defers;
+   * only a queue that is idle NOW, was seen busy since arming, has zero
+   * failures and has never fired may start the countdown.
+   */
+  function evaluate(): void {
+    if (disposed || !armed) return;
+    if (phase === 'counting') {
+      // A new task arriving during the countdown cancels the pending
+      // shutdown: the user asked for "when the queue finishes", and it no
+      // longer has.
+      if (!queueIdle()) cancelCountdown('new-task');
+      return;
+    }
+    if (!queueIdle()) {
+      sawActive = true;
+      return;
+    }
+    if (!sawActive || fired) return;
+    if (failures > 0) {
+      armed = false;
+      phase = 'canceled';
+      reason = 'failed';
+      return;
+    }
+    fired = true;
+    startCountdown();
+  }
+
+  function onEvent(event: TaskEvent): void {
+    if (disposed) return;
+    if (event.type === 'state-changed'
+      && (event.to === 'Error' || event.to === 'Canceled')
+      && armed) {
+      failures += 1;
+    }
+    evaluate();
+  }
+
+  const unsubscribe = queue.onEvent(onEvent);
+
+  function abortOnQuit(): void {
+    disposed = true;
+    stopTimer();
+    // The user is closing the app; leaving a pending `shutdown /s` behind
+    // would power the machine off minutes after the window disappeared.
+    if (issued) {
+      fire(['/a']);
+      issued = false;
+    }
+    armed = false;
+    reason = 'quit';
+  }
+
+  return {
+    arm(seconds?: number): PowerOffStatus {
+      if (disposed) return status();
+      // Defence in depth: the IPC layer refuses this on a non-Windows build,
+      // and the service refuses it again rather than arming something nothing
+      // will ever honour.
+      if (!deps.supported) return status();
+      if (seconds !== undefined) {
+        if (!Number.isInteger(seconds) || POWER_OFF_SECONDS.indexOf(seconds) === -1) {
+          throw new Error(`[power-off] countdown must be one of ${POWER_OFF_SECONDS.join('/')} s`);
+        }
+        countdownSeconds = seconds;
+      }
+      // A second arm while counting keeps the running countdown: the only way
+      // to a different length is disarm first, and that cancels cleanly.
+      if (phase === 'counting') return status();
+      armed = true;
+      fired = false;
+      failures = 0;
+      reason = '';
+      phase = 'idle';
+      evaluate();
+      return status();
+    },
+
+    disarm(): PowerOffStatus {
+      if (phase === 'counting' || issued) {
+        cancelCountdown('user');
+      } else {
+        armed = false;
+        if (phase !== 'done') phase = 'idle';
+        reason = 'user';
+      }
+      return status();
+    },
+
+    status,
+
+    abortOnQuit,
+
+    dispose(): void {
+      unsubscribe();
+      abortOnQuit();
+    },
+  };
+}

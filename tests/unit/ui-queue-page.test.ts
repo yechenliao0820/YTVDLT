@@ -247,6 +247,9 @@ beforeAll(async () => {
   // P6 (D-314)：live-only 组件装载器（含全部挂载状态）在页面之前装载（与
   // index.html 同序），挂独立顶层全局 YTVDLTQueueModuleLoader。
   await loadUiModule('pages/queue/queue-module-loader.js', globals);
+  // D-324: the power-off control loads between the loaders and the page,
+  // exactly like index.html (queue.js boot asserts the factory exists).
+  await loadUiModule('pages/queue/queue-power-off.js', globals);
   await loadUiModule('pages/queue/queue.js', globals);
   queue = win().YTVDLTQueue;
   harnessBridge = win().ytvdltBridge;

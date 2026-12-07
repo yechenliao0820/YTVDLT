@@ -44,6 +44,11 @@ const sources = {
   // P6 (D-314): the live-only component loaders load immediately before the
   // page — same order as index.html.
   loader: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-module-loader.js'), 'utf8'),
+  // D-324: the power-off control loads between the loaders and the page —
+  // same order as index.html (queue.js boot asserts this order). It installs
+  // nothing here: the harness registers no `#queue-tools` anchor, and install()
+  // is a no-op without a bridge anyway.
+  powerOff: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue-power-off.js'), 'utf8'),
   queue: readFileSync(join(UI_SRC, 'pages', 'queue', 'queue.js'), 'utf8'),
 };
 
@@ -246,6 +251,9 @@ export function harness(options: {
   // this order).
   new Function('window', sources.download)(sandbox);
   new Function('window', sources.loader)(sandbox);
+  // D-324: the power-off control between the loaders and the page, exactly
+  // like index.html — queue.js asserts the factory exists at boot.
+  new Function('window', sources.powerOff)(sandbox);
 
   if (options.live === true) {
     sandbox.ytvdltBridge = {

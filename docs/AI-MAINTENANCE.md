@@ -123,7 +123,7 @@ ui（零依赖） ← preload ← apps/desktop
 
 | 要加的东西 | 写到哪 | 不要写回 |
 |---|---|---|
-| M5 新通道的 handler 体 | 按域进 `m5-{task,site,settings}-handlers.ts`；下载域已再拆（S2 D-314）：`DOWNLOAD_START` → `m5-download-start.ts`、TXT 对 → `m5-txt-handlers.ts`、播放列表三通道 → `m5-playlist-handlers.ts`，共享枚举/读取器在 `m5-download-shared.ts` | `m5-channels.ts`（组合根只做类型 + 合并 + 共享闭包） |
+| M5 新通道的 handler 体 | 按域进 `m5-{task,site,settings}-handlers.ts`；下载域已再拆（S2 D-314）：`DOWNLOAD_START` → `m5-download-start.ts`、TXT 对 → `m5-txt-handlers.ts`、播放列表三通道 → `m5-playlist-handlers.ts`，共享枚举/读取器在 `m5-download-shared.ts`；D-324 起电源域独立成 `m5-power-off-handlers.ts`，组合根按第五域合并（`POWER_OFF_STATUS` / `POWER_OFF_ARM`） | `m5-channels.ts`（组合根只做类型 + 合并 + 共享闭包） |
 | 通道名 / payload 白名单 / DTO 投影 / 入参校验 | `m5-contracts.ts`（通道名本体仍只能改 `shared/src/ipc.ts`，append-only） | 组合根或各域文件 |
 | 预检 controller、取消/状态通道、进度映射 | `m5-channels.ts` 的 **D-160 共享闭包（唯一实例）** | 任何域文件；**禁止**新建第二个 scopes registry |
 | M4 下载入队（defaults 装配 / 格式折叠 / 路径助手 / 三条 intake） | defaults：`m4-defaults.ts::readDefaults`（D-254/D-279 拒绝错误族同文件）；格式：`m4-format.ts::applyFormatChoice`；路径：`m4-paths.ts::resolveTempDirFor` / `withExpandedPaths` / `resolveAria2cPath`；intake：`m4-intake-{single,playlist,txt}.ts`（共享只读 `M4IntakeContext`——readDefaults 唯一 config 读点、single/TXT 序列经 `nextSharedSeq`、playlistSeq 留模块域；P6 D-302/D-303） | `m4-host.ts`（组装根 + 旧导出再导出，不许回填）；绕过 `M4IntakeContext` 各自读 config；intake 内重建无痕等待或复制拒绝文案 |

@@ -179,6 +179,9 @@ export const M5_ASSERTIONS = [
   // 清理拒绝仍结算并退出；electron-entry 接线源码钉点（旧无条件 return 不再存在）。
   // 预算语义一字未动：门闩不加任何新计时器，只把退出推迟到既有有界清理结算。
   { id: 'A-D257', layer: 'L1', subject: '第二次退出请求不再绕过硬清理窗口（D-257）：installShutdownQuitGate 在清理 promise 在飞时对一切再次 before-quit preventDefault 并挂起、多次重复请求合并为一次结算恢复（幂等）、清理自身末尾 quit 前置位 cleanupSettled 照常放行（无 quit 死循环）、结算后的再次 quit 立即放行且清理不重启、无任务时立即结算照常退出、清理拒绝仍结算并退出且不产生未处理拒绝；electron-entry 接线钉点：旧 if (cleanupStarted) return 直通不再存在，cancelRunningTasksForShutdown 与 3 s 无痕 race 保留在门闩内的清理体中', tests: ['shutdown-quit-gate'], needs: ['vitest'], evidence: ['reports/vitest-results.json::shutdown-quit-gate.test.ts', 'apps/desktop/src/main/shutdown-quit-gate.ts::installShutdownQuitGate', 'apps/desktop/src/main/electron-entry.ts::before-quit', 'docs/DECISIONS.md::D-257'] },
+  // D-324 · 命令模板就地编辑 + 队列完成后自动关机（Windows）。断言看的是真实
+  // vitest 计数：三个新测试文件任一失败/被跳过，这条就红。
+  { id: 'A-D324', layer: 'L1', subject: '命令模板就地编辑（save 带 id 走 update，取消不落盘，编辑中删除先退出编辑态，unknown-id/白名单拒绝给人话）与 Windows「本次队列全部完成后自动关机」（内存态一次性 arm、空队列不触发、pending/Error/Canceled 阻断、倒计时中新任务与 will-quit 发 shutdown /a、argv 主进程拼装、秒数白名单、非 Windows supported:false，UI live-only 不碰冻结基线）', tests: ['power-off-service', 'power-off-ipc', 'ui-power-off', 'ui-settings-page'], needs: ['vitest'], evidence: ['reports/vitest-results.json::power-off-service.test.ts,power-off-ipc.test.ts,ui-power-off.test.ts,ui-settings-page.test.ts', 'apps/desktop/src/main/power-off-service.ts', 'apps/desktop/src/main/m5-power-off-handlers.ts', 'packages/ui/src/pages/settings/panels/template-panel.js', 'packages/ui/src/pages/queue/queue-power-off.js', 'docs/DECISIONS.md::D-324'] },
 ];
 
 /** M5 e2e cases that must exist and pass for the visual assertions. */

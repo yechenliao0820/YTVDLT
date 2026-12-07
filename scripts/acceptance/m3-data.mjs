@@ -250,6 +250,12 @@ export const M3_TEST_FILE_MAP = {
   'progress-pending-limit.test.ts': ['A-D153'],
   'precheck-cancel.test.ts': ['A-D156', 'A-D160'],
   'precheck-cancel-ui.test.ts': ['A-D156', 'A-D160'],
+  // D-324 · 命令模板就地编辑 + Windows 队列完成后自动关机。三个新测试文件
+  // 各挂同一条真断言（状态仍由 findTestCount 对 vitest 结果计数，任一文件
+  // 失败或被跳过，A-D324 就会红）。
+  'power-off-service.test.ts': ['A-D324'],
+  'power-off-ipc.test.ts': ['A-D324'],
+  'ui-power-off.test.ts': ['A-D324'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */

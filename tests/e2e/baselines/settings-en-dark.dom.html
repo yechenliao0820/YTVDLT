@@ -251,7 +251,7 @@
             <label class="check"><input type="checkbox" id="settings-engine-auto"><span data-i18n="settings.engine.autocheck" data-fit="">Check on startup</span></label>
             <span class="spacer"></span>
             <button type="button" id="settings-engine-check" data-i18n="settings.engine.check" data-fit="">Check for updates</button>
-            <button type="button" id="settings-engine-update" class="primary" data-action="engine-update" data-i18n="settings.engine.update" data-fit="" disabled="">Update now</button>
+            <button type="button" id="settings-engine-update" class="primary" data-action="engine-update" data-i18n="settings.engine.update" data-fit="">Update now</button>
           </div>
           <p class="note" id="settings-components" data-component-state="offline">Offline: main process not connected</p>
         </div>
@@ -455,6 +455,8 @@ use, modify or replace those components under their own licenses.</pre>
       </div>
       <div class="row">
         <button type="button" id="settings-template-save" class="primary" data-i18n="settings.templates.save" data-fit="">Save template</button>
+        <button type="button" id="settings-template-cancel" data-i18n="settings.templates.cancelEdit" data-fit="" style="display:none">Cancel edit</button>
+        <span class="note" id="settings-template-editing" style="display:none"></span>
         <span class="spacer"></span>
         <span class="note" id="settings-template-note">Not available in this build.</span>
       </div>
@@ -475,6 +477,7 @@ use, modify or replace those components under their own licenses.</pre>
 <script src="./panels/cache-panel.js"></script>
 <script src="./panels/template-panel.js"></script>
 <script src="./panels/paths-panel.js"></script>
+<script src="./panels/engine-update-view.js"></script>
 <script src="./panels/engine-panel.js"></script>
 <script src="./settings.js"></script>
 <script src="../../about/about.js"></script>

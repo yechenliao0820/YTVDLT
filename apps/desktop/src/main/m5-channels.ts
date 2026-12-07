@@ -49,7 +49,16 @@ import { createDownloadHandlers } from './m5-download-handlers.js';
 import { createSettingsHandlers } from './m5-settings-handlers.js';
 import { createSiteHandlers } from './m5-site-handlers.js';
 import { createTaskHandlers } from './m5-task-handlers.js';
+import { createPowerOffHandlers } from './m5-power-off-handlers.js';
+import type { PowerOffService } from './power-off-service.js';
 export { readPaths } from './m5-settings-handlers.js';
+/**
+ * D-324: the Windows shutdown surface the two power-off channels drive.
+ * Optional in `M5ChannelDeps` — a build without it answers `supported:false`
+ * and must not pretend to arm anything.
+ */
+export type PowerOffPort = PowerOffService;
+export type { PowerOffStatus } from './power-off-service.js';
 
 /** Minimal slice of the queue this layer needs (tests inject a fake). */
 export interface TaskListPort {
@@ -304,6 +313,12 @@ export interface M5ChannelDeps {
   readonly taskDetail: TaskDetailPort;
   readonly templates: CommandTemplateStore;
   readonly config: IConfigStore;
+  /**
+   * D-324: "shut down when this queue finishes". Absent = the two channels
+   * answer `supported:false` (unit harnesses, non-Windows builds) instead of
+   * silently accepting an arm that nothing will honour.
+   */
+  readonly powerOff?: PowerOffPort;
   readonly systemAppearance: SystemAppearancePort;
   /** D-166: absent on non-Windows / test builds; SETTINGS_SET then refuses. */
   readonly systemStartup?: ISystemStartupPort;
@@ -551,6 +566,9 @@ export function createM5Handlers(deps: M5ChannelDeps): M5HandlerMap {
   for (const [channel, handler] of createDownloadHandlers(ctx)) handlers.set(channel, handler);
   for (const [channel, handler] of createSiteHandlers(ctx)) handlers.set(channel, handler);
   for (const [channel, handler] of createSettingsHandlers(ctx)) handlers.set(channel, handler);
+  // D-324: the fifth domain — Windows power-off. Same rule as the other four:
+  // registered only through this root, so no domain can bypass the gateway.
+  for (const [channel, handler] of createPowerOffHandlers(deps)) handlers.set(channel, handler);
 
   return handlers;
 }

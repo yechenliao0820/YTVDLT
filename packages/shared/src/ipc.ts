@@ -126,6 +126,19 @@ export const IPC_CHANNELS = {
   // permission handlers — the same "main owns the clipboard" rule the shell
   // already states for paste prefill (A-4.1-02).
   CLIPBOARD_WRITE: 'ytvdlt:clipboard:write',
+  // D-324 (append-only): "shut the machine down when this queue finishes".
+  // Two channels on purpose, and neither carries an operating-system command:
+  //   STATUS takes NO payload — a pure memory read the queue page polls (same
+  //          polling rule as APP_UPDATE_STATUS / COMPONENT_STATUS: no push).
+  //   ARM    takes `{armed, seconds?}` only. `seconds` is bounded to the
+  //          POWER_OFF_SECONDS allowlist inside the main process, so the
+  //          renderer can pick a countdown length but can never name a delay
+  //          of its own invention, let alone a shell command or an argument.
+  // Windows-only by construction: the service reports `supported:false` on
+  // every other platform and ARM refuses there (no osascript / systemctl path
+  // exists at all).
+  POWER_OFF_STATUS: 'ytvdlt:powerOff:status',
+  POWER_OFF_ARM: 'ytvdlt:powerOff:arm',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
