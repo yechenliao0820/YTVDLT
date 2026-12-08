@@ -269,6 +269,14 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     isPending: (taskId: string) => m4.task.queue.isPending?.(taskId) === true,
   };
 
+  // D-327: the download-control panel edits the RUNNING slot limit. `get` is
+  // the queue's own getter (not the `general.concurrency` mirror) and `set`
+  // returns the clamped value it applied, so the renderer never re-derives 1..8.
+  const queueControl = {
+    get: (): number => m4.task.queue.concurrency,
+    set: (value: number): number => m4.task.queue.setConcurrency(value),
+  };
+
   // Live playlist probe: the real yt-dlp engine, an opaque UUID ticket and the
   // same 5-minute / single-use / URL-bound cache contract as subtitle preview.
   const playlistPreview = new PlaylistPreviewService({
@@ -335,6 +343,8 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
 
   const handlers = createM5Handlers({
     queue,
+    // D-327: the live slot limit behind DOWNLOAD_CONTROL_GET/SET.
+    queueControl,
     taskDetail: detailPort(m4),
     templates: m4.commandTemplates,
     config: m4.task.config,

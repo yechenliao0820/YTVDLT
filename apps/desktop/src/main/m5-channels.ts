@@ -50,6 +50,7 @@ import { createSettingsHandlers } from './m5-settings-handlers.js';
 import { createSiteHandlers } from './m5-site-handlers.js';
 import { createTaskHandlers } from './m5-task-handlers.js';
 import { createPowerOffHandlers } from './m5-power-off-handlers.js';
+import { createDownloadControlHandlers } from './m5-download-control-handlers.js';
 import type { PowerOffService } from './power-off-service.js';
 export { readPaths } from './m5-settings-handlers.js';
 /**
@@ -394,6 +395,21 @@ export interface M5ChannelDeps {
    * text was copied. Same `ClipboardPort` the TASK_ACTION copy actions use.
    */
   readonly clipboard?: ClipboardPort;
+  /**
+   * D-327: the LIVE queue slot limit behind the download-control panel.
+   *
+   * `get()` must answer the running limit (TaskQueue.concurrency), never the
+   * `general.concurrency` mirror: the config can be edited elsewhere / restored
+   * from an old file, and the panel would then show a number the queue is not
+   * honouring. `set()` applies the new limit and returns the CLAMPED value the
+   * queue actually uses, so the renderer never has to re-derive 1..8.
+   *
+   * Optional on purpose: unit harnesses and headless builds assemble deps
+   * without a queue. Absent = SET still writes `general.concurrency` but
+   * answers `concurrencyApplied:false`, and the panel says "restart to apply"
+   * instead of pretending a running queue changed.
+   */
+  readonly queueControl?: { get(): number; set(n: number): number };
 }
 
 /** D-114: what `APP_INFO` answers. `version` is `''` when it is unknown. */
@@ -569,6 +585,9 @@ export function createM5Handlers(deps: M5ChannelDeps): M5HandlerMap {
   // D-324: the fifth domain — Windows power-off. Same rule as the other four:
   // registered only through this root, so no domain can bypass the gateway.
   for (const [channel, handler] of createPowerOffHandlers(deps)) handlers.set(channel, handler);
+  // D-327: the download-control surface (rate / concurrency / fragments /
+  // IPv4-only). Same composition rule: only this root registers domains.
+  for (const [channel, handler] of createDownloadControlHandlers(ctx)) handlers.set(channel, handler);
 
   return handlers;
 }

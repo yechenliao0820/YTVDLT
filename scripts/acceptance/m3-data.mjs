@@ -256,6 +256,11 @@ export const M3_TEST_FILE_MAP = {
   'power-off-service.test.ts': ['A-D324'],
   'power-off-ipc.test.ts': ['A-D324'],
   'ui-power-off.test.ts': ['A-D324'],
+  // D-327 · download-control panel. Two new files: the backend DTO/validation
+  // surface and the panel's DOM/save flow. Both hang off the one assertion, so
+  // either file failing (or being skipped) turns A-D327 red.
+  'download-control-ipc.test.ts': ['A-D327'],
+  'ui-download-panel.test.ts': ['A-D327'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */

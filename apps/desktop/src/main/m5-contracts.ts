@@ -141,6 +141,14 @@ const PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
   // command, no argv, no free-form delay ever reaches this channel.
   [IPC_CHANNELS.POWER_OFF_STATUS]: [],
   [IPC_CHANNELS.POWER_OFF_ARM]: ['armed', 'seconds'],
+  // D-327: GET takes NOTHING (a pure read of the running queue + config), and
+  // SET takes exactly the four control values. `concurrency` is the queue slot
+  // limit, not a task id; no path, argv, proxy or cookie field exists here —
+  // the network domain's sensitive keys stay unreachable by construction.
+  [IPC_CHANNELS.DOWNLOAD_CONTROL_GET]: [],
+  [IPC_CHANNELS.DOWNLOAD_CONTROL_SET]: [
+    'maxRate', 'concurrency', 'concurrentFragments', 'ipv4Only',
+  ],
 };
 
 export function validateM5Payload(channel: string, payload: unknown): Record<string, unknown> {
@@ -358,6 +366,11 @@ export const M5_CHANNELS: readonly string[] = [
   // command nor choose an arbitrary delay.
   IPC_CHANNELS.POWER_OFF_STATUS,
   IPC_CHANNELS.POWER_OFF_ARM,
+  // D-327 (append-only): the download-control panel. Four values the engine
+  // already consumes (`-r`, `--concurrent-fragments`, `-4`) plus the queue's
+  // live slot limit; the handler layer owns the clamping.
+  IPC_CHANNELS.DOWNLOAD_CONTROL_GET,
+  IPC_CHANNELS.DOWNLOAD_CONTROL_SET,
 ];
 
 /** Longest URL the preview endpoint will look at (matches the service). */

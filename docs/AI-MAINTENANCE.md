@@ -123,7 +123,7 @@ ui（零依赖） ← preload ← apps/desktop
 
 | 要加的东西 | 写到哪 | 不要写回 |
 |---|---|---|
-| M5 新通道的 handler 体 | 按域进 `m5-{task,site,settings}-handlers.ts`；下载域已再拆（S2 D-314）：`DOWNLOAD_START` → `m5-download-start.ts`、TXT 对 → `m5-txt-handlers.ts`、播放列表三通道 → `m5-playlist-handlers.ts`，共享枚举/读取器在 `m5-download-shared.ts`；D-324 起电源域独立成 `m5-power-off-handlers.ts`，组合根按第五域合并（`POWER_OFF_STATUS` / `POWER_OFF_ARM`） | `m5-channels.ts`（组合根只做类型 + 合并 + 共享闭包） |
+| M5 新通道的 handler 体 | 按域进 `m5-{task,site,settings}-handlers.ts`；下载域已再拆（S2 D-314）：`DOWNLOAD_START` → `m5-download-start.ts`、TXT 对 → `m5-txt-handlers.ts`、播放列表三通道 → `m5-playlist-handlers.ts`，共享枚举/读取器在 `m5-download-shared.ts`；D-324 起电源域独立成 `m5-power-off-handlers.ts`，组合根按第五域合并（`POWER_OFF_STATUS` / `POWER_OFF_ARM`）；D-327 起下载控制域独立成 `m5-download-control-handlers.ts`（`DOWNLOAD_CONTROL_GET` / `SET`），组合根按第六域合并 | `m5-channels.ts`（组合根只做类型 + 合并 + 共享闭包） |
 | 通道名 / payload 白名单 / DTO 投影 / 入参校验 | `m5-contracts.ts`（通道名本体仍只能改 `shared/src/ipc.ts`，append-only） | 组合根或各域文件 |
 | 预检 controller、取消/状态通道、进度映射 | `m5-channels.ts` 的 **D-160 共享闭包（唯一实例）** | 任何域文件；**禁止**新建第二个 scopes registry |
 | M4 下载入队（defaults 装配 / 格式折叠 / 路径助手 / 三条 intake） | defaults：`m4-defaults.ts::readDefaults`（D-254/D-279 拒绝错误族同文件）；格式：`m4-format.ts::applyFormatChoice`；路径：`m4-paths.ts::resolveTempDirFor` / `withExpandedPaths` / `resolveAria2cPath`；intake：`m4-intake-{single,playlist,txt}.ts`（共享只读 `M4IntakeContext`——readDefaults 唯一 config 读点、single/TXT 序列经 `nextSharedSeq`、playlistSeq 留模块域；P6 D-302/D-303） | `m4-host.ts`（组装根 + 旧导出再导出，不许回填）；绕过 `M4IntakeContext` 各自读 config；intake 内重建无痕等待或复制拒绝文案 |
@@ -191,7 +191,7 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 | 窗口、托盘、单实例、菜单跳转、关闭清理（close→托盘唯一拦截点：`trayReady && !quitting` 才 `preventDefault()+hide()`，退出路径一律放行） | `apps/desktop/src/main/bootstrap.ts`；**真退出还要收在跑下载（D-247）**：`startup/shutdown.ts::before-quit`（P7 D-305 起，electron-entry 经 `installShutdownPipeline` 接线）首段调 `shutdown-cancel.ts::cancelRunningTasksForShutdown`（活跃槽位 + FIFO 排队，复用 `queue.cancel()`；**D-255：双证据同一 5 s 预算**——全部 cancel promise settle **且** `activeTaskIds` 清空，排队任务的快照写不再发出即忘，报告带逐任务四态 outcome（`confirmed` / `kill-unconfirmed` / `persist-failed` / `unsettled`），electron-entry 日志把写失败/未确认升为 WARN，到期放行绝不挂起退出，管线日志经 electron-entry 的 `forwardLog` seam 把写失败/未确认升为 WARN）；**Windows「退出」菜单项不再挂 `Alt+F4`**（`app-menu.ts`，快捷键回归 WM_CLOSE → close → 托盘），macOS 保留 `Cmd+Q`；**D-257：清理窗口内的再次 quit 由 `shutdown-quit-gate.ts::installShutdownQuitGate` 挂起合并、清理结算后自动恢复退出，不再直通截断硬清理**（窗口内 Alt+F4/点 X → `window-all-closed → app.quit()` 不再短路 D-255 快照等待与 3 s 无痕清理；门闩零新计时器，结算放行无死循环） |
 | **session 权限门（deny-all 的生产接线）** | 处理器在 `main/bootstrap.ts`（两个 `setPermission*Handler`），**生产接线点在 `main/electron-entry.ts::electronSurface()`**——surface 不给 `session` 键，可选链就静默跳过（单测假对象正是靠这点兼容）；语义单测 `tests/unit/session-permission-gate.test.ts` + `scripts/acceptance.mjs` A-D198。D-198 |
 | 生产依赖装配、回收站删除、无痕清理、真实入口 | `apps/desktop/src/main/electron-entry.ts`（P7 D-304/D-305 后只留组合根 + 旧导出再导出）+ `startup/environment.ts`（启动环境）/ `startup/host.ts`（createHost 装配）/ `startup/shutdown.ts`（退出管线）/ `main.ts` |
-| IPC 通道白名单、payload 校验、DTO、设置读写 | 组合根 `apps/desktop/src/main/m5-channels.ts`（类型 + `M5ChannelDeps` + D-160 共享预检闭包 + 四域合并）；白名单/DTO 在 `m5-contracts.ts`；四域 handler 在 `m5-{task,site,settings}-handlers.ts` + 下载域的四个文件（`m5-download-handlers.ts` 只做组装根 → `m5-download-start.ts` / `m5-txt-handlers.ts` / `m5-playlist-handlers.ts`，共享枚举与读取器在 `m5-download-shared.ts`）（**禁止绕过组合根注册**）；装配在 `m5-host.ts` / `m4-host.ts` |
+| IPC 通道白名单、payload 校验、DTO、设置读写 | 组合根 `apps/desktop/src/main/m5-channels.ts`（类型 + `M5ChannelDeps` + D-160 共享预检闭包 + 六域合并）；白名单/DTO 在 `m5-contracts.ts`；各域 handler 在 `m5-{task,site,settings,power-off,download-control}-handlers.ts` + 下载域的四个文件（`m5-download-handlers.ts` 只做组装根 → `m5-download-start.ts` / `m5-txt-handlers.ts` / `m5-playlist-handlers.ts`，共享枚举与读取器在 `m5-download-shared.ts`）（**禁止绕过组合根注册**）；装配在 `m5-host.ts` / `m4-host.ts` |
 | 粘贴入队、格式选择落到下载请求 | `m5-download-start.ts::DOWNLOAD_START`（经组合根 `m5-channels.ts`）→ `m4-format.ts::applyFormatChoice` → `m4-intake-single.ts::enqueueSingle` |
 | 下载计划、清晰度、音频码率、私有模式 | `packages/core/src/decision/download-plan.ts`、`config-store/defaults.ts`；**无痕路由只在入口做一次**（`m4-defaults.ts::readDefaults` 展开私有目录写入 `request.paths`，D-229），`buildOutputDir` 不再按 `privateMode` 换根——纯计划器绝不产出 `%VAR%`（D-79 推论）；**D-254：展开失败 fail-closed**——`%LOCALAPPDATA%` 缺失（或注入展开器不认识令牌）时 `readDefaults` 抛 `PRIVATE_DIR_UNRESOLVABLE`（判定在 `core/src/path-resolver/path-resolver.ts::hasUnresolvedEnvToken`），三条 intake 整批拒绝；清理规则在 `core/src/task-queue/private-cleanup.ts`（D-232）；**D-240：无痕行永不进 `tasks.json`**（`snapshot-projection.ts::persistableRecords` 在取指纹前过滤，`restore()` 另丢弃旧文件里的无痕行）——隐私由写边界保证，不依赖关窗清理真的跑到；**D-275：分类目录（`subdirByExtractor` / `subdirByPlaylist`）的子目录层只进 `-o` 模板前缀（`path-resolver.ts::categorizedTemplatePrefix`），`-P` 恒为根、绝不携带 `%(…)` token**（`-P` 不做模板字段替换，见 §9 坑 46）；playlist 层带相对默认 `%(playlist|.)s`——单视频塌缩该层、绝不出 `NA` 目录，也绝不让模板以 `/` 开头（D-290，§9 坑 48）；分类开关开启时 `withCopySuffix` 的树扫描同样触发（触发条件 = 模板含分隔符 **或** 开关开启） |
 | **下载中间文件（`.part` / `.part-FragN.part` / `.ytdl`）落在哪** | `core/src/path-resolver/volume.ts::resolveDownloadTempDir`（同卷才用私有 work 目录，否则 `<outputDir>/.ytvdlt-incomplete/<taskId>`）→ `main/m4-paths.ts::resolveTempDirFor`（写进 `request.paths.tempDir`）→ `engine-ytdlp/src/argv-builder-download.ts`（`-P temp:`）+ `yt-dlp-engine.ts`（cwd、manifest、成功后 `rmdir` 空目录） |
@@ -213,6 +213,7 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 | **队列封面缩略图** | `main/thumbnail-cache.ts`、`main/m5-channels.ts::ThumbnailPort`、`queue.js::thumbNode`；**D-250：封面 URL 先经 `main/thumbnail-url.ts::upgradeThumbnailUrl` 升级 scheme（`http://` → `https://`，在缓存键之前归一）再过 D-137 的 https-only 门——B 站等返回纯 http 封面的站点不再被判「无封面」** |
 | **封面缓存清理（占用 / 自动清理 / 立即清理）** | `core/src/thumbnail-cache-policy/`（纯策略）→ `main/thumbnail-cache.ts`（`index.json` / `status()` / `prune()`）→ `main/m5-task-handlers.ts::THUMBNAIL_CACHE`（经组合根 `m5-channels.ts`）→ `ui/src/pages/settings/panels/cache-panel.js::installCacheControls()`（P2 D-297 前在 settings.js）；配置在 `advanced.autoCleanThumbnailCache` / `thumbnailCacheMaxBytes` / `MaxFiles` / `MaxAgeDays`；**D-252：无痕关窗定向回收**——`clearPrivateHistory` → `purgePrivateRecords`（removed ids）→ `thumbnail-cache.ts::purgeCovers`（独占判定在 `private-cleanup.ts::coverNamesOwnedOnlyBy`；先落 `purgePending` 标记再走同一 trash 守卫当场回收；标记条目下次 prune **无视 autoClean 开关**回收，共享封面与在跑任务永不碰）；**D-258：删除时刻复核**（逐文件删前重读 index taskIds ∪ `byTask` ∪ 新鲜 `liveTaskIds()`，名单外引用/活引用一律放行计 `keptReferenced`；`forget()` 登记 forgotten 集，attach 遇 forgotten id 不清标记不复活引用；标记写失败跳过删除如实记账；单次回收受 `pruneBatch` 上限约束超出留标记；报告五字段 `marked === removed+failed+keptReferenced+deferred` 恒等）；**D-267：写时预标记**——`ensure()` 加 `privateCover` 选项（唯一调用点 `startup/host.ts::ensureCover` 传 `record.privateMode`，P7 D-305 前在 electron-entry.ts），无痕封面写入 index 即带 `purgePending` + 粘性旗标 `purgeSticky`，崩溃/断电后 boot prune 无视 autoClean 开关回收；关窗标记（D-252）语义逐字不动、仅预标记粘性，core 策略零改动；**D-269：陈旧引用折扣 + 单删当场回收**——`coverNamesOwnedOnlyBy` 加可选 `liveIds`（元素 ∈ ownerIds 或 ∉ liveIds 才放行，live 缺省保持旧语义），D-258 复查改「任何活引用一律拦」；TASK_ACTION remove 对 privateMode 记录成功后调 `purgeCovers([id])`（ThumbnailPort 可选 `purgeCovers?`）——同一视频以前下载留下的陈旧 id 不再永久拦截关窗回收 |
 | **下载位置（视频 / 音频目录）** | `ui/src/pages/settings/*`（`#section-paths`）→ `main/m5-settings-handlers.ts::PATH_ACTION`（经组合根 `m5-channels.ts`）→ `core/config-store/defaults.ts::DEFAULT_PATH_TOKENS`；原生对话框在 `main/adapters/path-picker.ts` |
+| **下载控制（限速 / 同时下载数 / 分片并发 / 仅 IPv4）** | `ui/src/pages/settings/panels/download-panel.js`（`#section-download`，动态建 DOM，必须在 `installSectionNav()` 之前安装）→ `main/m5-download-control-handlers.ts::DOWNLOAD_CONTROL_GET/SET`（经组合根 `m5-channels.ts`；DTO 只六字段，不读整域）→ `network.maxRate` / `network.concurrentFragments` / `network.ipv4Only` / `general.concurrency`；`concurrency` 的运行时半边经 `M5ChannelDeps.queueControl`（`m5-host.ts` 绑定真 `TaskQueue.concurrency` / `setConcurrency`）。**不要**改成走 `CONFIG_GET`（`network` 域含 `proxy`/`cookiesFile`，D-168 拒绝）或加第二个写入口。D-327 |
 | **开机自启开关（注册表真值 / 回落 / 对账）** | `main/adapters/win-startup.ts`（apply / read；read 只认「确认缺席=false」，真失败抛错）→ `main/m5-settings-handlers.ts::readAutostart`（注册表为准；端口缺席或读失败回落 config 且**不对账**；确认不一致 best-effort 回写镜像，失败只影响显示）→ `ui/src/pages/settings/settings.js`（快照回调重绘复选框，live-only）。D-177 / D-178 |
 | **日志页「复制日志」（主进程剪贴板通道）** | `shared/src/ipc.ts::CLIPBOARD_WRITE`（append-only）→ `main/m5-settings-handlers.ts::CLIPBOARD_WRITE`（白名单 `m5-contracts.ts::PAYLOAD_KEYS` 只放 `text`、上限 1,000,000 UTF-16、`ClipboardPort` 写入、回 `{ok}` + 稳定码）→ `ui/src/pages/task-log/task-log.js::copyLog`（bridge 失败写 i18n 句子到既有 `#ytvdlt-output`；无 bridge 静态预览回退 navigator.clipboard）。渲染层直调 `navigator.clipboard.writeText` 在打包版会被 D-170 全拒 permission handler 静默拦截。D-178 |
 | **设置页分区目录 + 滚动联动** | `ui/src/pages/settings/index.html`（`.settings-shell` / `.settings-nav` / `.settings-scroll`）、`settings.js::installSectionNav()` |
@@ -287,6 +288,7 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 | **「下载并安装」看不到下载进度** | ① 设置页刷新定时器是否只认 `phase`——`download` 要等整包下载完才 resolve，期间 `data-update-state` 恒为 `available`，条件自锁 ② 弹窗轮询间隔（下载中应为 0.8 s）③ 缓存命中会直接跳 `ready`，本来就没有进度 | 用「phase 决定要不要去读 phase」就是自锁；`appBusy` 才是 action 未返回期间的唯一信号 | 再查 `onProgress` 是否更新 `downloadedBytes`、`totalBytes` 是否为 null（百分比会恒 0） |
 | **设置页选目录被拒「所选目录是盘符根或共享根…」** | ① 这不是 bug，是 D-211 有意拒绝——选其中的具体文件夹即可 | 盘符根/裸 UNC 共享根会让产物封链门把每个下载判越界（旧行为：配置照写、下载全败、报错误导） | 若确需整盘做下载目录，属产品决策变更：先在 `DECISIONS.md` 立新决策，再动 `isSpecificRoot` 语义 |
 | **L2 集成验收（真实 yt-dlp）大面积 502 / 进度超时假红** | ① 系统代理是否开着（`ProxyEnable` / Clash 类工具）② 把失败用例隔离复跑是否全绿 | 代理把发往 127.0.0.1 测试服务器的请求转发出去再吃 502，是环境不是代码（原理见 §9 坑 45） | 给验收进程套 env 直连重跑（坑 45）；**不要动用户的系统代理设置** |
+| **PR 的 CI 红了，可本地全绿** | ① 先看**失败步骤号**：第 6 步 `verify:quick` 之后就 fail-fast，后面 8 步根本没跑 ② 门禁基准不同（本地 `HEAD` / CI `FROZEN_BASE`）③ `check-runtime` 的滚动资产（ffmpeg）是否上游又重传 ④ 覆盖率棘轮是否被新增文件拖低（按组算，本地全量全绿也看不出来） | 这四类**不改一行代码也会红**，且本地一律看不到——基准不同、输入是当场下载的、比例是全局的（原理见 §9 坑 56/57） | 拉该 run 的日志（`GET /repos/<o>/<r>/actions/runs/<id>/logs`，本机无 `gh`，token 用 `git credential fill` 取）；**不要**为变绿放宽门禁或下调基线 |
 
 ---
 
@@ -365,6 +367,20 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 8. docs/DECISIONS.md 追加 D-xx；发版另在 CHANGELOG.md 加一行。**新增测试文件必须在 `scripts/acceptance.mjs` 补语义相关的真断言（A-Dxxx）并登记 `M3_TEST_FILE_MAP`**——漏登记会让 `M5-GATE-file-coverage` 变红，且过期验收报告会掩盖缺口（D-188 教训）
 9. 回复末尾输出「修改文件清单」（§0 格式）
 ```
+
+**⑤b 推 PR 之前：补跑「只有 CI 才有」的三项**（本地 `verify:quick` 的基准与输入和 runner 不同，跑不出来；原理见 §9 坑 56/57）
+
+```bash
+# 1) 用 PR 的 base 提交当基准（不传 = 拿 HEAD 比自己，永远 PASS）
+FROZEN_BASE=$(git merge-base origin/main HEAD) node scripts/frozen-gate.mjs
+#     PowerShell: $env:FROZEN_BASE=(git merge-base origin/main HEAD); node scripts/frozen-gate.mjs
+# 2) 当场那份二进制与提交内清单是否互证（滚动资产会漂移，见坑 55）
+node scripts/check-runtime.mjs
+# 3) 覆盖率棘轮按组算，新增文件会把百分比拉下来；必须在 npm test 之后跑
+node scripts/check-coverage-ratchet.mjs
+```
+
+三项里任何一项红，PR 上**一定**红。**不要**通过放宽门禁、下调基线或删用例过关——那是把问题从 CI 挪进产品。
 
 | 改了什么 | 至少重跑 |
 |---|---|
@@ -481,7 +497,9 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 | `scripts/l3-smoke.mjs` | 打包应用在线烟测（CDP 驱动真实 IPC） |
 | `vitest.online.config.ts` / `npm run test:online` | **真实国际网**在线审计（D-132）：真播放列表探测 + 批量下载、真字幕内嵌。默认 `vitest.config.ts` 已排除 `tests/integration/online/**`，不显式运行不会联网；产物只落 `reports/l2-tmp/` |
 | `scripts/check-layering.mjs` | 分层依赖检查（core 不许 import `node:*`） |
-| `scripts/frozen-gate.mjs` | 冻结门控（`request.ts` 逐字节、package.json 白名单） |
+| `scripts/frozen-gate.mjs` | 冻结门控（`request.ts` 逐字节、`package.json` 白名单、lockfile 无依赖消失）。**推 PR 前用 `FROZEN_BASE=<PR base>` 跑**，否则基准退化成 `HEAD`，只能抓未提交改动（坑 56）。`version` 自 D-325 起只要求「纯 semver 且严格大于基准」，删除仍违规 |
+| `scripts/check-runtime.mjs` | 当场那份随包二进制 vs 提交内 `runtime-manifest.json` 逐文件 SHA-256 + 尺寸；CI 每 job 都跑，滚动资产（ffmpeg）上游重传即红（坑 55 / 58） |
+| `scripts/check-coverage-ratchet.mjs` | 覆盖率棘轮：**按组**（core / ui / engine…）比基线，单组最大跌幅 0.5pp，且不许出现 0% 新文件。新增源文件会拉低百分比，必须在 `npm test` 之后跑（坑 56） |
 | `scripts/local-gate.mjs` | P1 本地门禁编排：`--quick` / `--full` 串行跑 typecheck / build-desktop / 各门禁 / 全量测试 / 集成 / e2e，fail-fast，写 `reports/local-gate.json`；npm scripts `verify:quick` / `verify:full`（缺无头浏览器时 e2e 记 SKIP，不假装通过；D-296） |
 | `scripts/verify-artifact.mjs` | 单个媒体文件的产物校验 |
 | `reports/l3-probe/ui-drive.mjs` | 真机 UI 驱动（需 9222 端口） |
@@ -598,7 +616,17 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 54. **「打包时冻结的期望值」遇到「运行时可替换的二进制」时，期望值必须有一个可写的第二副本**（D-319）：`resources/runtime/runtime-manifest.json` 是打包产物，安装到 `C:\Program Files` 后不可写；而应用内引擎更新（D-94）会合法地换掉 `yt-dlp.exe`。只比对包内清单的启动自检（D-169）于是把每一次合法更新都判成 `HASH_MISMATCH`，用户每次启动都看到「runtime incomplete」，直到重装——而下载其实是好的。修法是**有效运行时状态**：换件成功后把 `{sha256,sizeBytes,version}` 写进可写 dataDir 的 `runtime-state.json`，自检用「包内清单 + 状态叠加」后再比对。三条不变式：叠加只作用于清单**已有**的路径（不能新增条目、不能改 `required`/`group`，否则真缺件能被洗掉）；状态缺失/损坏/异版本一律退回只用包内清单（fail closed）；状态写入失败**不得**让已经装好的引擎变成一次失败的更新。**新增任何「运行时替换随包文件」的能力，同一次改动里必须同时想清楚：下一个启动周期拿什么当期望值。**
 
-55. **打包取「上游最新」时，可复现性要用 lock 文件换回来**（D-322）：`fetch-runtime --latest` 让新装用户开箱即最新，代价是同一 commit 在不同日期产出不同包。所以每次解析出的确切版本必须落盘（`resources/runtime-lock.json`：tag / sha256 / size / source / fallback），历史构建才能按 lock 精确重抓。配三道闸：① 上游解析失败**回落钉住的 tag**（限流、断网、缺资产都不能让打包失败）；② 下载后必须过同 tag 的官方 `SHA2-256SUMS`；③ 落盘后跑 `--version` 冒烟，返回空即中止打包。**不要把「最新」写成「无条件 latest」**：没有回落和冒烟的动态版本，等于把上游的一次坏发布直接发给全体用户。
+55. **打包取「上游最新」时，可复现性要用 lock 文件换回来**（D-322）：`fetch-runtime --latest` 让新装用户开箱即最新，代价是同一 commit 在不同日期产出不同包。所以每次解析出的确切版本必须落盘（`resources/runtime-lock.json`：tag / sha256 / size / source / fallback），历史构建才能按 lock 精确重抓。配三道闸：① 上游解析失败**回落钉住的 tag**（限流、断网、缺资产都不能让打包失败）；② 下载后必须过同 tag 的官方 `SHA2-256SUMS`；③ 落盘后跑 `--version` 冒烟，返回空即中止打包。**不要把「最新」写成「无条件 latest」**：没有回落和冒烟的动态版本，等于把上游的一次坏发布直接发给全体用户。**已知缺口（D-326）**：ffmpeg 的 `releaseTag` 记的是 `latest/…` 滚动地址，所以这份 manifest 不能自证可复现——上游每次重传都会让 CI 的 `check-runtime` 红一次。正确方向是钉具体 autobuild tag（要改资产解析 + 加锁），在没做之前，**处置一律是重新 fetch + `--finalize` + 提交 manifest，绝不许把校验降级成「只查存在与尺寸」**。
+
+56. **本地门禁 ≠ CI 门禁：基准不同、输入不同、分母也不同**（D-325 / D-326 实测）：
+    - **基准**：`frozen-gate` 本地不传 `FROZEN_BASE` 时基准是 `HEAD`，比的是「工作树 vs 上次提交」，只能抓未提交改动；CI 传 PR base，比的是「这一整条分支相对 main 多了什么」。同一份树，本地 PASS、CI FAIL——0.3.4 的提版就是这样被判「改写了顶层字段 `version`」（该字段自 D-325 起只要求单调递增，详见 §8）。
+    - **输入**：`check-runtime` 校验的是**当场那份二进制**。本地是上次下载的、天然与 manifest 一致；CI 每个 job 重新 fetch 滚动资产，上游一重传就红（坑 55 的 CI 形态）。这跟代码质量无关，是时间性故障。
+    - **分母**：`check-coverage-ratchet` 按**组**比百分比，新增源文件会拉低整组（实测 `packages/ui/branches` 掉 0.55pp > 0.5pp 阈值），而 `npm test` 全绿根本显示不出来。
+    - 结论：**推 PR 之前**按 §7 ⑤b 把这三条按 CI 的方式各跑一遍。这三条红的 PR，一定是红的。
+
+57. **CI 是 fail-fast：一轮只暴露一个失败，「下一轮还红」不等于改坏了**（D-325 / D-326 实测）：第 6 步 `verify:quick` 一红，第 7–14 步全部 skipped，后面的问题连日志都没有。判断方法是比**失败步骤号**：编号相同 = 上一个根因没修对；编号变大 = 上一个已修好、下一个露出来了。取日志先调 `/actions/runs/<id>/jobs` 看哪个 step 结论非 `success`，再单独取该 run 的 logs zip，不要整包读。**不要**为了减少回合数去放宽门禁、下调覆盖率基线或删用例——那只是把问题从 CI 挪进产品。
+
+58. **别为了「发版提版」去动闸门或绕闸门**（D-325 之后仍然成立）：`frozen-gate` 的 R2 已经承认「发版必须改 `version`」——只要求纯 semver 且严格大于基准，删除仍违规，其它顶层字段仍逐字相同。所以遇到 version 被拒，先查是不是非法 semver、降级、重号，**不要去改其它顶层字段凑数、不要新增旁路环境变量、不要把 version 从比对里整体摘掉**。闸门的价值在于「它红的时候你信它」；为了过闸改闸，下一次真回归就没人信了。
 
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 

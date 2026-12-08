@@ -178,6 +178,8 @@ beforeAll(async () => {
   await loadUiModule('pages/settings/panels/template-panel.js', globals);
   await loadUiModule('pages/settings/panels/paths-panel.js', globals);
   await loadUiModule('pages/settings/panels/engine-panel.js', globals);
+  // D-327: the download-control panel — loaded before settings.js like the rest.
+  await loadUiModule('pages/settings/panels/download-panel.js', globals);
   await loadUiModule('pages/settings/settings.js', globals);
   settings = globals.attached.YTVDLTSettings;
   // SETTINGS_GET 快照故意挂起：先抓“注入兜底”下的 autostart 初值，再放行快照。
@@ -226,6 +228,16 @@ function bootReply(channel: string): unknown {
       return { ok: true, status: { bytes: 0, files: 0, reclaimableBytes: 0, enabled: false, maxBytes: 0 } };
     case 'ytvdlt:template:list':
       return { templates: [], rejectedAtLoad: [] };
+    // D-327: the download-control snapshot (GET answers four values + hints).
+    case 'ytvdlt:downloadControl:get':
+      return {
+        maxRateKBps: 0,
+        concurrency: 3,
+        concurrentFragments: 8,
+        ipv4Only: false,
+        aria2cConfigured: false,
+        limits: { maxRate: [0, 1000000], concurrency: [1, 8], fragments: [1, 8] },
+      };
     default:
       return {};
   }

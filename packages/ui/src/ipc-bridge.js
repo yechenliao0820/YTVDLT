@@ -57,7 +57,12 @@
     // page's own CHANNELS table is the caller today; registering the names
     // here + below keeps the three cable tables (§5) in agreement so no future
     // renderer caller is silently rejected.
-    'POWER_OFF_STATUS', 'POWER_OFF_ARM'
+    'POWER_OFF_STATUS', 'POWER_OFF_ARM',
+    // D-327 (append-only): the download-control panel's own read/write pair.
+    // §5 requires all THREE cable tables to agree; the settings panel calls the
+    // wire strings directly today, and registering them here keeps a future
+    // caller from being rejected with `command-not-allowed`.
+    'DOWNLOAD_CONTROL_GET', 'DOWNLOAD_CONTROL_SET'
   ];
 
   function bridge() {
@@ -115,7 +120,10 @@
     CLIPBOARD_WRITE: 'ytvdlt:clipboard:write',
     // D-324: exact wire strings from shared/src/ipc.ts (append-only).
     POWER_OFF_STATUS: 'ytvdlt:powerOff:status',
-    POWER_OFF_ARM: 'ytvdlt:powerOff:arm'
+    POWER_OFF_ARM: 'ytvdlt:powerOff:arm',
+    // D-327: exact wire strings from shared/src/ipc.ts (append-only).
+    DOWNLOAD_CONTROL_GET: 'ytvdlt:downloadControl:get',
+    DOWNLOAD_CONTROL_SET: 'ytvdlt:downloadControl:set'
   };
 
   /** Whitelisted, synchronous-safe command dispatch. Never builds a command. */

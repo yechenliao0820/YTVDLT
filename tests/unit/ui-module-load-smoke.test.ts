@@ -79,6 +79,9 @@ const MODULES: string[] = [
   'pages/settings/panels/template-panel.js',
   'pages/settings/panels/paths-panel.js',
   'pages/settings/panels/engine-panel.js',
+  // D-327: the download-control panel loads after the engine panel and before
+  // the page — same order as index.html; same shared registry.
+  'pages/settings/panels/download-panel.js',
   'pages/settings/settings.js',
   'pages/task-detail/task-detail.js',
   'pages/task-log/task-log.js',
@@ -105,6 +108,8 @@ const SETTINGS_PANEL_MODULES: Record<string, string> = {
   'pages/settings/panels/template-panel.js': 'template',
   'pages/settings/panels/paths-panel.js': 'paths',
   'pages/settings/panels/engine-panel.js': 'engine',
+  // D-327: the sixth panel registers the same way (entry, not a new window key).
+  'pages/settings/panels/download-panel.js': 'download',
 };
 
 beforeAll(async () => {

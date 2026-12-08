@@ -14,9 +14,10 @@
  *
  * The page never writes config itself: `node:fs` is forbidden here.
  *
- * P2 (D-297): the five feature panels (app update / yt-dlp engine / paths /
- * cache / command templates) moved verbatim into `panels/*.js`. Each panel file
- * only registers a factory on the shared `YTVDLTSettingsPanels` namespace at
+ * P2 (D-297): the six feature panels (app update / yt-dlp engine / paths /
+ * cache / command templates / download control, D-327) moved verbatim into
+ * `panels/*.js`. Each panel file only registers a factory on the shared
+ * `YTVDLTSettingsPanels` namespace at
  * load time (zero DOM, zero bridge); this file checks the registry is complete
  * (fail loud — a missing panel file is a load-order bug, never a silent skip),
  * then installs the panels in a fixed order that preserves the page's bridge
@@ -204,13 +205,13 @@
   function notify(handler) { snapshotHandlers.push(handler); }
 
   /** P2 (D-297): fail loud when a panel file is missing from the load order. */
-  var PANEL_KEYS = ['appUpdate', 'cache', 'template', 'paths', 'engine'];
+  var PANEL_KEYS = ['appUpdate', 'cache', 'template', 'paths', 'engine', 'download'];
   function assertPanelsRegistered() {
     var registry = global.YTVDLTSettingsPanels || {};
     var missing = PANEL_KEYS.filter(function (key) { return typeof registry[key] !== 'function'; });
     if (missing.length > 0) {
       throw new Error('[settings] YTVDLTSettingsPanels is missing: ' + missing.join(', ')
-        + ' — the five panels/*.js scripts must load before settings.js (see index.html)');
+        + ' — the panels/*.js scripts must load before settings.js (see index.html)');
     }
   }
 
@@ -401,6 +402,9 @@
     panels.engine(ctx).install();
     panels.appUpdate(ctx).install();
     panels.cache(ctx).install();
+    // D-327: BEFORE installSectionNav() — the nav resolves its anchors with a
+    // static querySelectorAll, so #section-download must already be in the DOM.
+    panels.download(ctx).install();
     installSectionNav();
     panels.template(ctx).install();
   }

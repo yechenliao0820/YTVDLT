@@ -3475,3 +3475,30 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 决策 | 按既定流程收口，**不放宽校验**：① `node scripts/fetch-runtime.mjs --only=ffmpeg` 重新取滚动资产；② `node scripts/fetch-runtime.mjs --finalize` 重算哈希并落盘 `resources/runtime/win-x64/runtime-manifest.json`（22 行：ffmpeg 10 个文件的 `sha256`/`version` + `generatedAt`；ytdlp / node 条目一字未动）；③ 明确**不**把 `check-runtime` 降级成「只查存在与尺寸」——那等于关掉 D-319 的期望值比对。同时登记结构性缺陷：ffmpeg 的 `releaseTag` 记的是 `latest/…`（滚动地址），所以这份 manifest 无法自证可复现，**上游每次重传都会重演一次**；正确方向是把 ffmpeg 钉到具体 autobuild tag（要改 `fetch-runtime` 的资产解析 + 加锁文件，属独立一轮 + 独立决策），本轮不做。 |
 | 验证 | `fetch-runtime --only=ffmpeg` OK（10 个 bin 文件）；`--finalize` 写出 13 条目；`node scripts/check-runtime.mjs` → `ytdlp OK / ffmpeg OK n9.1-12-g79619c55e3-20261206 / node OK`，`allRequiredOk=true`；受影响单测 45 passed（`runtime-resolver` / `runtime-lock` / `runtime-startup-check` / `runtime-state` / `u3-verify-manifest-preserve`）。 |
 | 未覆盖 | ① 上游下次重传仍会让 CI 变红（结构性缺陷未修，已在上方登记方向）；② 业主本机 `resources/runtime/win-x64/ffmpeg` 二进制已被替换为新构建（二进制不入库，仅 manifest 提交），若要复现旧构建需按 manifest 里的历史哈希另行取回；③ 未在 GitHub runner 上复验——推送后看第三步 CI；④ 未打包、未发版。 |
+
+---
+
+## D-327 · 2026-12-08 · 下载控制设置面板：全局限速 / 同时下载数 / 分片并发 / 仅 IPv4
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 四个键早已在 config 里、也早已被引擎消费（`network.maxRate` → `-r`、`network.concurrentFragments` → `--concurrent-fragments`、`network.ipv4Only` → `-4`、`general.concurrency` → TaskQueue 槽位），`CONFIG_SET` 也能写，但**设置页没有任何入口**：用户只能手改 `config.json`。 |
+| 根因 | 缺的不是引擎能力，是「受控读写通道 + 面板」。`CONFIG_GET` **故意**拒绝 `network` 域（该域同时存 `proxy`（凭据形状）与 `cookiesFile`（会话 cookie 路径），D-168），所以不能为了画一个限速框把整域放开；`CONFIG_SET` 只写不读，面板无法回填。另一处不对称：`concurrency` 的真相在**运行中的队列**（`TaskQueue.concurrency`），config 只是下次启动的镜像，读错来源就会显示一个队列并未执行的数字。 |
+| 决策 | **新增一对专用通道**，面板不碰 `CONFIG_GET/SET`：① `DOWNLOAD_CONTROL_GET` 只回 `maxRateKBps` / `concurrency` / `concurrentFragments` / `ipv4Only` / `aria2cConfigured` / `limits` 六字段，DTO 字面量构造（`proxy`/`cookiesFile`/`userAgent` 结构性不存在），`concurrency` 读 `queueControl.get()`（生产绑定 `m4.task.queue.concurrency`），无队列时才退回 `general.concurrency` 并 clamp；② `DOWNLOAD_CONTROL_SET` **先全量校验再写**：`maxRate` 0..1,000,000 有限数（`Math.trunc`）、`concurrency` / `concurrentFragments` 只收 1..8 整数（小数直接拒绝，不静默截断）、`ipv4Only` 严格布尔；任一键非法立即抛错，`setDomain` 零调用；三个 network 键合成**一次** patch，`concurrency` 先写 `general` 再 `queueControl.set()`，返回 clamp 后的真值；`queueControl` 缺失时回 `concurrencyApplied:false`，面板显示「重启后生效」而不是假装生效；③ 登记三处（`shared/src/ipc.ts`、`m5-contracts.ts` 的 `PAYLOAD_KEYS` + `M5_CHANNELS`、`ipc-bridge.js` 两表），缺一处即 `unregistered channel` / `command-not-allowed`；④ UI 新建 `panels/download-panel.js`（**动态建 DOM**，不写进 index.html）：限速用数字输入（不用滑块，0–1e6 的精度滑块给不了）、并发/分片 1..8 下拉、并发项旁边一行小字「对正在运行的任务不生效」、aria2c 已配置时分片项**置灰并说明**、四项共用一个保存按钮（保存中禁用、成功用返回值刷新、失败显示主进程原因）；无 bridge（静态预览）整块只留一句「当前构建不可用」；⑤ 面板在 `installSectionNav()` **之前**安装（导航是静态 `querySelectorAll`，section 必须先在 DOM 里），section 插在 `#section-paths` 与 `#section-cache` 之间，nav 锚点同位置，滚动联动顺序一致；⑥ 中英两份文案同时补齐（`settings.nav.download` + `settings.download.*`）。**不做**：运行中任务实时改限速（`-r` 是进程启动参数，改不了）、按站点/按任务差异化限速、aria2c 的 `concurrentFragments` 特殊处理（D- 既有行为保持：填了 aria2c 就置 null）。 |
+| 预算上调（逐文件理由） | 见下表——每一处都是「通道登记 / 装载链」必需，没有一处是顺手加格式。 |
+| 验证 | 新增 `download-control-ipc.test.ts`（14 例）与 `ui-download-panel.test.ts`（8 例）：GET 六字段白名单（同域塞入 `proxy` 后 JSON 仍不含 `proxy`/`s3cret`）、concurrency 读运行值而非 config 镜像、四个键的边界（-1 / 0 / 1 / 8 / 9 / 1e7 / 小数 / 字符串 / null / NaN / Infinity）、单键非法零写入（fake config 记录 `setDomain` 调用为 `[]`）、写入后 `toRateLimit` 得到 `500K`（D-165 单位桥）、`queueControl.set` 的 clamp 回传、无队列降级；UI 侧安装/回填/快照落地前保存按钮禁用/aria2c 置灰/无 bridge/本地拒绝越界限速/主进程拒绝后按钮复位。全量 `npm test` **193 文件 / 3387 例 / 3381 passed / 6 skipped / 0 failed**，覆盖率四维 92.54 / 86.61 / 93.39 / 92.54；`check-coverage-ratchet` 0 violations（未下调基线）；`node scripts/run-e2e.mjs` **31/31 + 反例 5/5 全绿**——只有 `settings-appearance` / `settings-en-dark` 两张设置页基线变化（1680 px / 1662 px），**按 case 重建这两张**，未全量覆盖；`node scripts/local-gate.mjs --quick` **7/7 PASS**；`check-file-size` 0 violations；`check-layering` 0 violations；`frozen-gate` PASS（`request.ts` 未动、`package.json` 顶层未动）。 |
+| 未覆盖 | ① 打包版真机未点（铁律 9：需业主点名打包）：限速 500 → 下一个任务 argv 含 `-r 500K`、并发 5 → 入队 6 个只跑 5 个、改回 3 不打断运行中任务，这三条目前只有「引擎/队列已消费该键」的既有单测 + 本轮 IPC 单测；② 运行中改限速不可能（见上），面板文案已说明只影响之后开始的任务；③ `aria2cPath` 的真机路径未实测（本机无 aria2c.exe），只在 GET 上证明了 `aria2cConfigured` 的判定；④ 打包内置的 `dist` 前端需 `build-desktop` 后才会带上本面板（本轮已跑过一次 build-desktop）。 |
+
+**本轮 file-size 预算上调清单（`scripts/file-size-budgets.json`，手改并在此登记）**
+
+| 文件 | 旧 → 新 | 为什么这条增长是必需的 |
+|---|---|---|
+| `packages/shared/src/ipc.ts` | 144 → 153 | 两个通道常量 + 说明注释：三处登记的第一处，缺它后面两处无从引用。 |
+| `apps/desktop/src/main/m5-contracts.ts` | 409 → 422 | `PAYLOAD_KEYS` 两条（GET 零键 / SET 四键）+ `M5_CHANNELS` 两条：第二处登记，缺任一条 `validateM5Payload` 直接抛 `unregistered channel`。 |
+| `apps/desktop/src/main/m5-channels.ts` | 574 → 593 | 新增 `queueControl` 依赖契约（含「为什么必须读运行值」的注释）+ 组合根一行域注册 + import：装载链本身。 |
+| `apps/desktop/src/main/m5-host.ts` | 427 → 437 | 生产实现 `queueControl`（绑定真 `TaskQueue` 的 getter / `setConcurrency`），让 GET 有真值可读。 |
+| `packages/ui/src/ipc-bridge.js` | 173 → 181 | 第三张接线表：`ALLOWED_COMMANDS` 两名字 + `CHANNEL_STRINGS` 两条线串，缺了就是「点击静默无反应」。 |
+| `packages/ui/src/pages/settings/index.html` | 484 → 491 | 导航锚点 + `<script>` 装载各一行（任务书要求 +1 行/+1 行），另两条 `#settings-download-note` 状态色（与 path/cache 同款）。 |
+| `packages/ui/src/pages/settings/settings.js` | 415 → 419 | `PANEL_KEYS` 加 `'download'`（同一行内）+ 安装调用（必须在 `installSectionNav` 之前）+ 两行解释注释。 |
+
+新增文件（未登记预算，按新文件规则）：`apps/desktop/src/main/m5-download-control-handlers.ts` 166 行、`packages/ui/src/pages/settings/panels/download-panel.js` 303 行，均低于 400 行软限。`packages/ui/src/i18n/messages.js` 是中英同体字典（exempt），本轮 +38 行只触发 `exempt-growth` warning，按既有规则不上调基线。
