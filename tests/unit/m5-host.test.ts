@@ -101,8 +101,9 @@ describe('m5 host · gateway composition', () => {
     // + the two pre-check cancel/status channels (T5, append-only)
     // + the clipboard-write channel (D-173, append-only)
     // + the two engine-download channels (D-321, append-only)
-    // + the two Windows power-off channels (D-324, append-only).
-    expect(built.channels).toHaveLength(35);
+    // + the two Windows power-off channels (D-324, append-only)
+    // + the two download-control channels (D-327, append-only).
+    expect(built.channels).toHaveLength(37);
     expect(new Set(channels).size).toBe(channels.length);
     built.dispose();
   });

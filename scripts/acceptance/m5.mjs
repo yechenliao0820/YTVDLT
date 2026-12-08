@@ -182,6 +182,19 @@ export const M5_ASSERTIONS = [
   // D-324 · 命令模板就地编辑 + 队列完成后自动关机（Windows）。断言看的是真实
   // vitest 计数：三个新测试文件任一失败/被跳过，这条就红。
   { id: 'A-D324', layer: 'L1', subject: '命令模板就地编辑（save 带 id 走 update，取消不落盘，编辑中删除先退出编辑态，unknown-id/白名单拒绝给人话）与 Windows「本次队列全部完成后自动关机」（内存态一次性 arm、空队列不触发、pending/Error/Canceled 阻断、倒计时中新任务与 will-quit 发 shutdown /a、argv 主进程拼装、秒数白名单、非 Windows supported:false，UI live-only 不碰冻结基线）', tests: ['power-off-service', 'power-off-ipc', 'ui-power-off', 'ui-settings-page'], needs: ['vitest'], evidence: ['reports/vitest-results.json::power-off-service.test.ts,power-off-ipc.test.ts,ui-power-off.test.ts,ui-settings-page.test.ts', 'apps/desktop/src/main/power-off-service.ts', 'apps/desktop/src/main/m5-power-off-handlers.ts', 'packages/ui/src/pages/settings/panels/template-panel.js', 'packages/ui/src/pages/queue/queue-power-off.js', 'docs/DECISIONS.md::D-324'] },
+  // D-327 · 下载控制面板。GET 只回白名单六字段（不含 proxy/cookiesFile/
+  // userAgent）且 concurrency 读运行中的队列上限；SET 先全量校验再一次性写，
+  // 单键非法零写入；concurrency 走 queueControl.set 并回 clamp 值，缺失队列时
+  // 降级为 concurrencyApplied:false；面板无 bridge 时整块不可用、aria2c 置灰、
+  // 失败给出主进程原因。
+  { id: 'A-D327', layer: 'L1', subject: '下载控制设置面板（全局限速 / 同时下载数 / 分片并发 / 仅 IPv4）：DOWNLOAD_CONTROL_GET 只回 maxRateKBps+concurrency+concurrentFragments+ipv4Only+aria2cConfigured+limits 六字段且绝不含 network 域的 proxy/cookiesFile/userAgent，concurrency 读运行中的 TaskQueue 上限而非 config 镜像；DOWNLOAD_CONTROL_SET 逐键校验（maxRate 0..1e6 且截断、另两个 1..8 整数、ipv4Only 严格布尔）、任一键非法则一个都不写、concurrency 先写 config 再 queueControl.set 并回 clamp 值、无队列时回 concurrencyApplied:false；UI 静态构建整块「当前构建不可用」、aria2c 已配置时置灰并说明、保存失败显示具体原因', tests: ['download-control-ipc', 'ui-download-panel', 'ui-settings-page'], needs: ['vitest'], evidence: ['reports/vitest-results.json::download-control-ipc.test.ts,ui-download-panel.test.ts,ui-settings-page.test.ts', 'apps/desktop/src/main/m5-download-control-handlers.ts', 'packages/ui/src/pages/settings/panels/download-panel.js', 'packages/shared/src/ipc.ts::DOWNLOAD_CONTROL_GET', 'docs/DECISIONS.md::D-327'] },
+  // D-328 · 应用内安装在便携模式下自杀（NSIS 按 $INSTDIR 前缀杀进程，安装器
+  // 自己在被枚举的集合里）。守卫是源码级的：NSIS 无法在此执行，但一旦有人
+  // 回退到 StartsWith/Stop-Process 或删掉 customCheckAppRunning，这条就红。
+  { id: 'A-D328', layer: 'L1', subject: '安装脚本不再按 $INSTDIR 路径前缀识别/终止应用：customCheckAppRunning 仅以 IMAGENAME（tasklist/taskkill）匹配应用本体，更新包位于 $INSTDIR\\updates 时安装器不再把自己杀掉；--updated（D-284 等待器）不弹「是否关闭」；源码守卫禁止 StartsWith / Get-CimInstance / Stop-Process 回归', tests: ['installer-script'], needs: ['vitest'], evidence: ['apps/desktop/build/installer.nsh', 'apps/desktop/src/main/installer-waiter.ts', 'docs/DECISIONS.md::D-328'] },
+  // D-329 · 探测被 30 s / 60 s 上限杀掉时 stderr 为空，旧路径落入 UNKNOWN
+  // （「未知错误」）。现在按 NETWORK_TIMEOUT 报告并记录 timeoutMs/exitCode。
+  { id: 'A-D329', layer: 'L1', subject: '元数据探测超时不再误报 UNKNOWN：probe（30 s）与 probePlaylist（60 s）被上限杀掉时抛 NETWORK_TIMEOUT（retryable），日志记录 timeoutMs / exitCode / stderrBytes；正常失败仍走关键词映射', tests: ['download-engine.contract'], needs: ['vitest'], evidence: ['packages/engine-ytdlp/src/yt-dlp-engine.ts', 'tests/contract/download-engine.contract.test.ts', 'docs/DECISIONS.md::D-329'] },
 ];
 
 /** M5 e2e cases that must exist and pass for the visual assertions. */

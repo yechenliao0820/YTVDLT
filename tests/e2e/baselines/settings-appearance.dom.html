@@ -111,6 +111,9 @@
   .path-row button.ghost { color: var(--muted); }
   #settings-path-note[data-path-state="error"] { color: var(--danger); }
   #settings-path-note[data-path-state="ok"] { color: var(--accent); }
+  /* D-327: the download-control save result (ok / error only). */
+  #settings-download-note[data-download-state="error"] { color: var(--danger); }
+  #settings-download-note[data-download-state="ok"] { color: var(--accent); }
   select { height: 30px; font-family: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink); }
   .about-line { display: flex; gap: 8px; font-size: 12px; color: var(--muted); padding: 4px 0; }
   .about-line b { color: var(--ink); font-weight: 700; }
@@ -155,6 +158,7 @@
       <a href="#section-appearance" data-nav-target="section-appearance" aria-current="true" data-i18n="settings.nav.appearance" data-fit="">主题与外观</a>
       <a href="#section-updates" data-nav-target="section-updates" aria-current="false" data-i18n="settings.nav.updates" data-fit="">更新</a>
       <a href="#section-paths" data-nav-target="section-paths" aria-current="false" data-i18n="settings.nav.paths" data-fit="">下载位置</a>
+      <a href="#section-download" data-nav-target="section-download" aria-current="false" data-i18n="settings.nav.download" data-fit="">下载控制</a>
       <a href="#section-cache" data-nav-target="section-cache" aria-current="false" data-i18n="settings.nav.cache" data-fit="">封面缓存</a>
       <a href="#section-about" data-nav-target="section-about" aria-current="false" data-i18n="settings.nav.about" data-fit="">关于</a>
       <a href="#section-templates" data-nav-target="section-templates" aria-current="false" data-i18n="settings.nav.templates" data-fit="">命令模板</a>
@@ -280,7 +284,7 @@
 
     <!-- D-103: cover-cache occupancy / auto-clean switch / manual prune.
          All values come from the main process; the page never names a file. -->
-    <section class="section" id="section-cache">
+    <section class="section" id="section-download"><h2>下载控制</h2><p class="note">当前构建不可用。</p></section><section class="section" id="section-cache">
       <h2 data-i18n="settings.cache.title" data-fit="">封面缓存</h2>
       <div class="cache-grid">
         <div class="cache-stat">
@@ -479,6 +483,9 @@ use, modify or replace those components under their own licenses.</pre>
 <script src="./panels/paths-panel.js"></script>
 <script src="./panels/engine-update-view.js"></script>
 <script src="./panels/engine-panel.js"></script>
+<!-- D-327: the download-control panel registers its factory only; settings.js
+     installs it BEFORE installSectionNav() so #section-download is resolvable. -->
+<script src="./panels/download-panel.js"></script>
 <script src="./settings.js"></script>
 <script src="../../about/about.js"></script>
 

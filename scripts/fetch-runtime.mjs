@@ -49,20 +49,34 @@ const NODE_ZIP_ENTRY = `node-${NODE_TAG}-win-x64/node.exe`;
 
 // D-312: BtbN/FFmpeg-Builds was transferred to the FFmpeg-Builds org (old-slug
 // release asset URLs now 404) AND renamed its builds (n9.0 dropped; master
-// unversioned + n8.1/n9.1 version lines). A static asset name can never be
-// trusted here: the release tag is rolling (assets are re-uploaded, sizes
-// drift) and dated autobuild pins get pruned upstream within weeks. The
-// fetcher therefore resolves the asset LIVE from the release asset list
-// (exact pin first, then any current version-line/master shared build) and
-// takes the byte size straight from the API; the pinned URL/size below is
-// only the offline fallback, and a size mismatch falls back to a
-// bounds-checked download instead of failing.
+// unversioned + n8.1/n9.1 version lines).
+//
+// D-330: the `latest` tag is a ROLLING POINTER — upstream re-publishes it every
+// few hours. Measured 2026-12-08: `latest` was re-published at 13:58:31Z, the
+// CI job fetched at 13:59:18Z and got DIFFERENT bytes, so the committed
+// manifest (D-326) failed with `ffmpeg HASH_MISMATCH` for the third time. A
+// committed hash can only be stable against an IMMUTABLE source, so the
+// fetcher now pins a DATED autobuild tag. Dated tags are created once per
+// build and are not re-uploaded; upstream keeps a long window of them (36
+// dated tags on 2026-12-08, oldest 2025-01-31), so a pin survives months.
+//
+// Bumping the pin (a normal, deliberate step — not something CI does):
+//   1. pick the newest dated tag from `releases?per_page=5`;
+//   2. read its `ffmpeg-n9.1-*-win64-lgpl-shared-9.1.zip` name + size;
+//   3. update FFMPEG_TAG / FFMPEG_PINNED_ASSET / FFMPEG_PINNED_SIZE below;
+//   4. `node scripts/fetch-runtime.mjs --only=ffmpeg` then `--finalize`,
+//      commit the manifest together with this file.
 const FFMPEG_REPO = 'FFmpeg-Builds/FFmpeg-Builds';
-const FFMPEG_LATEST_API = `https://api.github.com/repos/${FFMPEG_REPO}/releases/tags/latest`;
-const FFMPEG_LATEST_BASE = `https://github.com/${FFMPEG_REPO}/releases/download/latest`;
-const FFMPEG_PINNED_ASSET = 'ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip';
-const FFMPEG_PINNED_SIZE = 82_785_738;
-const FFMPEG_ASSET_PATTERN = /^ffmpeg-(?:n\d+\.\d+-latest|master-latest)-win64-lgpl-shared(?:-\d+\.\d+)?\.zip$/;
+const FFMPEG_TAG = 'autobuild-2026-12-08-12-40';
+const FFMPEG_RELEASE_API = `https://api.github.com/repos/${FFMPEG_REPO}/releases/tags/${FFMPEG_TAG}`;
+const FFMPEG_RELEASE_BASE = `https://github.com/${FFMPEG_REPO}/releases/download/${FFMPEG_TAG}`;
+const FFMPEG_PINNED_ASSET = 'ffmpeg-n9.1-15-gf808c539ae-win64-lgpl-shared-9.1.zip';
+const FFMPEG_PINNED_SIZE = 82_801_119;
+// Version-line builds carry a git hash in the name under a dated tag
+// (`…-n9.1-15-gf808c539ae-…`), the rolling tag spelled them `-n9.1-latest-…`;
+// both forms stay accepted so a half-updated constant pair fails loudly at the
+// asset lookup instead of silently picking the wrong build.
+const FFMPEG_ASSET_PATTERN = /^ffmpeg-(?:n\d+\.\d+(?:-latest|-\d+-g[0-9a-f]+)|master-latest|N-\d+-g[0-9a-f]+)-win64-lgpl-shared(?:-\d+\.\d+)?\.zip$/;
 const FFMPEG_SIZE_MIN = 50_000_000;
 const FFMPEG_SIZE_MAX = 150_000_000;
 
@@ -90,7 +104,7 @@ async function probeVersion(exePath, argv) {
   return text.split(/\r?\n/)[0] ?? '';
 }
 
-async function resolveLatestRelease() {
+async function resolvePinnedRelease() {
   try {
     // D-313: shared runner IPs hit the unauthenticated GitHub API ceiling
     // (60 req/h) quickly — this step runs on every CI job. The token is read
@@ -99,7 +113,7 @@ async function resolveLatestRelease() {
     const script = [
       "const h={'User-Agent':'YTVDLT-M1'};",
       "if(process.env.GITHUB_TOKEN)h.Authorization='Bearer '+process.env.GITHUB_TOKEN;",
-      `fetch('${FFMPEG_LATEST_API}',{headers:h})`,
+      `fetch('${FFMPEG_RELEASE_API}',{headers:h})`,
       '.then(r=>r.json())',
       '.then(j=>process.stdout.write(JSON.stringify({tag:j.tag_name,published:j.published_at,name:j.name,assets:(j.assets||[]).map(a=>({name:a.name,size:a.size}))})))',
       ".catch(()=>process.stdout.write('{}'))",
@@ -117,7 +131,7 @@ async function resolveLatestRelease() {
 
 /**
  * D-322: ask GitHub for the newest yt-dlp release. Same child-process technique
- * as `resolveLatestRelease()` (the token must never appear in argv). Any
+ * as `resolvePinnedRelease()` (the token must never appear in argv). Any
  * failure returns null and the caller falls back to the pinned tag — a release
  * build must not hinge on one API call.
  */
@@ -219,7 +233,7 @@ async function fetchFfmpeg() {
   // version first). The byte size comes straight from the API so the
   // exact-size integrity check survives rolling re-uploads; without the API
   // the pinned URL/size below is used as-is.
-  const meta = await resolveLatestRelease();
+  const meta = await resolvePinnedRelease();
   const assets = Array.isArray(meta?.assets) ? meta.assets : [];
   const byName = (name) => assets.find((a) => a.name === name);
   const picked =
@@ -231,11 +245,11 @@ async function fetchFfmpeg() {
     throw new Error(`no win64-lgpl-shared build among ${meta.tag} assets (D-312): ${assets.map((a) => a.name).join(', ') || 'empty'}`);
   }
   const assetName = picked?.name ?? FFMPEG_PINNED_ASSET;
-  const sourceUrl = `${FFMPEG_LATEST_BASE}/${assetName}`;
+  const sourceUrl = `${FFMPEG_RELEASE_BASE}/${assetName}`;
   const expectedSize = picked && typeof picked.size === 'number' && picked.size > 0
     ? picked.size
     : (picked ? null : FFMPEG_PINNED_SIZE);
-  const releaseTag = `${meta?.tag ?? 'latest'}/${assetName}`;
+  const releaseTag = `${meta?.tag ?? FFMPEG_TAG}/${assetName}`;
 
   // A cached zip from a previous resolution must never be extracted when it
   // cannot be proven current (size changed upstream, or size unknown).

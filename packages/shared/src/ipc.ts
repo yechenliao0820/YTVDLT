@@ -139,6 +139,15 @@ export const IPC_CHANNELS = {
   // exists at all).
   POWER_OFF_STATUS: 'ytvdlt:powerOff:status',
   POWER_OFF_ARM: 'ytvdlt:powerOff:arm',
+  // D-327 (append-only): the download-control panel's OWN surface — global
+  // rate limit, queue concurrency, fragment concurrency, IPv4-only.
+  // Deliberately NOT `CONFIG_GET` / `CONFIG_SET`: the network domain holds
+  // `proxy` and `cookiesFile`, so a general config channel would either leak
+  // them or turn the panel into a write primitive for them. GET answers the
+  // four values plus two derived fields; SET validates every key first and
+  // writes through ONE patch.
+  DOWNLOAD_CONTROL_GET: 'ytvdlt:downloadControl:get',
+  DOWNLOAD_CONTROL_SET: 'ytvdlt:downloadControl:set',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

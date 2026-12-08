@@ -14,7 +14,7 @@
 
 export const M3_TEST_FILE_MAP = {
   'dialog-dto.contract.test.ts': ['A-M3-01', 'A-M3-02', 'A-M3-03', 'A-M3-04', 'A-4.2-04'],
-  'download-engine.contract.test.ts': ['A-4.6-04', 'A-4.1-05'],
+  'download-engine.contract.test.ts': ['A-4.6-04', 'A-4.1-05', 'A-D329'],
   'download-engine.download.contract.test.ts': ['A-4.2-06', 'A-4.4-25', 'A-D182'],
   'json-mapper.contract.test.ts': ['A-4.1-05', 'A-4.1-01'],
   'playlist-fixture.contract.test.ts': ['A-4.1-05', 'A-M3-04'],
@@ -256,6 +256,13 @@ export const M3_TEST_FILE_MAP = {
   'power-off-service.test.ts': ['A-D324'],
   'power-off-ipc.test.ts': ['A-D324'],
   'ui-power-off.test.ts': ['A-D324'],
+  // D-327 · download-control panel. Two new files: the backend DTO/validation
+  // surface and the panel's DOM/save flow. Both hang off the one assertion, so
+  // either file failing (or being skipped) turns A-D327 red.
+  'download-control-ipc.test.ts': ['A-D327'],
+  'ui-download-panel.test.ts': ['A-D327'],
+  // D-328 / D-329 · 安装脚本不再按 $INSTDIR 前缀杀进程；探测超时不再误报 UNKNOWN。
+  'installer-script.test.ts': ['A-D328'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */
