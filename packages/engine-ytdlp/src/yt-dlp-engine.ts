@@ -75,6 +75,18 @@ export interface YtDlpEngineDeps {
   intakeGate?: QueueIntakeGate;
 }
 
+/**
+ * D-329: metadata-probe ceilings (the download stream has none of these — a
+ * legitimate download may run for hours).
+ *
+ * They matter to the ERROR PATH: when the adapter kills the probe at the
+ * ceiling, stderr is empty by definition, so the keyword table has nothing to
+ * match and used to fall through to `UNKNOWN` ("未知错误"). A timeout is a
+ * network verdict, not an unknown one, and it is retryable.
+ */
+const PROBE_TIMEOUT_MS = 30_000;
+const PLAYLIST_PROBE_TIMEOUT_MS = 60_000;
+
 export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
   private readonly deps: YtDlpEngineDeps;
 
@@ -191,7 +203,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
 
     const spawnOptions = {
       ...this.spawnBase([this.ffmpegDir()]),
-      timeoutMs: 30_000,
+      timeoutMs: PROBE_TIMEOUT_MS,
       // D-133: `--dump-single-json` prints ONE complete JSON document and exits.
       // The output is therefore proportional to the metadata, and the whole
       // buffer used to be an unbounded `+=` before it was handed to
@@ -227,6 +239,21 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
       throw this.deps.mapper.fromCode(
         'UNKNOWN',
         this.contextOf(url, `probe output exceeded ${METADATA_MAX_STDOUT_BYTES} bytes`, argv),
+      );
+    }
+
+    // D-329: the adapter KILLED the child at the ceiling, so stderr is empty and
+    // the keyword table can only answer UNKNOWN ("未知错误") — the exact report
+    // the owner got for a slow YouTube probe. A timeout is a network verdict.
+    if (result.timedOut) {
+      await this.deps.logger.error('engine.probe', 'timeout', {
+        timeoutMs: PROBE_TIMEOUT_MS,
+        exitCode: result.exitCode,
+        stderrBytes: byteLengthOf(result.stderr),
+      });
+      throw this.deps.mapper.fromCode(
+        'NETWORK_TIMEOUT',
+        this.contextOf(url, `probe timed out after ${PROBE_TIMEOUT_MS} ms`, argv),
       );
     }
 
@@ -673,7 +700,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
 
     const spawnOptions = {
       ...this.spawnBase([this.ffmpegDir()]),
-      timeoutMs: 60_000,
+      timeoutMs: PLAYLIST_PROBE_TIMEOUT_MS,
       // D-133 (TASK-02) — the target of this round. A flat playlist probe prints
       // ONE JSON document whose size grows with the entry count, and the whole
       // thing used to accumulate in an unbounded `+=` before `JSON.parse`. With
@@ -708,6 +735,19 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
       throw this.deps.mapper.fromCode(
         'UNKNOWN',
         this.contextOf(url, `playlist probe output exceeded ${METADATA_MAX_STDOUT_BYTES} bytes`, argv),
+      );
+    }
+
+    if (result.timedOut) {
+      // D-329: same verdict for the playlist probe (60 s ceiling).
+      await this.deps.logger.error('engine.probePlaylist', 'timeout', {
+        timeoutMs: PLAYLIST_PROBE_TIMEOUT_MS,
+        exitCode: result.exitCode,
+        stderrBytes: byteLengthOf(result.stderr),
+      });
+      throw this.deps.mapper.fromCode(
+        'NETWORK_TIMEOUT',
+        this.contextOf(url, `playlist probe timed out after ${PLAYLIST_PROBE_TIMEOUT_MS} ms`, argv),
       );
     }
 

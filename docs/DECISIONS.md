@@ -3502,3 +3502,27 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | `packages/ui/src/pages/settings/settings.js` | 415 → 419 | `PANEL_KEYS` 加 `'download'`（同一行内）+ 安装调用（必须在 `installSectionNav` 之前）+ 两行解释注释。 |
 
 新增文件（未登记预算，按新文件规则）：`apps/desktop/src/main/m5-download-control-handlers.ts` 166 行、`packages/ui/src/pages/settings/panels/download-panel.js` 303 行，均低于 400 行软限。`packages/ui/src/i18n/messages.js` 是中英同体字典（exempt），本轮 +38 行只触发 `exempt-growth` warning，按既有规则不上调基线。
+
+---
+
+## D-328 · 2026-12-08 · 应用内安装「点安装就被杀」：安装器把自己当成应用杀掉（NSIS 按 `$INSTDIR` 前缀匹配）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主 2026-12-08 实测：0.3.3 点「下载并安装 → 安装」，NSIS 弹「正在运行，是否关闭」，点「是」后**应用与安装器一起消失**，安装没发生；把同一个 `YTVDLT.Setup.0.3.4.exe` 移到桌面再双击就能正常安装。升级到 0.3.4 后仍未修复该路径（业主问「0.3.4 或后续是否已修」）。 |
+| 根因 | 两层，且必须分开看：① **0.3.3 根本没有 D-284**——`v0.3.3` 标签是 11-26 08:06:15，D-284 提交 `3b26b3b` 是同日 08:26:36，晚了 20 分钟；所以 0.3.3 走的是旧流程（先 `openPath` 打开安装包、800 ms 后退出），必然弹框。② **即使有 D-284/291 也没用**：electron-builder 的 `_CHECK_APP_RUNNING` 在 PowerShell 可用时，`FIND_PROCESS` / `KILL_PROCESS` 都用 `Get-CimInstance Win32_Process | ? { $_.Path.StartsWith('$INSTDIR') }` —— 按**镜像路径前缀**枚举，不按 exe 名。更新包落点是 `<dataDir>\updates`（`startup/host.ts` 的 `join(dataDir,'updates')`），而便携模式（exe 目录可写）下 `dataDir == $INSTDIR`，于是安装器**自己**就在被枚举的集合里：`--updated` 分支只是跳过弹框，仍然 `Goto doStopProcess` → `KILL_PROCESS` → 安装器 `Stop-Process` 掉自己，安装静默中止。移到桌面后路径不再以 `$INSTDIR` 开头，所以能装——这就是「按路径前缀杀」的指纹。 |
+| 决策 | 在 `apps/desktop/build/installer.nsh` 覆盖 electron-builder 的官方扩展点 `customCheckAppRunning`（`!ifmacrodef` 命中后默认宏不再展开）：① **只按 IMAGENAME 识别应用**——`tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}"` 查、`taskkill /IM "${APP_EXECUTABLE_FILENAME}" /F` 杀，安装器自己的名字不同，永远不可能命中自己；② 保留原有 UX：非 `--updated` 时仍弹「是否关闭」（取消 = 退出安装器），杀不掉时仍弹「无法关闭，重试/取消」，最多两轮；③ `--updated`（D-284 等待器）不弹框，只处理残留进程；④ 代码里不再出现 `StartsWith` / `Get-CimInstance` / `Stop-Process` / `$INSTDIR`。**不搬家**：更新包继续留在 `<dataDir>\updates`（D-233 的隔离/清理语义不变），因为只改存储位置救不了 0.3.4→0.3.5 这一跳——那一跳跑的是 0.3.4 的旧下载逻辑，只有**新安装器**能救。 |
+| 验证 | `makensis`（electron-builder 缓存里的 3.0.4.1）用一个最小 harness（`LogicLib` + `_isUpdated` 宏 + 三个 LangString）编译通过，0 error（harness 的 `WriteUninstaller` 警告与宏无关）；新增 `installer-script.test.ts`（源码守卫：必须存在 `customCheckAppRunning`、代码段禁止路径前缀/`Stop-Process`、必须用 `IMAGENAME` 与 `--updated` 分支），已登记 `M3_TEST_FILE_MAP` → A-D328。 |
+| 未覆盖 | ① **没有打包验证**：本轮未打 0.3.5 安装包、未在真机走「应用内下载 → 退出 → 等待器 → 安装器」全链路（铁律 9 需业主点名打包）；`makensis` 只证明语法，不证明 `taskkill` 在真机上的行为；② 0.3.3→0.3.4 这一跳已经无法回溯修复，0.3.4→0.3.5 才是第一次吃到本修复的升级；③ `taskkill /IM` 仍可能在 ~1 s 窗口里误杀用户刚重启的第二个实例（默认实现按路径前缀也有同样的竞态），可接受；④ 未顺手清掉 `<dataDir>\updates` 下历史安装包（D-286 自动清理保持原样）。 |
+
+---
+
+## D-329 · 2026-12-08 · 探测被 30 s 上限杀掉时误报 `UNKNOWN`（业主看到的「未知错误」）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主预检失败后点「仍要下载」，任务 `single-20261208132057831-1` 报 `Code: UNKNOWN / 未知错误，详见错误报告`，`argv` 与 `stderr` 都是空。当天日志 `%LOCALAPPDATA%\Programs\YTVDLT\logs\app-20261208.jsonl`：`13:20:57.842 engine.probe argv`（`--socket-timeout 5 -R 1`）→ `13:21:28.240 engine.probe failed {"stderr":""}`，间隔 **30.4 s**；4 s 后任务进 Error。同一 URL 在 `13:24:15` 再探测即成功、`13:24:25` 正常开始下载。 |
+| 根因 | `probe()` 的 `spawnOptions.timeoutMs` 是 30 s（`probePlaylist` 60 s）。超时由适配层**杀进程**，子进程来不及写 stderr → `stderr === ''`；`probeSucceeded()` 因 `timedOut` 返回 false，代码却调用 `mapper.map(result.stderr, …)`，空串匹配不到任何关键词规则，落到 `UNKNOWN_RULE` —— 于是「网络慢导致的超时」被说成「未知错误」，还不可重试。这不是网络故障本身，是**故障分类**的缺陷。 |
+| 决策 | `probe()` / `probePlaylist()` 在 `probeSucceeded` 之前先判 `result.timedOut`：抛 `NETWORK_TIMEOUT`（`retryable: true`，文案「网络超时，可重试」），日志改记 `{timeoutMs, exitCode, stderrBytes}`（原来的 `{stderr:""}` 什么也说明不了）；上限值提成常量 `PROBE_TIMEOUT_MS=30_000` / `PLAYLIST_PROBE_TIMEOUT_MS=60_000`，只用于元数据探测，下载流仍不设上限。**不提高上限、不加自动重试**：30 s 是产品边界，慢网应如实报超时并让用户重试；提高上限会把「转圈很久」变成新的投诉。 |
+| 验证 | `download-engine.contract.test.ts` 新增用例：`{exitCode:null, stdout:'', stderr:'', timedOut:true}` 下 `probe` 与 `probePlaylist` 都抛 `NETWORK_TIMEOUT`、`retryable:true`（该文件已映射 A-4.6-04 / A-4.1-05 / A-D329）。日志证据见「现象」。 |
+| 未覆盖 | ① 未在真机复测「慢代理下 30 s 超时 → 界面显示网络超时」这一步（需业主网络环境）；② 预检自身的 20 s 预算与 `TIMEOUT` 状态本来是对的，本轮不动；③ 报告里 `argv` 仍为空——失败发生在**下载 argv 构建之前**（元数据探测阶段），错误报告取的是任务请求的 argv；要显示探测 argv 需要在 `AppError.context` 里带上 probe argv 并让报告优先使用它，属独立改动，未做；④ 业主那台机器的根因（代理 / TUN / Fake-IP 下 YouTube 首字节 30 s 不返回）没有在本轮定位到具体环节，只证明「同一 URL 稍后能成」。 |

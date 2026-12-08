@@ -269,7 +269,8 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 | 现象 | 按顺序先查 | 为什么先查它 | 排除后继续 |
 |---|---|---|---|
 | **按钮点了没反应** | ① 符号名 ↔ 线缆字符串三处映射（§5）② `preventDefault()` 顺序 / 隐式表单提交 ③ live 与 fixture 分支走错 ④ 是否用合成事件「验证」过（会假通过） | 这三类各造成过一次真实事故；成本最低 | 查主进程 handler、`PAYLOAD_KEYS` 白名单、端口是否注入 |
-| **下载失败 / 出现错误码** | ① `logs/app-*.jsonl` 里 `ERROR` 与 `scope` ② stderr 原文 ③ `error-mapper` 映射 ④ 产物 manifest 是否为空 | 错误码只是翻译结果，stderr 才是一手证据 | 再查 argv、下载计划、校验器、网络 |
+| **下载失败 / 出现错误码** | ① `logs/app-*.jsonl` 里 `ERROR` 与 `scope` ② stderr 原文 ③ `error-mapper` 映射 ④ 产物 manifest 是否为空 ⑤ **`Code=UNKNOWN` 且 stderr 为空、从 `engine.probe argv` 到 `failed` 恰好 ≈30 s（播放列表 ≈60 s）→ 是探测超时，不是未知错误**（D-329；旧版本会这样误报） | 错误码只是翻译结果，stderr 才是一手证据；超时被杀的子进程写不出 stderr | 再查 argv、下载计划、校验器、网络 |
+| **点「安装」后应用和安装器一起消失 / 双击安装包没反应** | ① 安装包是否位于 `$INSTDIR` 下（便携模式 `dataDir` = 安装目录，更新包默认落 `<dataDir>\updates`）② 发起安装的是不是 0.3.4 之前的旧版 ③ `<updates>\installer-launch.log` 有没有 `launched:` | NSIS `_CHECK_APP_RUNNING` 按**路径前缀**杀进程，会把安装器自己杀掉（§9 坑 59 / D-328）；「把同一个 exe 移到桌面就能装」就是指纹 | 新构建已用 `customCheckAppRunning` 只按 IMAGENAME 杀；旧版本只能手动把安装包移出安装目录再运行 |
 | **装到 `C:\Program Files` 报 `PERMISSION_DENIED` / `tmp*.tmp`** | ① 子进程是否走 `spawnBase()` 拿到可写 `cwd` + `TEMP/TMP/TMPDIR` ② 配置目录是否已回落 `%APPDATA%` ③ 输出目录是否绝对且可写 | 这是启动环境缺陷，**不是用户没开管理员** | 再查具体哪个文件落到只读路径；**绝不要建议以管理员运行绕过** |
 | **界面留白 / 样式错乱 / 全屏不自适应** | ① 共享 `ytvdlt.css` 把 `html/body` 钉成固定画幅 ② 本页内联 CSS 是否覆盖 ③ 主题变量 `data-theme` / `data-accent` | 冻结截图基线要求固定画幅，新页面容易继承 | 再查网格列数、overflow、截图基线 |
 | **只有中文 / 文案不切换** | ① `?lang=` 有没有传到启动 URL ② 新文案是否两边字典都有键 ③ `data-i18n` 是否被运行时覆盖 | 字典与运行时都在，缺的通常是入口或键 | 再查菜单/托盘是否也跟随语言、`i18n.test.ts` 是否报缺键 |
@@ -627,6 +628,8 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 57. **CI 是 fail-fast：一轮只暴露一个失败，「下一轮还红」不等于改坏了**（D-325 / D-326 实测）：第 6 步 `verify:quick` 一红，第 7–14 步全部 skipped，后面的问题连日志都没有。判断方法是比**失败步骤号**：编号相同 = 上一个根因没修对；编号变大 = 上一个已修好、下一个露出来了。取日志先调 `/actions/runs/<id>/jobs` 看哪个 step 结论非 `success`，再单独取该 run 的 logs zip，不要整包读。**不要**为了减少回合数去放宽门禁、下调覆盖率基线或删用例——那只是把问题从 CI 挪进产品。
 
 58. **别为了「发版提版」去动闸门或绕闸门**（D-325 之后仍然成立）：`frozen-gate` 的 R2 已经承认「发版必须改 `version`」——只要求纯 semver 且严格大于基准，删除仍违规，其它顶层字段仍逐字相同。所以遇到 version 被拒，先查是不是非法 semver、降级、重号，**不要去改其它顶层字段凑数、不要新增旁路环境变量、不要把 version 从比对里整体摘掉**。闸门的价值在于「它红的时候你信它」；为了过闸改闸，下一次真回归就没人信了。
+
+59. **安装包不能和安装目录同源：NSIS 的 `_CHECK_APP_RUNNING` 按 `$INSTDIR` 路径前缀杀进程，会把安装器自己杀掉**（D-328，业主 2026-12-08 实测）：便携模式 `dataDir == $INSTDIR`，更新包默认落 `<dataDir>\updates`，安装器启动约 1 s 后 `Stop-Process` 命中自己——症状是「点安装，应用和安装器一起消失」，同一个 exe 移到桌面就能装。`--updated`（D-284）只跳过弹框，**不跳过这条 kill**。仓库已在 `apps/desktop/build/installer.nsh` 覆盖 `customCheckAppRunning`，只按 IMAGENAME（`tasklist` / `taskkill`）匹配应用本体；`installer-script.test.ts` 是源码守卫。**不要**改回路径前缀判断，也**不要**假设「安装包放在 `updates` 里」是安全的。
 
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 

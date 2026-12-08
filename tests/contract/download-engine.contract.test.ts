@@ -109,6 +109,30 @@ describe('L1 DownloadEngine contract · both implementations', () => {
     });
   });
 
+  it('D-329: a probe killed at the metadata ceiling is NETWORK_TIMEOUT, not UNKNOWN', async () => {
+    const { ports, state } = createInMemoryPorts();
+    // The adapter's kill leaves NO stderr — the keyword table has nothing to
+    // match, which is how a slow probe used to surface as "未知错误" (D-329).
+    state.spawnResults.set('yt-dlp.exe', {
+      exitCode: null, stdout: '', stderr: '', timedOut: true,
+    });
+    const logger = new Logger({ ports, appVersion: '0.1.0' });
+    const mapper = new ErrorMapper({ clock: ports.clock });
+    const engine = new YtDlpEngine({
+      ports, logger, mapper, enginePath: 'C:/runtime/yt-dlp.exe',
+      jsRuntimePath: 'C:/runtime/node.exe', appVersion: '0.1.0',
+    });
+    await expect(engine.probe('https://example.org/v', OPTS)).rejects.toMatchObject({
+      code: 'NETWORK_TIMEOUT',
+      retryable: true,
+    });
+    // Same verdict on the playlist probe path (its own 60 s ceiling).
+    await expect(engine.probePlaylist('https://example.org/p', OPTS)).rejects.toMatchObject({
+      code: 'NETWORK_TIMEOUT',
+      retryable: true,
+    });
+  });
+
   it('M4-4: probePlaylist is real (flat playlist argv); selfUpdate degrades without a source', async () => {
     const { ports, state } = createInMemoryPorts();
     state.spawnResults.set('yt-dlp.exe', {
