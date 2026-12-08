@@ -3526,3 +3526,15 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 决策 | `probe()` / `probePlaylist()` 在 `probeSucceeded` 之前先判 `result.timedOut`：抛 `NETWORK_TIMEOUT`（`retryable: true`，文案「网络超时，可重试」），日志改记 `{timeoutMs, exitCode, stderrBytes}`（原来的 `{stderr:""}` 什么也说明不了）；上限值提成常量 `PROBE_TIMEOUT_MS=30_000` / `PLAYLIST_PROBE_TIMEOUT_MS=60_000`，只用于元数据探测，下载流仍不设上限。**不提高上限、不加自动重试**：30 s 是产品边界，慢网应如实报超时并让用户重试；提高上限会把「转圈很久」变成新的投诉。 |
 | 验证 | `download-engine.contract.test.ts` 新增用例：`{exitCode:null, stdout:'', stderr:'', timedOut:true}` 下 `probe` 与 `probePlaylist` 都抛 `NETWORK_TIMEOUT`、`retryable:true`（该文件已映射 A-4.6-04 / A-4.1-05 / A-D329）。日志证据见「现象」。 |
 | 未覆盖 | ① 未在真机复测「慢代理下 30 s 超时 → 界面显示网络超时」这一步（需业主网络环境）；② 预检自身的 20 s 预算与 `TIMEOUT` 状态本来是对的，本轮不动；③ 报告里 `argv` 仍为空——失败发生在**下载 argv 构建之前**（元数据探测阶段），错误报告取的是任务请求的 argv；要显示探测 argv 需要在 `AppError.context` 里带上 probe argv 并让报告优先使用它，属独立改动，未做；④ 业主那台机器的根因（代理 / TUN / Fake-IP 下 YouTube 首字节 30 s 不返回）没有在本轮定位到具体环节，只证明「同一 URL 稍后能成」。 |
+
+---
+
+## D-330 · 2026-12-08 · ffmpeg 改钉 dated autobuild tag：堵掉「rolling `latest` 每次都让 CI 变红」的结构性缺口（D-326 的已知缺口收口）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | PR（`dev` → `main`，HEAD `98aa031`）的 CI 第三次红在同一步 `Verify bundled runtime against the committed manifest`：`ffmpeg HASH_MISMATCH FFMPEG_MISSING`，`allRequiredOk=false`；同一份工作树在业主本机 `check-runtime` 是 3/3 OK。日志时间线：CI `13:59:18Z` 执行 `fetch-runtime --only=ffmpeg`，源是 `…/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip`；GitHub API 显示该 `latest` **在 13:58:31Z 刚被上游重新发布**（autobuild-2026-12-08-12-40）。也就是说 CI 取到的是「一秒前刚换过字节」的包。 |
+| 根因 | `fetch-runtime` 从 **rolling tag `latest`** 解析 ffmpeg，而 manifest 提交的是某一次下载的 SHA-256。`latest` 是可变指针（上游每天/每几小时重发布），提交内哈希与「CI 当场重新下载的字节」之间的对应关系只能偶然成立——这就是 D-326 明确登记过、pit 55 写明的结构性缺口，不是代码回归。本次是它第 3 次咬人（前两次见 D-326）。 |
+| 决策 | 把 ffmpeg 钉到**具体 dated autobuild tag**：`FFMPEG_TAG = autobuild-2026-12-08-12-40`、资产 `ffmpeg-n9.1-15-gf808c539ae-win64-lgpl-shared-9.1.zip`（`FFMPEG_PINNED_SIZE = 82_801_119`）。`resolvePinnedRelease()` 只读该 tag 的资产列表（不再读 `tags/latest`），`sourceUrl` / `releaseTag` 都落到不可变地址；资产名正则同时接受 `-n9.1-latest-`（旧滚动写法）与 `-n9.1-15-g<hash>-`（dated 写法），半更新常量时在资产查找处**显式报错**而不是静默选错行。**bump 是刻意动作**（脚本头注释写死四步：挑最新 dated tag → 改三行 → `fetch-runtime --only=ffmpeg` → `--finalize` 并连同 manifest 提交），CI 永远不自己升级 ffmpeg。保留 API 尺寸校验与 50–150 MB 边界兜底；`--latest` 仍只作用于 yt-dlp。 |
+| 验证 | `node scripts/fetch-runtime.mjs --only=ffmpeg` → `OK bin files=10`，源为 `…/releases/download/autobuild-2026-12-08-12-40/…`；`--finalize` 写出 13 条目；`node scripts/check-runtime.mjs` → **3/3 required OK**（ffmpeg `n9.1-15-gf808c539ae-20261208`，此前 `n9.1-12-…-20261206`）；manifest 的 `sourceUrl` / `releaseTag` 均为具体 tag；`local-gate --quick` 7/7；全量 `npm test` 0 failed（脚本改动不触测试，但按流程复跑）。 |
+| 未覆盖 | ① 真实 runner 上的复跑要等这次推送后的 CI；② dated tag 也会被上游按窗口清理（2026-12-08 站上保留 36 个 dated tag，最旧 `autobuild-2025-01-31`，约两年窗口），被清时 `fetch-runtime` 会 404——这是**显式失败**，按上述四步 bump 即可，**不许**因此把 `check-runtime` 降级成「只查存在与尺寸」；③ ffmpeg 版本从 `20261206` 前移到 `20261208`，合并/转码路径没有代码改动，但未在真机重新点过一次下载+合并。 |
