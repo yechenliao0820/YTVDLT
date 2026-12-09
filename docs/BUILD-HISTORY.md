@@ -160,3 +160,16 @@
 | latest.yml 回读 | 从 Release 下载 `latest.yml` 与本地逐字节相同（341 B，`d861a32d…cce5`） |
 | 发布后校验 | ① `releases/latest` 返回 `v0.3.4`、`draft=false`；② 三个资产 `digest` 与本地 SHA-256 相同；③ `git rev-list -n1 v0.3.4` == 打包提交 `016a695`（发布时的 dev HEAD；发布后仅追加文档提交，未移动 tag） |
 | 发布状态 | **已发布**（业主明确指令）；`main` 尚未合并本版，PR 仍由业主创建 |
+
+## 0.3.5 构建（2026-12-09）
+
+| 项 | 内容 |
+|---|---|
+| 版本 | 0.3.5（根 `package.json` 与 `apps/desktop/package.json` 同步；十进制进位） |
+| 提交 | `134d9fc`（提版 + 随包说明 + CHANGELOG + 中英 README + 预算）。打包在提交前于工作树完成，**随包内容与该提交一致**（该提交另含不随包的文档 / 预算 / 测试改动） |
+| 命令 | `node scripts/build-desktop.mjs` → `node node_modules/electron-builder/cli.js --config apps/desktop/electron-builder.yml --config.directories.output=dist-0.3.5 --win nsis`。用随包 `resources/runtime/win-x64/node.exe`（v24.22.2）跑（坑 153：本机 PATH 无 node / pnpm，pnpm 走 corepack 垫片）。**未打便携版**（铁律 9：便携版与更新清单属点名项） |
+| 产物 | `dist-0.3.5/YTVDLT.Setup.0.3.5.exe` 229,256,611 B `sha256:d6281b58…a13b02`（完整 `d6281b582f121794425df0bd21114883cad3202c95b990a6b6c503d7f3a13b02`）；`YTVDLT.Setup.0.3.5.exe.blockmap` 240,826 B `sha256:c03523f6…ada6`；`latest.yml` 341 B `sha256:743f62b4…8ddc3` |
+| latest.yml | `version: 0.3.5`，`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.5.exe`（D-313 起本地构建名本身就是点号，无需手工改写），`size` 229,256,611，`sha512` 与安装包实算的 base64 一致，`releaseDate` 2026-12-09T10:21:10.324Z |
+| 校验 | `check-release --latest-yml dist-0.3.5/latest.yml` → **8 pass / 0 fail**；asar 内验到本轮代码指纹（`arbitrateRuntimeState` / `sawActive` / `portableUnsupported` / `0.3.5`）；`win-unpacked/YTVDLT.exe` 版本资源含 0.3.5；打包未破坏根 `package.json`（14 条 scripts / 9 个 devDependencies 齐全） |
+| 发布 | **待业主授权，且须先把 0.3.5 的提交合进 `main`**：`af81537`（D-331…D-336）已由 PR #28 合入 `main`（`82cfcf8`），`134d9fc` 仍在 `dev`；tag 必须指向 `main` 头（§11） |
+| 未做 | 未打便携版；**未做安装 / 升级 / 卸载真机验证**（三条修复均只有自动化证据）；未发布 Release |
