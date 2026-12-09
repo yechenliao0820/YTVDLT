@@ -52,12 +52,9 @@
   function waitPhase(id) { return MODEL.waitPhase(id); }
   function shell() { return global.YTVDLT && global.YTVDLT.shell ? global.YTVDLT.shell : null; }
 
-  /**
-   * D-76 / D-162 / D-164 / D-209 button matrix — moved from queue.js with one
-   * registered adaptation (D-298): the live branch no longer reads the page's
-   * live flag directly, the caller injects it as `liveActive`. queue.js passes
-   * the flag for the context menu, renderCard passes `ctx.isLive()`.
-   */
+  /** D-76 / D-162 / D-164 / D-209 button matrix — moved from queue.js with one
+   *  registered adaptation (D-298): the caller injects `liveActive` (queue.js
+   *  passes it for the context menu, renderCard passes `ctx.isLive()`). */
   function actionsFor(task, liveActive) {
     var running = task.state === 'Running' || task.state === 'FetchingInfo';
     var retryable = task.state === 'Error' || task.state === 'Canceled';
@@ -170,8 +167,9 @@
       return bar;
     }
 
-    /** Numeric progress: the classic filled track. Only reached when the value is a
-     *  real number (`0` included), so the width never falls back to a guess. */
+    /** Numeric progress track, only for a real number (`0` included). D-339: a
+     *  terminal task keeps its real progress but must stop reading as "still
+     *  downloading" — Canceled gray, Error red; Running keeps the accent. */
     function valueBar(task) {
       var pct = hasPercent(task) ? Math.max(0, Math.min(100, task.percent)) : 0;
       var bar = el('div', 'bar');
@@ -179,6 +177,8 @@
       fill.style.width = pct + '%';
       bar.appendChild(fill);
       bar.setAttribute('data-percent', String(task.percent));
+      if (task.state === 'Canceled') bar.setAttribute('data-tone', 'canceled');
+      else if (task.state === 'Error') bar.setAttribute('data-tone', 'failed');
       return bar;
     }
 

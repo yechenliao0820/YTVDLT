@@ -3622,3 +3622,35 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 决策 | ① **预算手工上调 145 → 211**（`scripts/file-size-budgets.json`），不走 `--write-baseline`（D-313 起它只取 `min(已记录, 当前)`，永远抬不上去）；② 测试补一条 **import 装载路线**（`installUiGlobals` + `loadUiModule`）让该文件真正进入 v8 统计，并顺带加两条真守卫：每个版本条目必须带日期与 zh/en 正文、版本号唯一且新版在前，以及**随包说明必须覆盖根 `package.json` 的当前版本号**（D-287 的「不补就打包，设置页只会显示『此版本没有附带更新说明』」从此由测试挡住）。**不改**门禁脚本、不放宽棘轮阈值、不下调任何基线。 |
 | 验证 | `check-coverage-ratchet` → **0 违规**（该文件覆盖率 0% → 99.52%，`packages/ui` 组反而高于基线）；`check-file-size` → 0 违规；全量 `npm test` 3406 passed / 6 skipped / 0 failed；`run-e2e.mjs` 31/31 + 反例 5/5（发版说明是 live-only 面板，静态基线零改动）。 |
 | 未覆盖 | ① **这个预算每发一版都要手工上调一次**——建议下一轮在「把它加入 exempt（与 `messages.js` 同类：双语字典）」和「发版时裁剪旧版本条目」之间选一个；本次没有动门禁脚本的 `EXEMPTION_REASONS`（五个 exempt 是业主定下的集合）。② 新守卫读的是根 `package.json` 的 version，若将来出现「提版但说明延后」的流程，需要先调整这条断言；③ 未在真机打开设置页「本版更新内容」确认 0.3.5 文案排版（铁律 9）。 |
+
+## D-338 · 2026-12-09 · 语言切换与页面跳转的观感：遮罩改为「页面就绪才撤」，页面进入加左上角放大动画
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主实测：切换中英文时「闪一下」，中文→英文闪出空白、英文→中文闪出空白 UI 界面；点「设置」时整个界面是硬切，没有过渡。全屏切换上一轮已按 D-323 去掉遮罩并恢复正常，语言切换仍闪。 |
+| 根因 | 三个相位叠加，全部来自 D-244 的遮罩实现：① 点击页把不透明遮罩淡入 150 ms 再跳转，这段是**纯空白**（`var(--bg)` 铺满）；② 启动页的遮罩**固定 80 ms 后就淡出**，而队列页此刻还在等第一条 `TASK_LIST`（`queue.js::refresh`），于是露出来的是 `data-state="loading"` 的空壳；③ 数据到达后卡片直接弹出。设置页跳转则是 `app-nav.go()` 直接 `location.assign`，浏览器在旧文档被替换前一直显示旧页面，所以是硬切。 |
+| 决策 | ① **启动侧遮罩改为由页面显式撤除**：新增 `YTVDLTNav.notifyReady()`，队列页在第一条 `TASK_LIST` 回复（真实列表或诚实的错误态）时调用，设置页在 `settings:get` 快照落地时调用；遮罩保持到此刻才淡出，**空壳不再出现**。② **700 ms 硬上限兜底**：页面永不答复（如回复挂死）时由 `app-nav` 自己撤除，绝不永久白屏。③ `notifyReady` **只认启动侧遮罩**（`veil.__boot`），点击侧的淡入遮罩不会被落在 hold 窗口内的轮询回复提前撤掉——这是实现时发现并当场堵掉的竞态。④ **页面进入动画**：`install()` 给宿主根挂 `data-page-enter`，`layout.css` 用 `opacity 0→1 + scale 0.94→1`、`transform-origin: top left`、220 ms 合成器动画（无重排、不引入 D-323 判定为「比它盖的东西更贵」的遮罩），动画结束由定时器摘属性。⑤ 两项都沿用 live-only 门：无桥（静态预览 / e2e）、`case=` 夹具 URL、reduced-motion 一律不挂，**静态基线零改动**。⑥ D-141 的整页重载语义**一字未改**（仍是重载，不是原地重绘）。 |
+| 验证 | `check-file-size` → 0 违规（四个改动文件全部压在既有预算内：`app-nav.js` 508/509、`queue.js` 1329/1329、`settings.js` 419/419、`layout.css` 254/254，为守住预算压缩了注释措辞而非放宽预算）；`ui-shell-family` 50 passed（含新增：notifyReady 才撤、700 ms 兜底、点击侧遮罩不受影响、页面动画三条门禁）、`ui-queue-page` 72 passed、`ui-settings-page` 69 passed、`ui-module-load-smoke` 49 passed。 |
+| 未覆盖 | ① **没有消除空白本身**——整页重载期间必然有一段不透明遮罩（业界做法是原地重绘文本、不重载，见 D-141 的冻结理由）；本次只是把它从「空白 → 空壳 → 内容」三段压成「一次柔和的淡入」，若业主要真正的零闪，需要另立决策把 `i18n.apply()` 改成双向（当前只 zh→en）并给每个动态模块补重绘，属大改。② **首帧竞态未处理**：遮罩由 `app-nav.js` 在 body 末尾装载，理论上解析器可能在此之前先画一帧（会是中文静态标记而非空壳）。为不改动 15 张 DOM 基线的装载链，本轮没有把该脚本前移到 `<head>`。③ **真机观感未验证**：全部为离线单测，打包与真机点一遍待业主点名（铁律 9）。④ 页面进入动画目前对冷启动同样生效（首屏也会有 220 ms 淡入），若业主只想保留页面间跳转，需要加导航标记区分。 |
+
+## D-339 · 2026-12-09 · 终态任务进度条与取消徽标的颜色：取消=中性灰、失败=红，真实进度一个字节不动
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主实测 + 在线审计：任务取消后进度条仍是品牌蓝，「已取消」不醒目，Error 与 Canceled 的进度条颜色无区分（两者都沿用 `--accent`）。 |
+| 根因 | `queue-card.js::valueBar()` 只写百分比、填充宽度与 `data-percent`，**没有任何状态维度**；`queue/index.html` 里数值条只有 `.bar > i { background: var(--accent) }` 一条颜色规则，仅 `done`（绿）与 `work`（琥珀）带 `data-tone`。徽标层早就有灰/红区分，但数值条没有，于是「保留真实历史进度」这个正确设计在视觉上读成了「还在下载」。`progressMode()` 本身没错（Canceled/Error 有值→`value`、无值→`none`），未改。 |
+| 决策 | ① `valueBar()` 按状态写 `data-tone`：`Canceled → canceled`、`Error → failed`、`Running` 及其它**不写**（保持 `--accent`）；百分比、宽度、`data-percent` 一律不动，取消不清零、不转不确定动画。② CSS 两条规则：`.bar[data-tone="canceled"] > i → var(--muted)`（中性灰，**不跟随强调色**，浅 `#5c6b7a` / 深 `#9fb0c2` 两套都看得清）、`.bar[data-tone="failed"] > i → var(--danger)`。③ 取消徽标：12px、纵向内边距 1px→2px、加一圈低对比度中性边框、文字改 `color-mix(ink 70%, muted)` 提高对比度；颜色全部由主题变量混合得出，深色自动成立，不新增 dark 覆盖。④ **不动** `progressMode` / `paintKey` / `progressKey` / `patchProgress` / 状态机 / DTO / 取消协议——`paintKey` 含 `state`，Running→Canceled 必触发整卡重绘；`patchProgress` 只改填充宽度与文案，不碰 `data-tone`，所以取消态下百分比变化不会丢颜色。⑤ 两个文件预算均为零余量（`queue-card.js` 367、`queue/index.html` 376），靠压缩既有注释措辞守住，**没有上调预算**。 |
+| 验证 | `queue-progress.test.ts` 新增 8 条（Running 无 tone / Canceled+percent / Error+percent / Canceled+null / Error+null / Completed 绿条 / Running→Canceled 重绘换色 / 取消态原地补丁不丢 tone），该文件 21 passed；`queue-stage.test.ts` 7 passed；全量 `npm test` **3425 项：3419 passed / 0 failed / 6 skipped**；`run-e2e.mjs` **31/31 + 反例 5/5**；`check-file-size` 0 违规；`check-coverage-ratchet` 0 违规；五包 `tsc --noEmit` 全 OK；`build-desktop` 已跑。 |
+| 基线重建范围 | 仅 **7 个队列用例**，逐 case `--update-baselines`（未全量覆盖）：`queue-ready` / `queue-en` / `queue-dark` / `queue-audio` / `queue-prefill`（DOM + PNG，含灰/红条与取消徽标）、`queue-empty` / `queue-error`（**仅 DOM**，PNG 0 px——无卡片或卡片隐藏）。其余 24 个用例（含 settings / batch / detail / log / format / subtitle / playlist）**全程 0 px 未动**。 |
+| 未覆盖 | ① **真机未验证**（铁律 9）：全部为离线单测 + headless 截图，未在打包版窗口里点一次取消。② 取消徽标增高约 2px，含取消卡片的那一行会略微下移——截图确认网格与卡片对齐未被破坏，但**没有在更窄的窗口尺寸下复测**（响应式仍由 `layout.css` 的 `--ui-step` 负责，未改）。③ `patchProgress` 仍不更新 `data-percent`（既有 D-112 行为，本轮未改）；④ 未改任何底层取消逻辑，故「取消后进度保留 / 重试清零」仍只有既有测试背书。 |
+
+## D-340 · 2026-12-09 · 取消徽标几何回退：与「已完成 / 失败」完全同尺寸，只调颜色关系（D-339 的徽标部分作废）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | D-339 把「已取消」徽标改成 12px + 2px 纵向内边距 + 1px 边框后，业主实测：比「失败 / 已完成」大一圈、像被描边的按钮，文字过深，整体突兀。 |
+| 根因 | 我把「提高辨识度」做成了「加大几何 + 加描边」，而徽标是一个**体系**——只要有一个状态的方框比别的大，它就必然显得突兀；浅灰底上的 1px 描边读成了控件边框，文字用 ink/muted 混合后接近纯黑，违反「中等深度中性灰」。进度条那部分（canceled 灰 / failed 红）是对的，不动。 |
+| 决策 | 取消徽标几何**完全回到 `.badge` 基线**（11px、`padding: 1px 8px`、圆角 9px、**无边框**），与 Completed / Error 逐像素同尺寸；只调颜色关系：淡中性灰填充 `#eef1f5` + 中等深度中性灰文字 `--muted`（浅 4.83:1 / 深 6.48:1，均过 WCAG AA），无描边、无图标、无 opacity、不加阴影或发光；深色沿用 `#202b36` 底 + `--muted` 文字（6.48:1）。**不**用 inset box-shadow 画内描边（任务书明令禁止阴影/发光），也**不**靠减 padding 换边框（会违反「padding 保持现有值」）。D-339 的进度条 `data-tone` 映射一字未改。 |
+| 验证 | 逐 case 重建后 `run-e2e.mjs` **31/31 + 反例 5/5**（其余 24 个用例全程 0 px）；`check-file-size` 0 违规（`index.html` 373 < 376）；五包 `tsc --noEmit` 全 OK；全量 `npm test` 见交付报告。前后对照截图：`reports/badge-compare/{before,after}-{light,dark}.png`（整页）与 `-crop.png`（首行卡片特写）。 |
+| 基线重建范围 | 与 D-339 相同的 **7 个队列用例**，逐 case `--update-baselines`（未全量覆盖）：`queue-ready` / `queue-en` / `queue-dark` / `queue-audio` / `queue-prefill`（DOM + PNG）、`queue-empty` / `queue-error`（仅 DOM，PNG 0 px）。 |
+| 未覆盖 | ① **真机未验证**（铁律 9）；② 徽标辨识度属主观验收，最终以业主确认为准；③ 未在更窄窗口下复测徽标与卡片换行（响应式仍由 `layout.css` 的 `--ui-step` 负责，本轮未改）。 |

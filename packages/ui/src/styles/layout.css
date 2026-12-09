@@ -187,15 +187,16 @@ html body #queue-fullscreen { display: none; }
  * relayout for that same switch is 26-110 ms, so there is nothing worth
  * covering. Fullscreen now just reflows, like Chrome / Edge / VS Code. */
 
-/* ---------- D-244: language-switch transition veil (live-only) ---------------
+/* ---------- D-244 / D-338: language-switch transition veil (live-only) ------
  * Mounted by shell/app-nav.js only around a real language reload (D-141 keeps
  * the full-page reload; this only softens its optics): the clicking page fades
  * it in over ~150 ms and navigates while opaque, the booting page mounts it
  * opaque before the first paint and fades it out. Unlike the fs veil there is
  * no `transition: none` on the active state — the fade-IN must animate too.
- * Never mounts for `case=` fixture URLs (e2e baselines untouched) nor under
- * reduced motion; colours follow the theme background variable, so neither
- * theme flashes white. */
+ * D-338: the boot page lifts it when it has real content (`notifyReady`), not
+ * on a fixed timer, so an empty loading shell never shows through.
+ * Never mounts for `case=` fixtures nor under reduced motion; colours follow
+ * the theme background variable, so neither theme flashes white. */
 .ytv-lang-veil {
   position: fixed;
   inset: 0;
@@ -208,6 +209,20 @@ html body #queue-fullscreen { display: none; }
 .ytv-lang-veil[data-active="true"] {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* ---------- D-338: page-enter transition (live-only) ------------------------
+ * `shell/app-nav.js` sets `data-page-enter` on the page host root at install
+ * (live bridge only — never for `case=` fixtures or reduced motion), so a page
+ * hop grows in from the top-left corner instead of hard-cutting. Opacity +
+ * transform only: compositor work, no layout, no cover (D-323). */
+@keyframes ytv-page-enter {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: none; }
+}
+html body [data-page-enter="true"] {
+  transform-origin: top left;
+  animation: ytv-page-enter 220ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
 }
 
 html body .settings-page {

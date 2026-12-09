@@ -868,7 +868,7 @@ describe('D-244 · app-nav：语言切换过渡遮罩（localeReload / localeVei
     }
   });
 
-  it('localeVeilConsume：无标记不挂；有标记先消费再首帧铺不透明遮罩，reveal 后淡出移除', () => {
+  it('localeVeilConsume：无标记不挂；有标记先消费再首帧铺不透明遮罩，notifyReady 才淡出移除', () => {
     const data = seedSession();
     // ① 无标记的正常启动：绝不出现遮罩。
     navRef.localeVeilConsume();
@@ -880,13 +880,46 @@ describe('D-244 · app-nav：语言切换过渡遮罩（localeReload / localeVei
     expect(veilInBody()).toBe(true);
     const veil = veilOf()!;
     expect(veil.getAttribute('data-active')).toBe('true'); // 首帧即不透明，无淡入
-    vi.advanceTimersByTime(80);
-    expect(veil.getAttribute('data-active')).toBe('false'); // reveal 期结束开始淡出
+    // D-338：旧的 80ms 固定 reveal 没了 —— 页面拿出真实内容前遮罩一直不透明，
+    // 不会再露出 data-state="loading" 的空壳。
+    vi.advanceTimersByTime(600);
+    expect(veil.getAttribute('data-active')).toBe('true');
+    expect(navRef.notifyReady()).toBe(true);
+    expect(veil.getAttribute('data-active')).toBe('false'); // 页面就绪 → 开始淡出
     vi.advanceTimersByTime(220);
     expect(veilInBody()).toBe(false);
-    // ③ 再次消费：标记已经没了，不再挂第二层。
+    // ③ 再次通知是幂等空操作（队列每次轮询回复都会调），标记也已消费不再挂第二层。
+    expect(navRef.notifyReady()).toBe(false);
     navRef.localeVeilConsume();
     expect(veilInBody()).toBe(false);
+  });
+
+  it('D-338：页面永不 notifyReady 时 700ms 上限兜底淡出（不会永久白屏）', () => {
+    const data = seedSession();
+    data.set('ytvdlt.locale.veil', '1');
+    navRef.localeVeilConsume();
+    const veil = veilOf()!;
+    vi.advanceTimersByTime(699);
+    expect(veil.getAttribute('data-active')).toBe('true'); // 上限未到，仍不透明
+    vi.advanceTimersByTime(2);
+    expect(veil.getAttribute('data-active')).toBe('false'); // 上限到点，兜底淡出
+    vi.advanceTimersByTime(220);
+    expect(veilInBody()).toBe(false);
+  });
+
+  it('D-338：点击侧遮罩不受 notifyReady 影响（轮询回复落在 hold 窗口内也不撤）', () => {
+    const data = seedSession();
+    win().location.href = 'file:///C:/app/pages/queue/index.html?v=9.9.9';
+    win().location.search = '?v=9.9.9';
+    (win().location as any).replace = () => { /* 测试桩不换文档 */ };
+    expect(navRef.localeReload('file:///C:/app/pages/queue/index.html?lang=en')).toBe(true);
+    const veil = veilOf()!;
+    vi.advanceTimersByTime(16);
+    expect(veil.getAttribute('data-active')).toBe('true');
+    expect(navRef.notifyReady()).toBe(false); // 不是启动侧遮罩 → 绝不提前撤
+    expect(veil.getAttribute('data-active')).toBe('true');
+    expect(data.has('ytvdlt.locale.veil')).toBe(true);
+    vi.advanceTimersByTime(700); // 走完安全网，由 afterEach 收尾
   });
 
   it('localeVeilConsume 豁免：case= 夹具 URL 与 reduced-motion 都只消费不挂遮罩', () => {
@@ -1082,6 +1115,62 @@ describe('D-187 · app-nav：settings / other 页变体与 i18n 缺席回退', (
       win().YTVDLT.i18n = i18n;
       root.removeAttribute('lang');
       navRef.setFullscreenState(false);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// D-338 · 页面进入动画（resetModules 重装，拿全新实例）
+// ---------------------------------------------------------------------------
+describe('D-338 · app-nav：页面进入动画（live-only，基线零改动）', () => {
+  const host = () => node('queue-root');
+
+  it('带桥安装：宿主挂 data-page-enter，动画时长后由定时器摘掉', async () => {
+    host().children.length = 0; // 清掉上一轮注入的 nav
+    vi.resetModules();
+    win().location.pathname = '/app/pages/queue/index.html';
+    win().location.search = '?v=9.9.9';
+    await loadUiModule('shell/app-nav.js', globals!);
+    navRef = win().YTVDLTNav;
+    expect(host().getAttribute('data-page-enter')).toBe('true');
+    vi.advanceTimersByTime(320);
+    expect(host().getAttribute('data-page-enter')).toBeNull(); // 动画结束后不留残留
+  });
+
+  it('无桥（静态预览 / e2e）与 reduced-motion 都不挂：冻结基线与减动效用户零变化', async () => {
+    const original = win().ytvdltBridge;
+    host().children.length = 0;
+    vi.resetModules();
+    delete win().ytvdltBridge;
+    try {
+      await loadUiModule('shell/app-nav.js', globals!);
+      navRef = win().YTVDLTNav;
+      expect(host().getAttribute('data-page-enter')).toBeNull();
+    } finally {
+      win().ytvdltBridge = original;
+    }
+    host().children.length = 0;
+    vi.resetModules();
+    doc().documentElement.setAttribute('data-motion', 'reduced');
+    try {
+      await loadUiModule('shell/app-nav.js', globals!);
+      navRef = win().YTVDLTNav;
+      expect(host().getAttribute('data-page-enter')).toBeNull();
+    } finally {
+      doc().documentElement.removeAttribute('data-motion');
+    }
+  });
+
+  it('case= 夹具 URL 不挂：e2e 截图基线的 DOM 一字不变', async () => {
+    host().children.length = 0;
+    vi.resetModules();
+    win().location.search = '?case=queue-en&lang=en';
+    try {
+      await loadUiModule('shell/app-nav.js', globals!);
+      navRef = win().YTVDLTNav;
+      expect(host().getAttribute('data-page-enter')).toBeNull();
+    } finally {
+      win().location.search = '?v=9.9.9';
     }
   });
 });

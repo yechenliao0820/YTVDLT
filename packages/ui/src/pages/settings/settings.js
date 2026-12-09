@@ -374,13 +374,13 @@
     var pendingSettings = invokeBridge('ytvdlt:settings:get', {});
     if (pendingSettings !== null) {
       Promise.resolve(pendingSettings).then(function (snapshot) {
+        // D-338: persisted values landing lifts the language-switch cover.
+        // `typeof global` keeps the vm-sliced repaint test alive (D-166 follow-up).
+        if (typeof global !== 'undefined' && global.YTVDLTNav && typeof global.YTVDLTNav.notifyReady === 'function') global.YTVDLTNav.notifyReady();
         if (snapshot === null || typeof snapshot !== 'object') return;
-        // D-106: config.json is authoritative; repaint once it has landed so
-        // the three segmented controls never show a stale local value.
+        // D-106: config.json is authoritative — repaint so the controls never go stale.
         paintTheme();
-        // D-166 follow-up: `autostart` on the snapshot is the HKCU Run truth
-        // (m5-channels reads the registry). The initial paint above falls back
-        // to `__YTVDLT_SETTINGS__`, which the packaged app never injects —
+        // D-166 follow-up: `autostart` on the snapshot is the HKCU Run truth;
         // without this repaint the checkbox showed a stale `false`.
         if (autostart !== null && typeof snapshot.autostart === 'boolean') {
           autostart.checked = snapshot.autostart;
