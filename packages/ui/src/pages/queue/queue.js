@@ -397,19 +397,19 @@
       statusRefreshDue = false;
     }
     return call('TASK_LIST', listPayload).then(function (result) {
+      // D-338: the first reply (real list or honest error state) is what lifts
+      // the language-switch cover; notifyReady is idempotent on later polls.
+      if (global.YTVDLTNav && typeof global.YTVDLTNav.notifyReady === 'function') global.YTVDLTNav.notifyReady();
       if (!result || result.ok === false) { live.error = true; render(); return; }
       var wasError = live.error;
-      // D-141: the very first reply must always repaint — with an empty queue
-      // the data is identical to the pre-reply placeholder, so the paint-key
-      // comparison below would otherwise swallow the transition to "empty".
+      // D-141: the first reply must always repaint — with an empty queue the
+      // data matches the placeholder, so the paint-key compare would swallow it.
       var firstReply = live.tasks === null;
       live.error = false;
       live.tasks = (Array.isArray(result.items) ? result.items : []).map(toTask);
-      // D-148: the FIRST real TASK_LIST reply (never fake data) is what arms
-      // the Star-prompt timer (D-299: schedule() defaults to the 45 s delay —
-      // the constant moved into queue-star-prompt.js). Before this point the
-      // queue is unknown, so the "no task in flight" guard could not be honest
-      // yet.
+      // D-148: the FIRST real reply (never fake data) arms the Star-prompt timer
+      // (D-299: 45 s default lives in queue-star-prompt.js); before this point
+      // the queue is unknown, so the "no task in flight" guard could not be honest.
       if (firstReply) starPrompt.schedule();
       // Recovering from an error must always repaint, even if the data matches.
       if (firstReply || wasError || paintKey(live.tasks) !== lastPaint) { render(); return; }
