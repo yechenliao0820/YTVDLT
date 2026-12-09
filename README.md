@@ -19,34 +19,33 @@ dialog on first launch.
 - Download engine: bundled `yt-dlp`, verified and replaceable at runtime
 - Maintainability: a one-way layering rule keeps all queue logic offline-testable
 
-## Latest release — 0.3.3
+## Latest release — 0.3.5
 
 | | |
 |---|---|
-| Released | 2026-11-26 |
-| Artifact | `YTVDLT.Setup.0.3.3.exe` — NSIS installer, Windows x64, 226,344,798 B |
-| SHA-256 | `51a73c0f4dab1d40fa3bfd8b77fc5507de1b5fd8f61b5a09705b838bba2d1344` |
-| Tag / release baseline | `v0.3.3` |
-| Downloads | [Release 0.3.3](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.3) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
+| Released | 2026-12-09 |
+| Artifact | `YTVDLT.Setup.0.3.5.exe` — NSIS installer, Windows x64, 229,256,611 B |
+| SHA-256 | `d6281b582f121794425df0bd21114883cad3202c95b990a6b6c503d7f3a13b02` |
+| Tag / release baseline | `v0.3.5` |
+| Downloads | [Release 0.3.5](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.5) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
 
-**What changed in 0.3.3** — the close-out of two online-audit rounds on top of
-0.3.2 (D-244…D-282); no new feature surface. Categorized downloads land in real
-folders: with *subfolder by extractor / playlist* enabled, files go to
-`<output>/<Extractor>/<Playlist>/` instead of a literal `%(extractor_key)s`
-directory. Restored UI feedback: the queue status line, the delete dialog's
-"also delete local files" checkbox and its explanation, the Settings "open
-release page" button, the task-log body and the batch row list are visible
-again. A damaged `tasks.json` no longer bricks startup — restore, enqueue,
-retry and delete keep working and the queue refills a freed slot. A configured
-download folder that still contains an unresolved `%VARIABLE%` is refused up
-front instead of creating a literal directory. Under the hood: config, command
-templates and history imports are persist-first with per-element validation;
-the thumbnail index is byte-backed up before repair; covers only load over
-https and a credentials-carrying SOCKS update proxy is refused; the quit path
-cancels in-flight downloads inside a bounded budget that a second quit can no
-longer cut short; and every yt-dlp spawn starts with `--ignore-config
---no-plugin-dirs` so stray user configs and plugin directories cannot bypass
-the argv allowlist.
+**What changed in 0.3.5** — settings and update experience, plus two online-audit
+rounds (D-319…D-336). A new **Download control** panel puts speed limit,
+simultaneous downloads, fragment concurrency and IPv4-only in the UI instead of
+the config file. The **yt-dlp engine update** became a real surface: a visible
+check, one-click download, live progress and cancel at any time. The **portable
+build no longer offers in-app engine updates** — it runs from a temp folder that
+is wiped on exit, so the result could not survive a restart — and the panel says
+so instead of pretending. **Command templates** can be edited in place. Windows
+gets **"shut down when this queue finishes"** (30 / 60 / 120 / 300 s): it fires
+only after the queue drains, cancels on a failed task, a new task during the
+countdown or a quit, and only ever aborts a shutdown this app started. An
+upgrade, a repair install or a portable restart no longer reports **"runtime
+incomplete"** on every launch — the files were fine all along. In-app install no
+longer kills its own installer, so "clicked OK and the installer vanished" is
+gone (0.3.4 → 0.3.5 is the first upgrade that gets this). A metadata probe killed
+by the 30 s limit now reports a retryable **network timeout** instead of
+"unknown error", and switching fullscreen no longer blanks the page for a second.
 
 The installer is **not code-signed**; SmartScreen will warn once on first run.
 
@@ -281,8 +280,8 @@ Stated plainly rather than glossed over:
   on the packaged installer — startup & version truth, the app update check
   (with live release-notes aggregation), component status, a real download
   into the Videos library, open-folder, delete-with-files (recycle bin),
-  mid-download cancel, and the second-instance deep-link prefill. 0.3.2 and
-  0.3.3 were validated by the automated gates (typecheck, the full suite with
+  mid-download cancel, and the second-instance deep-link prefill. 0.3.2 through
+  0.3.5 were validated by the automated gates (typecheck, the full suite with
   coverage, the screenshot E2E with its negative controls) plus packaging
   inspection (version resources, asar contents, icon payloads, SHA-256) — they
   were not installed and clicked through. The close-to-tray fix (D-220 / D-224,
@@ -290,15 +289,17 @@ Stated plainly rather than glossed over:
   YouTube and similar sites require reachable network access (direct or via
   your own proxy).
 - App updates download the whole installer (no delta), and the portable build
-  does not participate in self-update.
+  does not participate in self-update — it also cannot update the bundled
+  yt-dlp in place, because it runs from a temp folder that is wiped on exit
+  (D-333); use the installed build for engine updates.
 - No real-device, all-sites coverage is claimed; the verification numbers in
   *Engineering and verification* are automated test results, not a field trial.
 
 Full list: [`docs/AI-MAINTENANCE.md`](docs/AI-MAINTENANCE.md) §10.
 
-## Release history — 0.2.2 → 0.3.3
+## Release history — 0.2.2 → 0.3.5
 
-Twelve releases in eighteen days. The trajectory moved from UI polish, through
+Fourteen releases in thirty-one days. The trajectory moved from UI polish, through
 download-core correctness, to edge cases that only appear after a file has been
 moved or deleted outside the app — and then into a broad security, privacy and
 real-machine-verification pass, followed by audit rounds that made private
@@ -318,28 +319,11 @@ mode and queue persistence mean exactly what they claim.
 | **0.3.1** | **2026-11-15** | Everything after 0.3.0, machine-verified: DNS-pinned outbound connections; CSP + deny-all session permission gate on every page; atomic config writes with corrupt-snapshot backup; config-domain whitelist; cancellable URL pre-checks; first-launch OS language; deep-link prefill fix; download-location root rejection; verifier-timeout honesty | D-140…D-213 | [v0.3.1](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.1) |
 | **0.3.2** | **2026-11-17** | Private mode confirmed by the host before the UI claims it, and never persisted — a crash cannot resurrect the record; enqueue / retry / removal report a failed snapshot write instead of swallowing it; history reads no longer trust an existence probe; the updater refuses to install an installer it could not publish; plus the D-234…D-238 audit fixes | D-234…D-243 | [v0.3.2](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.2) |
 | **0.3.3** | **2026-11-26** | Close-out of two online-audit rounds, no new feature surface: categorized downloads land in real `<Extractor>/<Playlist>` folders; the queue status line, delete-with-files checkbox, release-page button, log body and batch row list are visible again; a damaged `tasks.json` no longer bricks startup; unresolved `%VARIABLE%` in a configured download folder is refused up front; persist-first config / template / history writes; https-only covers; a second quit can no longer cut the shutdown cleanup short | D-244…D-282 | [v0.3.3](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.3) |
+| **0.3.4** | **2026-12-03** | Update-chain fixes and audit close-out: in-app install quits first and installs after; cancelling an update download no longer reports a cleanup failure; a new "delete the installer after updating" switch; playlist titles containing `%(` no longer break batch downloads; a failed quarantine reports the real path; over-long `-o` templates are truncated on token boundaries | D-284…D-318 | [v0.3.4](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.4) |
+| **0.3.5** | **2026-12-09** | Settings and update experience plus two online-audit rounds: a Download-control panel (speed limit, simultaneous downloads, fragment concurrency, IPv4-only); the engine update became a real surface — visible check, one-click download, progress, cancel; the portable build no longer offers in-app engine updates and says why; command templates edit in place; "shut down when this queue finishes"; an upgrade, a repair install or a portable restart no longer reports "runtime incomplete" on every launch; in-app install no longer kills its own installer; a probe killed by the 30 s limit reports a network timeout instead of "unknown error"; switching fullscreen no longer blanks the page | D-319…D-336 | [v0.3.5](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.5) |
 
-0.3.3 is published, and everything landed through D-282 is in it: the two audit
-rounds that made the categorized folders, the restored UI feedback, the
-damaged-snapshot recovery and the quit-path cleanup real. Details live in
+0.3.5 is published, and everything landed through D-336 is in it. Details live in
 [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
-
-Work landing after 0.3.3 is **not yet released** (D-284…D-294): in-app upgrades
-now quit the app first and only then launch the installer silently (`--updated`),
-through a detached waiter whose first act — writing an ACK file — must be seen
-before the app commits to quitting, with a wizard fallback kept (D-284 / D-289 /
-D-291); the downloaded installer is cleaned up after a successful upgrade via a
-Settings switch (on by default), and the orphaned installers left behind by the
-0.3.0–0.3.3 marker bug are swept at startup, strictly-older versions only
-(D-286 / D-289 / D-294); Settings carries a bundled, bilingual, re-openable
-"What's new in this version" panel (D-287); cover fetching works behind system
-proxies / TUN / Fake-IP by handing that traffic to the Chromium network stack
-(D-288); playlist-classified batch downloads finally group entries under the
-playlist name — the entry-URL path the switch is about (D-293); per-task temp
-folders (`.part` resume evidence) are reclaimed when a record is deleted,
-including private records on window close (D-291 / D-292); a hung network-drive
-`stat` can no longer stall the queue page (deadline + quarantine, D-291); and a
-cancelled update download no longer parks 226 MB in the Recycle Bin (D-285).
 
 ## Engineering and verification
 

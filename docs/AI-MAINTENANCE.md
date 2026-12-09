@@ -365,7 +365,7 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 6. 动了 UI → node scripts/build-desktop.mjs，再按 §0 铁律 9 打包
             打包后立刻还原被改写的 package.json（见 §9 坑 2）
 7. 打包产物真机验证：--remote-debugging-port=9222 启动，用 reports/l3-probe/ 下的驱动
-8. docs/DECISIONS.md 追加 D-xx；发版另在 CHANGELOG.md 加一行。**新增测试文件必须在 `scripts/acceptance.mjs` 补语义相关的真断言（A-Dxxx）并登记 `M3_TEST_FILE_MAP`**——漏登记会让 `M5-GATE-file-coverage` 变红，且过期验收报告会掩盖缺口（D-188 教训）
+8. docs/DECISIONS.md 追加 D-xx；发版另在 CHANGELOG.md 加一行，**并在 `docs/BUILD-HISTORY.md` 补 `## <version>` 段**——`check-release`（`verify:quick` 第 7 段）的 `build-history` 项会拦；按设计这一段是**安装包产出之后**才写的，所以打包前跑全量 `check-release` 必然红，CI 的 `verify:quick` 则要求它已经存在（0.3.5 实测：漏了这一段，PR 的 CI 就红在第 6 步）。**新增测试文件必须在 `scripts/acceptance.mjs` 补语义相关的真断言（A-Dxxx）并登记 `M3_TEST_FILE_MAP`**——漏登记会让 `M5-GATE-file-coverage` 变红，且过期验收报告会掩盖缺口（D-188 教训）
 9. 回复末尾输出「修改文件清单」（§0 格式）
 ```
 
