@@ -167,3 +167,91 @@ describe('D-107 · the live poll keeps null and repaints on every real change', 
     expect(card.textContent).toContain('HTTP_403');
   });
 });
+
+// ---------------------------------------------------------------------------
+// D-339 · 终态进度条颜色（data-tone）——只换填充色，真实进度一个字节都不动
+// ---------------------------------------------------------------------------
+describe('D-339 · a terminal task keeps its real progress but stops looking live', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('Running with a real percent keeps the accent default: no tone at all', () => {
+    const bar = barOf(onlyCard(harness({ items: [cardTask({ state: 'Running', percent: 42 })] })));
+    expect(bar.getAttribute('data-mode')).toBeNull();
+    expect(bar.getAttribute('data-percent')).toBe('42');
+    expect(bar.getAttribute('data-tone')).toBeNull(); // 品牌蓝，CSS 不写 tone
+  });
+
+  it('Canceled with a real percent: value mode + canceled tone, percent preserved', () => {
+    const card = onlyCard(harness({ items: [cardTask({ state: 'Canceled', percent: 37 })] }));
+    expect(card.getAttribute('data-progress-mode')).toBe('value');
+    const bar = barOf(card);
+    expect(bar.getAttribute('data-tone')).toBe('canceled');
+    expect(bar.getAttribute('data-percent')).toBe('37');      // 真实进度保留
+    expect(bar.children[0]?.style['width']).toBe('37%');      // 宽度不清零
+    expect(progressOf(card).textContent).toBe('37.0%');       // 不转成不确定动画
+  });
+
+  it('Error with a real percent: value mode + failed tone, percent preserved', () => {
+    const card = onlyCard(harness({
+      items: [cardTask({ state: 'Error', percent: 12, errorCode: 'HTTP_403' })],
+    }));
+    expect(card.getAttribute('data-progress-mode')).toBe('value');
+    const bar = barOf(card);
+    expect(bar.getAttribute('data-tone')).toBe('failed');     // 与 canceled 明确区分
+    expect(bar.getAttribute('data-percent')).toBe('12');
+    expect(progressOf(card).textContent).toBe('12.0%');
+  });
+
+  it('Canceled without a number stays an inert track: no tone, no invented 0%', () => {
+    const card = onlyCard(harness({ items: [cardTask({ state: 'Canceled', percent: null })] }));
+    expect(card.getAttribute('data-progress-mode')).toBe('none');
+    const bar = barOf(card);
+    expect(bar.getAttribute('data-mode')).toBe('idle');
+    expect(bar.getAttribute('data-tone')).toBeNull();
+    expect(progressOf(card).textContent).toBe('无进度信息');
+    expect(card.textContent).not.toContain('%');
+  });
+
+  it('Error without a number keeps the existing inert track', () => {
+    const card = onlyCard(harness({
+      items: [cardTask({ state: 'Error', percent: null, errorCode: 'HTTP_403' })],
+    }));
+    expect(card.getAttribute('data-progress-mode')).toBe('none');
+    const bar = barOf(card);
+    expect(bar.getAttribute('data-mode')).toBe('idle');
+    expect(bar.getAttribute('data-tone')).toBeNull();
+    expect(card.textContent).toContain('HTTP_403');
+  });
+
+  it('Completed keeps the green full bar (done tone), never a terminal tone', () => {
+    const bar = barOf(onlyCard(harness({
+      items: [cardTask({ state: 'Completed', percent: 99, artifacts: 2 })],
+    })));
+    expect(bar.getAttribute('data-mode')).toBe('done');
+    expect(bar.getAttribute('data-tone')).toBe('done');
+  });
+
+  it('Running → Canceled repaints the card and switches to the canceled tone', async () => {
+    vi.useFakeTimers();
+    const h = harness({ live: true, items: [dto({ state: 'Running', percent: 42 })] });
+    await h.settle();
+    expect(barOf(onlyCard(h)).getAttribute('data-tone')).toBeNull();
+    await h.setItems([dto({ state: 'Canceled', percent: 42 })]);
+    const bar = barOf(onlyCard(h));
+    expect(bar.getAttribute('data-tone')).toBe('canceled');   // 状态变 → paintKey 变 → 整卡重绘
+    expect(bar.getAttribute('data-percent')).toBe('42');      // 取消不清零
+  });
+
+  it('a percent-only change on a Canceled card patches in place and keeps the gray tone', async () => {
+    vi.useFakeTimers();
+    const h = harness({ live: true, items: [dto({ state: 'Canceled', percent: 30 })] });
+    await h.settle();
+    const before = barOf(onlyCard(h));
+    expect(before.getAttribute('data-tone')).toBe('canceled');
+    await h.setItems([dto({ state: 'Canceled', percent: 55 })]);
+    const after = barOf(onlyCard(h));
+    expect(after).toBe(before);                               // 原地补丁，不重建卡片
+    expect(after.getAttribute('data-tone')).toBe('canceled'); // 颜色属性不丢
+    expect(after.children[0]?.style['width']).toBe('55%');
+  });
+});
