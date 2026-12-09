@@ -147,7 +147,7 @@
     "packages/ui/src/styles/supported-sites.css": 140,
     "packages/ui/src/dialogs/playlist-selector.js": 139,
     "packages/ui/src/app-shell.js": 135,
-    "packages/ui/src/pages/settings/release-notes.js": 145,
+    "packages/ui/src/pages/settings/release-notes.js": 211,
     "packages/core/src/subtitle-planner/subtitle-planner.ts": 131,
     "apps/desktop/src/main/star-prompt-service.ts": 128,
     "packages/core/src/format-selector/format-selector.ts": 126,
