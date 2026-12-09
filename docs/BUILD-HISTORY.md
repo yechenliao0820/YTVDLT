@@ -173,3 +173,16 @@
 | 校验 | `check-release --latest-yml dist-0.3.5/latest.yml` → **8 pass / 0 fail**；asar 内验到本轮代码指纹（`arbitrateRuntimeState` / `sawActive` / `portableUnsupported` / `0.3.5`）；`win-unpacked/YTVDLT.exe` 版本资源含 0.3.5；打包未破坏根 `package.json`（14 条 scripts / 9 个 devDependencies 齐全） |
 | 发布 | **待业主授权，且须先把 0.3.5 的提交合进 `main`**：`af81537`（D-331…D-336）已由 PR #28 合入 `main`（`82cfcf8`），`134d9fc` 仍在 `dev`；tag 必须指向 `main` 头（§11） |
 | 未做 | 未打便携版；**未做安装 / 升级 / 卸载真机验证**（三条修复均只有自动化证据）；未发布 Release |
+
+## 0.3.5 发布（2026-12-09）
+
+| 项 | 值 |
+|---|---|
+| Release | **v0.3.5**，id `475024940`，`published_at` 2026-12-09T10:42:02Z，<https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.5> |
+| 指向的提交 | `06c67c9`（PR #29 的合并提交，即发布时的 `main` 头）。与打包内容的差异为零：`git diff 134d9fc 06c67c9 -- apps packages` 为空 |
+| 资产 | `latest.yml` 341 B `sha256:743f62b4…8ddc3`；`YTVDLT.Setup.0.3.5.exe.blockmap` 240,826 B `sha256:c03523f6…ada6`；`YTVDLT.Setup.0.3.5.exe` 229,256,611 B `sha256:d6281b58…a13b02`。三个资产的 GitHub `digest` **均非空**，且与本机实算逐字符一致 |
+| 说明语言 | 英文（铁律 14）。四节：What changes for you / Reliability and honesty（D-331…D-336 可追溯括注）/ Verification / Assets |
+| latest.yml | 本地构建名自 D-313 起就是点号名，`url` / `path` 无需手工改写；上传后线上资产名与清单一致 |
+| 发布后校验 | ① `releases/latest` 返回 `v0.3.5`、`draft=false`，三个资产 `digest` 非空；② 本机 `sha256sum` 与资产 `digest` 逐字符相同；③ `git fetch --tags` 后 `git rev-list -n1 v0.3.5` == `06c67c9` == `main` 头 |
+| 上传方式 | §11 固定路径：`git credential fill` 取凭据 → `POST /releases`（**先 draft**，避免出现「已公开但零资产」的窗口）→ `POST uploads.github.com/.../assets?name=<点号名>`（顺序 latest.yml → blockmap → exe）→ `PATCH {"draft":false}` |
+| 未做 | **未做安装 / 升级 / 卸载真机验证**；未打便携版（铁律 9）；发布后仅追加本文档提交，**未移动 tag** |
