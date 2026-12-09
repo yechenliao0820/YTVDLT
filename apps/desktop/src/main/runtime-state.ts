@@ -19,10 +19,24 @@
  * 同级目录，机器级安装在 `%APPDATA%\YTVDLT`，两种情况都可写。
  */
 import { promises as fs } from 'node:fs';
-import type { RuntimeManifest } from '@ytvdlt/shared';
+import { validateManifest } from '@ytvdlt/core';
+import type { RuntimeItem, RuntimeManifest } from '@ytvdlt/shared';
 
 export const RUNTIME_STATE_FILENAME = 'runtime-state.json';
 export const RUNTIME_STATE_SCHEMA_VERSION = 1;
+
+/**
+ * D-333: 便携版（electron-builder `portable` 目标）从临时解包目录运行，
+ * `process.resourcesPath` 指向那个目录，退出即被清空——写进去的新引擎活不过一次重启，
+ * 下一轮启动还会把旧 state 当成「当前事实」。只认 electron-builder 为 portable 注入的
+ * `PORTABLE_EXECUTABLE_DIR`，不靠路径形状猜。
+ */
+export function isPortableRuntime(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const dir = env['PORTABLE_EXECUTABLE_DIR'];
+  return typeof dir === 'string' && dir.trim() !== '';
+}
 
 /** One verified in-place replacement of a bundled runtime file. */
 export interface RuntimeStateEntry {
@@ -135,6 +149,78 @@ export function applyRuntimeState(
     };
   });
   return changed ? { ...manifest, items } : manifest;
+}
+
+/**
+ * D-332: 仲裁——包内清单是基线真相，state 只在「盘上文件已经不是随包那份」时生效。
+ *
+ * 升级 / 修复安装 / 便携版重新解包之后，随包文件与清单一起换成新版，而 dataDir 里的
+ * 旧 state 仍记着上一版引擎的哈希；无条件下压（D-319 的原始实现）会让健康文件在每次
+ * 启动被判 `HASH_MISMATCH`，且引擎更新器发现文件已是最新时不会重写 state，UI 无法自愈。
+ * 反过来，被合法替换过的文件仍然认 state；被篡改的文件两头都对不上，照旧报错——
+ * fail closed 不变，state 依旧不能新增条目、不能改 required / group。
+ */
+export async function arbitrateRuntimeState(
+  manifest: RuntimeManifest,
+  state: RuntimeStateFile,
+  matchesBundled: (item: RuntimeItem) => Promise<boolean>,
+): Promise<RuntimeManifest> {
+  if (Object.keys(state.entries).length === 0) return manifest;
+  const entries: Record<string, RuntimeStateEntry> = {};
+  for (const item of manifest.items) {
+    const entry = state.entries[item.path];
+    if (entry === undefined) continue;
+    if (await matchesBundled(item)) continue;
+    entries[item.path] = entry;
+  }
+  return applyRuntimeState(manifest, { schemaVersion: state.schemaVersion, entries });
+}
+
+/**
+ * D-332: 必须与 Core 的 `joinRuntime()` 同规则——仲裁探测 stat 的路径与自检最终
+ * stat 的路径必须是同一个字符串，否则会看错文件（runtimeDir 用哪种分隔符由上层决定）。
+ */
+function joinRuntime(runtimeDir: string, relative: string): string {
+  const separator = runtimeDir.includes('\\') ? '\\' : '/';
+  const clean = relative.replace(/^\/+/, '').replace(/\//g, separator);
+  const root = runtimeDir.replace(/[\\/]+$/, '');
+  return clean.length === 0 ? root : `${root}${separator}${clean}`;
+}
+
+/** The ports slice the arbitration probe needs — structural, so in-memory fakes satisfy it. */
+export interface RuntimeManifestProbePorts {
+  readonly fs: {
+    readText(path: string): Promise<string>;
+    stat(path: string): Promise<{ sizeBytes: number; isFile: boolean }>;
+  };
+  readonly hash: { sha256File(path: string): Promise<string> };
+}
+
+/**
+ * D-319 / D-332: 启动自检实际比对的那份清单。`statePath` 缺席 = 只用包内清单
+ * （pre-D-319 行为）；state 读不出来不是错误，退回包内清单即可保持 fail closed。
+ * `io` 是测试缝，生产用 `nodeRuntimeStateIo`。
+ */
+export async function resolveEffectiveManifest(
+  ports: RuntimeManifestProbePorts,
+  runtimeDir: string,
+  manifestPath: string,
+  statePath: string | undefined,
+  io: RuntimeStateIo = nodeRuntimeStateIo,
+): Promise<RuntimeManifest | undefined> {
+  if (statePath === undefined) return undefined;
+  const base = validateManifest(await ports.fs.readText(manifestPath));
+  const state = await readRuntimeState(io, statePath);
+  return arbitrateRuntimeState(base, state, async (item) => {
+    const absolute = joinRuntime(runtimeDir, item.path);
+    try {
+      const stat = await ports.fs.stat(absolute);
+      if (!stat.isFile || stat.sizeBytes !== item.sizeBytes) return false;
+      return (await ports.hash.sha256File(absolute)) === item.sha256;
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**

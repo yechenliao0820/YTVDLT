@@ -16,12 +16,15 @@
  */
 import { describe, it, expect } from 'vitest';
 import { checkRuntime } from '@ytvdlt/core';
-import type { RuntimeItem, RuntimeManifest } from '@ytvdlt/shared';
+import type { CorePorts, RuntimeItem, RuntimeManifest } from '@ytvdlt/shared';
 import {
   RUNTIME_STATE_SCHEMA_VERSION,
   applyRuntimeState,
+  arbitrateRuntimeState,
+  isPortableRuntime,
   readRuntimeState,
   recordRuntimeState,
+  resolveEffectiveManifest,
   type RuntimeStateEntry,
   type RuntimeStateFile,
   type RuntimeStateIo,
@@ -213,6 +216,113 @@ function seededPorts(content: string) {
   state.spawnResults.set('ffmpeg.exe', { exitCode: 0, stdout: 'ffmpeg version n9.1\n', stderr: '', timedOut: false });
   return { ports, state };
 }
+
+describe('D-333 · isPortableRuntime', () => {
+  it('只认 electron-builder 为 portable 目标注入的 PORTABLE_EXECUTABLE_DIR', () => {
+    expect(isPortableRuntime({})).toBe(false);
+    expect(isPortableRuntime({ PORTABLE_EXECUTABLE_DIR: '   ' })).toBe(false);
+    expect(isPortableRuntime({ PORTABLE_EXECUTABLE_FILE: 'D:/YTVDLT-Portable.exe' })).toBe(false);
+    expect(isPortableRuntime({ PORTABLE_EXECUTABLE_DIR: 'D:/Tools/YTVDLT' })).toBe(true);
+  });
+});
+
+describe('D-332 · arbitrateRuntimeState（包内清单优先）', () => {
+  it('盘上文件仍是随包那份 → 旧 state 条目被忽略，原清单原样返回', async () => {
+    const base = manifest();
+    const applied = await arbitrateRuntimeState(
+      base, stateWith('yt-dlp.exe', entry(UPDATED)),
+      async (candidate) => candidate.path === 'yt-dlp.exe',
+    );
+    expect(applied).toBe(base);
+    expect(applied.items[0]?.sha256).toBe(sha256Of(BUNDLED));
+  });
+
+  it('盘上文件已被合法替换 → state 条目照旧生效', async () => {
+    const applied = await arbitrateRuntimeState(
+      manifest(), stateWith('yt-dlp.exe', entry(UPDATED)), async () => false,
+    );
+    expect(applied.items[0]?.sha256).toBe(sha256Of(UPDATED));
+    expect(applied.items[0]?.version).toBe('2026.11.23');
+  });
+
+  it('仍然不能新增路径、不能改 required / group', async () => {
+    const base = manifest();
+    const applied = await arbitrateRuntimeState(
+      base, stateWith('evil.exe', entry(UPDATED)), async () => false,
+    );
+    expect(applied).toBe(base);
+  });
+
+  it('没有 state 条目时不探测任何文件', async () => {
+    let probed = 0;
+    const base = manifest();
+    const applied = await arbitrateRuntimeState(
+      base,
+      { schemaVersion: RUNTIME_STATE_SCHEMA_VERSION, entries: {} },
+      async () => { probed += 1; return false; },
+    );
+    expect(applied).toBe(base);
+    expect(probed).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// D-332 · 启动自检的真实接线：resolveEffectiveManifest() → checkRuntime()
+// ---------------------------------------------------------------------------
+
+const MANIFEST_PATH = `${RUNTIME}/runtime-manifest.json`;
+const STATE_PATH = 'C:/data/runtime-state.json';
+
+/** 清单里的 yt-dlp 条目换成给定内容（其余三个组保持不变）。 */
+function manifestWith(ytdlpContent: string): RuntimeManifest {
+  const base = manifest();
+  base.items[0] = item('yt-dlp.exe', ytdlpContent);
+  return base;
+}
+
+/** 盘上放 `disk`，清单写 `bundle`，state 记 `recorded`（null = 没有 state 文件）。 */
+async function effectiveFor(
+  disk: string, bundle: string, recorded: RuntimeStateEntry | null,
+): Promise<{ ports: CorePorts; effective: RuntimeManifest }> {
+  const { ports, state } = seededPorts(disk);
+  state.files.set(MANIFEST_PATH, JSON.stringify(manifestWith(bundle)));
+  const io = fakeIo(recorded === null
+    ? {}
+    : { [STATE_PATH]: JSON.stringify(stateWith('yt-dlp.exe', recorded)) }).io;
+  const effective = await resolveEffectiveManifest(ports, RUNTIME, MANIFEST_PATH, STATE_PATH, io);
+  if (effective === undefined) throw new Error('statePath was provided, a manifest is expected');
+  return { ports, effective };
+}
+
+describe('D-332 · resolveEffectiveManifest 接进 checkRuntime()', () => {
+  it('升级后（bundle H3 / 文件 H3 / state H2）不再误报 HASH_MISMATCH', async () => {
+    const NEW_BUNDLE = 'bundled-2026.12.01';
+    const { ports, effective } = await effectiveFor(NEW_BUNDLE, NEW_BUNDLE, entry(UPDATED));
+    const report = await checkRuntime(ports, effective);
+    expect(report.items[0]?.status).toBe('OK');
+    expect(report.allRequiredOk).toBe(true);
+  });
+
+  it('合法更新（bundle H1 / 文件 H2 / state H2）仍然通过', async () => {
+    const { ports, effective } = await effectiveFor(UPDATED, BUNDLED, entry(UPDATED));
+    const report = await checkRuntime(ports, effective);
+    expect(report.items[0]?.status).toBe('OK');
+    expect(report.allRequiredOk).toBe(true);
+  });
+
+  it('被篡改的文件仍然判 HASH_MISMATCH（state 洗不白）', async () => {
+    const { ports, effective } = await effectiveFor('half-written-truncated', BUNDLED, entry(UPDATED));
+    const report = await checkRuntime(ports, effective);
+    expect(report.items[0]?.status).toBe('HASH_MISMATCH');
+    expect(report.allRequiredOk).toBe(false);
+  });
+
+  it('state 文件缺失 → 只用包内清单（pre-D-319 行为）', async () => {
+    const { ports, effective } = await effectiveFor(BUNDLED, BUNDLED, null);
+    const report = await checkRuntime(ports, effective);
+    expect(report.allRequiredOk).toBe(true);
+  });
+});
 
 describe('D-319 · wired into checkRuntime()', () => {
   it('a legally updated binary passes the check once its state entry exists', async () => {

@@ -3538,3 +3538,75 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 决策 | 把 ffmpeg 钉到**具体 dated autobuild tag**：`FFMPEG_TAG = autobuild-2026-12-08-12-40`、资产 `ffmpeg-n9.1-15-gf808c539ae-win64-lgpl-shared-9.1.zip`（`FFMPEG_PINNED_SIZE = 82_801_119`）。`resolvePinnedRelease()` 只读该 tag 的资产列表（不再读 `tags/latest`），`sourceUrl` / `releaseTag` 都落到不可变地址；资产名正则同时接受 `-n9.1-latest-`（旧滚动写法）与 `-n9.1-15-g<hash>-`（dated 写法），半更新常量时在资产查找处**显式报错**而不是静默选错行。**bump 是刻意动作**（脚本头注释写死四步：挑最新 dated tag → 改三行 → `fetch-runtime --only=ffmpeg` → `--finalize` 并连同 manifest 提交），CI 永远不自己升级 ffmpeg。保留 API 尺寸校验与 50–150 MB 边界兜底；`--latest` 仍只作用于 yt-dlp。 |
 | 验证 | `node scripts/fetch-runtime.mjs --only=ffmpeg` → `OK bin files=10`，源为 `…/releases/download/autobuild-2026-12-08-12-40/…`；`--finalize` 写出 13 条目；`node scripts/check-runtime.mjs` → **3/3 required OK**（ffmpeg `n9.1-15-gf808c539ae-20261208`，此前 `n9.1-12-…-20261206`）；manifest 的 `sourceUrl` / `releaseTag` 均为具体 tag；`local-gate --quick` 7/7；全量 `npm test` 0 failed（脚本改动不触测试，但按流程复跑）。 |
 | 未覆盖 | ① 真实 runner 上的复跑要等这次推送后的 CI；② dated tag 也会被上游按窗口清理（2026-12-08 站上保留 36 个 dated tag，最旧 `autobuild-2025-01-31`，约两年窗口），被清时 `fetch-runtime` 会 404——这是**显式失败**，按上述四步 bump 即可，**不许**因此把 `check-runtime` 降级成「只查存在与尺寸」；③ ffmpeg 版本从 `20261206` 前移到 `20261208`，合并/转码路径没有代码改动，但未在真机重新点过一次下载+合并。 |
+
+---
+
+## D-331 · 2026-12-09 · 「全部完成后关机」二次勾选会立刻触发关机（`sawActive` 没有随 `arm()` 归零）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 在线审计报出并当场复现：下载进行中 `arm(30)` → 用户取消勾选 `disarm()` → 任务结束、队列空闲 → 再次 `arm(30)`，服务**立即**返回 `phase:'counting', secondsLeft:30` 并 spawn `shutdown /s /t 30`。用户本意只是「给下一批任务先挂着」，结果 30/60 秒后真的关机；若用户没盯着队列页或 Windows 倒计时提示，会连带丢掉其它程序未保存的内容。 |
+| 根因 | `power-off-service.ts::arm()` 重置了 `fired` / `failures` / `reason` / `phase`，唯独没重置 `sawActive`；而 `evaluate()` 的开火条件是「队列此刻空闲 ∧ 本轮见过活跃任务 ∧ 零失败 ∧ 未开过火」。字段注释写着「the queue was seen non-idle since the last arm()」，实现却是「本进程任何时候见过」——安全模型第 2 条与代码相反。 |
+| 决策 | `arm()` 在置 `armed = true` 后加 `sawActive = false` 再 `evaluate()`；文件头安全模型第 2 条同步改成「since the last `arm()`」。**不改** `evaluate()` 的判定顺序，**不改** `disarm()` / `abortOnQuit()` 与一次性 `fired` 语义：同一轮 arm 内「忙 → 闲」照旧开火，新一轮必须重新见到活跃任务。 |
+| 验证 | `tests/unit/power-off-service.test.ts` 新增「重新 arm 必须重新见过活跃任务」用例（修复前红：spawn 1 次；修复后绿：0 次，随后新增任务跑完才 1 次）；`power-off-service` / `power-off-ipc` / `ui-power-off` 共 30 项全绿。 |
+| 未覆盖 | ① 未在真机走「勾选 → 取消 → 再勾选」的完整界面路径（铁律 9 需业主点名打包）；② 队列页把「重新勾选」显示成什么语义属界面文案，本轮不动；③ 非 Windows 构建 `supported:false` 的拒绝路径一字未改。 |
+
+---
+
+## D-332 · 2026-12-09 · `runtime-state.json` 永久压过新安装包的清单：升级 / 重装 / 便携重启后每次启动误报「runtime incomplete」
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 用仓库真实 `runtime-manifest.json` 加一条比打包更早的 state 条目跑 `checkRuntime`：盘上 `yt-dlp.exe` 与包内清单一致（都是新版 H3），`applyRuntimeState` 却把期望值改回旧 state 的 H2 → `HASH_MISMATCH`、`allRequiredOk=false`。`startup/host.ts` 在 `!allRequiredOk` 且已打包时 `dialog.showErrorBox('YTVDLT - runtime incomplete')`，文案还写着「Downloads will fail」——而下载其实完全正常。 |
+| 根因 | D-319 的 `applyRuntimeState()` **无条件**把 state 条目盖到包内清单上，只保证「不新增路径、不改 `required`/`group`」，没有回答「这条记录还成立吗」。覆盖安装 / 修复安装 / 便携版重新解包之后，随包文件与清单一起换成新版，dataDir 里的旧 state 仍记着上一版引擎的哈希；`SelfUpdater` 发现文件哈希已等于最新时返回 `up-to-date`、不重写 state，于是 UI 无法自愈。 |
+| 决策 | 引入**按实际文件仲裁**：新增纯函数 `runtime-state.ts::arbitrateRuntimeState(manifest, state, matchesBundled)`——逐条判定，只有「盘上文件已经不是随包那份」才让 state 条目生效，命中包内清单的条目一律丢弃；新增 `resolveEffectiveManifest()` 把它接进 `checkRuntimeForApp()`（探针用与 Core `joinRuntime()` 同规则的路径拼接 + 同一个 hash 端口，命中启动哈希缓存、不额外重算）。`applyRuntimeState()` 的三条不变式一字未改（只覆盖清单已有路径、不改 `required`/`group`、state 缺失/损坏退回包内清单）；被篡改的文件两头对不上，仍判 `HASH_MISMATCH`。**不采用**给 state 加 `basedOnSha256` 的备选方案：仲裁不依赖写入时刻的基线，升级 / 重装 / 便携重启三种场景一次覆盖。 |
+| 验证 | `tests/unit/runtime-state.test.ts` 新增：升级后（bundle H3 / 文件 H3 / state H2）→ OK；合法更新（bundle H1 / 文件 H2 / state H2）→ OK；篡改 → `HASH_MISMATCH`；state 缺失 → 只用包内清单；另加 `arbitrateRuntimeState` 四条纯函数用例。`runtime-state` / `runtime-startup-check` / `runtime-resolver` 共 43 项全绿；`check-file-size` 0 violation（`runtime-resolver.ts` 268 → 257）。 |
+| 未覆盖 | ① 未在真机走「应用内更新引擎 → 覆盖安装新版 → 重启」完整链路（铁律 9）；② 探针只读 size + sha256，与 Core `checkFile()` 判据一致但各有一份实现（Core 的 `joinRuntime` 未导出），路径拼接规则靠注释约束；③ 过期 state 条目只「不再生效」、不清理，下一次成功换件时被 `recordRuntimeState()` 覆盖。 |
+
+---
+
+## D-333 · 2026-12-09 · 便携版的「引擎更新」写进会被删除的临时目录：便携版禁用应用内换引擎
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 便携版（electron-builder `portable` 目标）从临时解包目录运行，`process.resourcesPath` 指向该目录；应用内更新引擎把新 `yt-dlp.exe` 写进 `<temp>/resources/runtime`，界面显示「已更新到 2026.x」，退出后整个目录被清空，下次启动又回到随包旧引擎并反复提示更新。叠加 D-332 修复前的行为还会每次启动弹「runtime incomplete」。 |
+| 根因 | 运行时目录对便携版**不是持久存储**，而 D-321 的一键下载面按「写入即持久」设计：检查 → 下载 23 MB → `SelfUpdater` 换件 → 写 `runtime-state.json`（写进可写 dataDir）——「换件」消失而「记录」留存，两边状态从此不一致。 |
+| 决策 | 便携版**不提供应用内换引擎**：`runtime-state.ts::isPortableRuntime()` 只认 electron-builder 为 portable 注入的 `PORTABLE_EXECUTABLE_DIR`；`EngineUpdateService` 置 `portable` 后 `stateOf()` 回报 `supported:false` 加如实原因，`check()` / `download()` / `cancel()` 一律拒绝且不下载、不换件、不写持久化版本；设置页 `engine-update-view.js` 见 `supported === false` 时把两个按钮都禁用并显示本语言原因（新增 `settings.engine.portableUnsupported`，zh/en 同步）。`EngineUpdateState.supported` 是 append-only 可选字段，缺省 = 支持。**不采用**「把运行时落到 `PORTABLE_EXECUTABLE_DIR`」：便携包是单文件，首次启动要复制约 279 MB 运行时并改写 `resolveRuntimeDir`，风险与收益不成比例。 |
+| 验证 | `tests/unit/engine-update-service.test.ts` 新增三条（状态如实回报 `supported:false`、`check/download/cancel` 全拒绝且引擎未被触碰、非便携构建不受影响）；`tests/unit/settings-engine-update.test.ts` 新增「便携版两个按钮都关掉且原因走字典键」；`tests/unit/runtime-state.test.ts` 新增 `isPortableRuntime` 用例；`i18n.test.ts` 双语键集合校验通过；全量 `npm test` 3399 passed / 0 failed，`run-e2e.mjs` 31/31 + 5/5 反例、像素 0 px。 |
+| 未覆盖 | ① **旧阻塞式通道 `COMPONENT_UPDATE`（0.2.1 遗留）没有加便携闸门**：设置页 `index.html` 已装载 `engine-update-view.js`，该通道在出厂界面不可达（只有 `engine-panel.js` 的兜底分支会用到）；即便被触发，D-332 的仲裁也会让下一次启动自检恢复正常，最坏结果只是白下一次 23 MB。彻底封死要动 `component-updater.ts`，而该文件预算已到上限（468/468），需先减行才能加闸门。② 便携版用户手动替换随包 `yt-dlp.exe` 同样不持久（每次启动重新解包），真要升级引擎需改用安装版。③ 未打包验证便携版界面（铁律 9）。 |
+
+---
+
+## D-334 · 2026-12-09 · 引擎更新：换件成功后的记账失败被报成「下载失败」；换件进行中仍可 check / cancel
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 在线审计（基于 0.3.4 之前的代码）报出三点：① 换件成功后 `persistLatest()` 抛错会被外层 catch 兜成「下载失败」，但引擎其实已经换好；② `recordRuntimeState()` 返回 `false` 时静默忽略；③ `check()` 只挡 `downloading`，`cancel()` 在 `installing` 期间仍可调用并返回 `ok:true` + 「已更新到 x」。 |
+| 根因 | ① 换件后的记账段（stat → recordRuntimeState → patchHashCache → persistLatest）与下载/校验共用同一个 try，一次写盘失败就把「已更新」说成「下载失败」——提示不诚实。② 更严重的是**无法自愈**：`recordRuntimeState` 写不进去就没有条目，下一次启动自检必然判 `HASH_MISMATCH` 弹「runtime incomplete」；而重试更新时 `SelfUpdater` 发现文件已是最新会返回 `up-to-date` → `result.changed === false` → 早退，**不会再写 state**（审计原文「重试更新可自愈」不成立，D-332 的仲裁也只救「有条目但过期」，救不了「没有条目」）。③ `cancel()` 的 abort 信号 `SelfUpdater` 并不消费，`installing` 期间调用只是把一个不会生效的取消报成成功。 |
+| 决策 | ① 记账段整体包进 try/catch：失败降级 `logger.warn('engine-update', 'post-swap bookkeeping failed', …)`，**不回滚「已更新」结论**（`ok:true` / `phase:'done'` 照旧）；② `recordRuntimeState` 的布尔返回值不再被丢弃——`false` 记一条 warn（`runtime state could not be written`），`stat` 拿不到也记一条；③ `check()` 增加 `phase === 'installing'` 拒绝（与 `downloading` 同款「已有更新任务在进行」），`cancel()` 在 `installing` 直接回 `ok:false` + 「正在替换引擎，无法取消」，不再 abort、不再 await pending。**不改**换件链路本身（SelfUpdater 语义一字不动），也**不**给「up-to-date」分支补写 state——那会变成「凭上游校验和改写期望值」，超出本轮范围。 |
+| 验证 | `tests/unit/engine-update-service.test.ts` 新增：persistLatest 在换件后抛错 → 仍 `ok:true` / `phase:'done'` / 引擎已是新内容 + 一条 warn；state 路径写不进去 → 仍 `ok:true` + 一条 warn；用闸门把换件卡在 `installing` → `check()` 与 `cancel()` 均 `ok:false`、相位保持 `installing`、放行后换件照常完成。该文件 16 项全绿。 |
+| 未覆盖 | ① 「up-to-date 分支不补写 state」留下一个已知缺口：state 丢失后**没有任何自动自愈路径**，只能靠用户重新覆盖安装或手动重装（与 D-319/D-332 修复前的存量用户一致）；② 未在真机复现「dataDir 换件瞬间变只读」这个触发条件（需要构造磁盘写满/权限翻转）；③ `installing` 窗口极短（换件本身是 rename + 复验），新增的两道拒绝主要防直连 IPC 与面板竞态。 |
+
+---
+
+## D-335 · 2026-12-09 · 队列页关机控件：一次 IPC 拒绝后轮询停摆，永久停在「当前系统不支持自动关机」
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 在线审计报「一次瞬时 IPC 错误就永久禁用」。核对后**部分成立**：`apply()` 收到 `ok:false` 时会 `schedule()`，5 秒后自愈；真正停摆的是 `refresh()` / `send()` 的 **promise rejection** 分支——它们只置 `supported=false` + `render()`，**不重排定时器**，轮询就此终止，控件一直显示「当前系统不支持自动关机」直到重开页面。 |
+| 根因 | 两个 rejection 处理函数把「传输失败」当成终态：既没有重排 `schedule()`，也没有任何东西能再触发 `refresh()`（`dispose()` 之外的唯一入口就是定时器）。静态预览无 bridge 的 `pending === null` 分支同样不排表——那条是对的（没有 bridge 就没有控制），但 rejection 是**运行时**事件，不是能力回答。 |
+| 决策 | 两个 rejection 分支都补上 `schedule()`：先保守关掉控件（不画一个看起来可用、实际可能没接上的勾选框），但保证下一次轮询把它救回来。**不改** `apply()` 的 `ok:false` 语义、**不改**「没有 bridge 就不建控件」的静态基线契约（`install()` 仍然 `isLive() !== true` 直接返回，冻结基线零改动）。 |
+| 验证 | `tests/unit/ui-power-off.test.ts` 新增「传输拒绝后必须重排轮询」：首次 status 拒绝 → `supported:false`；恢复应答后推进 6 s 定时器 → `supported:true`。还原修复即红（`expected false to be true`），修复后该文件 13 项全绿。 |
+| 未覆盖 | ① 拒绝期间仍会短暂显示「当前系统不支持自动关机」（最多一个轮询周期），本轮没有为「传输失败」单独造一条文案——那要新增双语键并改渲染分支；② `send()` 的拒绝分支同样补了重排，但它的语义（勾选没成功）没有新增断言；③ 未在真机验证（铁律 9）。 |
+
+---
+
+## D-336 · 2026-12-09 · 模板面板：保存期间点开另一行的「编辑」，成功回调会清掉新的编辑会话
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 保存请求在途时用户点开另一行的「编辑」，前一次保存的成功回调无条件 `exitEdit(true)`——`editingId` 归零、编辑 UI 隐藏、表单清空，用户刚开的编辑会话被无声抹掉。 |
+| 根因 | `saveTemplate()` 在 await 之前只捕获了 `wasEdit`（用于提示文案），成功回调里的 `exitEdit(true)` 却按「现在一定还在编辑刚才那条」处理；保存期间既没有 busy 标记，列表的「编辑/删除」按钮也没有禁用。 |
+| 决策 | 捕获发起时的 `sentId`，成功回调只在 `editingId === sentId` 时才 `exitEdit(true)`；新建（`sentId === null`）与编辑走同一条判据。**不加** busy 禁用（那会改列表按钮的可用态、扩大改动面），也**不改**失败分支（失败不清表单，本来就是对的）。 |
+| 验证 | `tests/unit/ui-settings-page.test.ts` 新增竞态用例：渲染两行 → 编辑第一行 → 保存（挂起）→ 编辑第二行 → 放行保存 → 断言保存按钮仍是「保存修改」、表单仍是第二行的值；用例末尾点「取消编辑」复位。还原修复即红（`expected '保存模板' to be '保存修改'`），修复后该文件 69 项全绿。 |
+| 未覆盖 | ① 同一行被重复点「编辑」时仍会被成功回调退出编辑态（`editingId` 相同），属可接受的同一条目语义；② 保存期间仍可再次点保存（双提交）——本轮不动；③ 未在真机验证（铁律 9）。 |

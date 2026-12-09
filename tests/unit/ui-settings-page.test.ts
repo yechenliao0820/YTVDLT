@@ -886,6 +886,54 @@ describe('命令模板面板（D-139）', () => {
     expect(node('settings-template-note').textContent).toBe('当前构建不可用。');
   });
 
+  it('D-336 · 保存期间点开另一行的「编辑」→ 成功回调不清掉新的编辑会话', async () => {
+    const templates = [
+      { id: 't1', name: '甲', args: ['--write-subs'] },
+      { id: 't2', name: '乙', args: ['--skip-download'] },
+    ];
+    let releaseSave: (value: unknown) => void = () => {};
+    reply = (channel) => {
+      if (channel === 'ytvdlt:template:list') return { templates, rejectedAtLoad: [] };
+      if (channel === 'ytvdlt:template:save') {
+        return new Promise((resolve) => { releaseSave = resolve; });
+      }
+      return {};
+    };
+    const name = node('settings-template-name');
+    const args = node('settings-template-args');
+    const save = node('settings-template-save');
+
+    // 先用一次成功的保存把名单渲染出来（成功回调会 loadTemplates）
+    name.value = '甲';
+    args.value = '--write-subs';
+    save.dispatch('click');
+    releaseSave({ created: { id: 't1' } });
+    await flush();
+    const list = node('settings-template-list');
+    expect(list.children).toHaveLength(2);
+
+    list.children[0].children[2].dispatch('click');
+    expect(save.textContent).toBe('保存修改');
+
+    // 保存请求在途……
+    name.value = '甲改';
+    save.dispatch('click');
+    // ……此时用户点开了第二行的「编辑」
+    list.children[1].children[2].dispatch('click');
+    expect(name.value).toBe('乙');
+
+    releaseSave({ created: { id: 't1' } });
+    await flush();
+
+    // 旧实现无条件 exitEdit(true)：刚开的编辑会话连同表单一起被清掉。
+    expect(save.textContent).toBe('保存修改');
+    expect(name.value).toBe('乙');
+    expect(args.value).toBe('--skip-download');
+
+    node('settings-template-cancel').dispatch('click');
+    await flush();
+  });
+
   it('空 id 的删除请求被吞掉；removed !== true → invalid 文案', async () => {
     let listReply: unknown = { templates: [{ id: '', name: 'ghost', args: ['--a'] }], rejectedAtLoad: [] };
     reply = (channel) => channel === 'ytvdlt:template:list'

@@ -196,6 +196,36 @@ describe('D-324 · queue power-off control', () => {
     }
   });
 
+  it('D-335 · 传输拒绝后必须重排轮询：下一次轮询自愈，不再永久停在「不支持」', async () => {
+    const factory = (globals.window as any).YTVDLTQueuePowerOff;
+    const target = uiNode('div');
+    const realGet = globals.document.getElementById;
+    globals.document.getElementById = (id: string) => (id === 'queue-tools' ? target : realGet(id));
+    let failing = true;
+    const inst = factory({
+      doc: globals.document,
+      t,
+      call: () => (failing
+        ? Promise.reject(new Error('ipc down'))
+        : Promise.resolve({ supported: true, armed: false, phase: 'idle', secondsLeft: 0, reason: '', failedTasks: 0 })),
+      notify,
+      isLive: () => true,
+    });
+    try {
+      inst.install();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inst.state().supported).toBe(false);
+
+      failing = false;
+      // 旧实现在拒绝分支里不排定时器：这里永远等不到恢复。
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(inst.state().supported).toBe(true);
+    } finally {
+      globals.document.getElementById = realGet;
+      inst.dispose();
+    }
+  });
+
   it('真实渲染层分支：window 自带定时器时走 window.setTimeout（取消也走 window）', async () => {
     const scheduled: number[] = [];
     const cleared: number[] = [];

@@ -22,7 +22,7 @@ import type {
 import type { ILogger } from '@ytvdlt/core';
 import { SelfUpdater, parseChecksums } from '@ytvdlt/engine-ytdlp';
 import { downloadToFile, type DownloadRequest, type DownloadResult } from './adapters/http-download.js';
-import { nodeRuntimeStateIo, recordRuntimeState } from './runtime-state.js';
+import { isPortableRuntime, nodeRuntimeStateIo, recordRuntimeState } from './runtime-state.js';
 
 /** Same shape `SelfUpdater` needs; kept structural so tests need no core ports. */
 export type EngineIntakeGateLike = QueueIntakeGate;
@@ -45,6 +45,11 @@ export interface EngineUpdateDeps {
   readonly readPersistedLatest: () => string;
   readonly persistLatest: (version: string) => Promise<void>;
   readonly intakeGate: EngineIntakeGateLike | null;
+  /**
+   * D-333: 便携版把随包运行时放在会被清空的临时解包目录里，就地换件的结果留不到
+   * 下一次启动。缺省由 `isPortableRuntime()` 判定；测试显式传入。
+   */
+  readonly portable?: boolean;
   /** Test seams; production uses the shipped streaming adapter. */
   readonly download?: (request: DownloadRequest) => Promise<DownloadResult>;
   readonly hostPolicy?: (url: string) => boolean;
@@ -76,6 +81,9 @@ const MAX_ENGINE_BYTES = 96 * 1024 * 1024;
 const IDLE_TIMEOUT_MS = 45_000;
 /** D-171 parity: wait for running downloads before touching the binary. */
 const QUEUE_IDLE_TIMEOUT_MS = 60_000;
+/** D-333: 便携版如实说明为什么没有「立即更新」，而不是报「已是最新」。 */
+export const PORTABLE_ENGINE_UPDATE_MESSAGE =
+  '便携版从临时目录运行，应用内更新引擎的结果无法保留到下次启动；请改用安装版以获得引擎更新';
 
 function emptyState(installedVersion: string): EngineUpdateState {
   return {
@@ -91,12 +99,18 @@ function emptyState(installedVersion: string): EngineUpdateState {
   };
 }
 
+/** D-333: 同一个表面，但明确「这个构建不能就地换引擎」。 */
+function unsupportedState(installedVersion: string): EngineUpdateState {
+  return { ...emptyState(installedVersion), message: PORTABLE_ENGINE_UPDATE_MESSAGE, supported: false };
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 export class EngineUpdateService {
   private readonly deps: EngineUpdateDeps;
+  private readonly portable: boolean;
   private state: EngineUpdateState;
   private controller: AbortController | null = null;
   private pending: Promise<EngineUpdateActionResult> | null = null;
@@ -104,7 +118,11 @@ export class EngineUpdateService {
 
   constructor(deps: EngineUpdateDeps & { readonly installedVersion: string }) {
     this.deps = deps;
-    this.state = emptyState(deps.installedVersion);
+    this.portable = deps.portable ?? isPortableRuntime();
+    this.state = this.portable
+      ? unsupportedState(deps.installedVersion)
+      : emptyState(deps.installedVersion);
+    if (this.portable) return;
     // D-321: the start-up auto-check persists what it found, so a user who
     // never opens Settings still sees 「发现新版本 x」 the next time they do.
     const persisted = deps.readPersistedLatest();
@@ -131,7 +149,11 @@ export class EngineUpdateService {
   }
 
   async check(): Promise<EngineUpdateActionResult> {
-    if (this.checking || this.state.phase === 'downloading') {
+    if (this.portable) return this.result(false, 'check', this.state.message);
+    if (this.checking
+      || this.state.phase === 'downloading'
+      // D-334: 换件进行中同样不能让检查插进来——它会覆写 state，面板短暂显示与事实不符。
+      || this.state.phase === 'installing') {
       return this.result(false, 'check', '已有更新任务在进行');
     }
     this.checking = true;
@@ -178,6 +200,7 @@ export class EngineUpdateService {
    * or was cancelled — the renderer polls `stateOf()` for progress meanwhile.
    */
   async download(): Promise<EngineUpdateActionResult> {
+    if (this.portable) return this.result(false, 'download', this.state.message);
     if (this.state.phase === 'downloading') {
       return this.result(false, 'download', '正在下载');
     }
@@ -195,6 +218,11 @@ export class EngineUpdateService {
 
   /** Abort the transfer; the binary on disk is never touched before verify. */
   async cancel(): Promise<EngineUpdateActionResult> {
+    if (this.portable) return this.result(false, 'cancel-download', this.state.message);
+    // D-334: 换件已经开始，SelfUpdater 不消费 abort 信号——此时「取消」只能谎报成功。
+    if (this.state.phase === 'installing') {
+      return this.result(false, 'cancel-download', '正在替换引擎，无法取消');
+    }
     const pending = this.pending;
     if (this.controller === null || pending === null) {
       return this.result(false, 'cancel-download', '当前没有正在下载的更新');
@@ -277,18 +305,31 @@ export class EngineUpdateService {
       }
 
       // 4) Record the verified replacement (D-319) + refresh the hash cache.
-      const stat = await (deps.fileIo ?? nodeEngineFileIo).stat(deps.enginePath).catch(() => null);
-      if (stat !== null) {
-        await recordRuntimeState(nodeRuntimeStateIo, deps.statePath, 'yt-dlp.exe', {
-          sha256: entry.sha256.toLowerCase(),
-          sizeBytes: stat.size,
-          version: result.toVersion,
-          source: 'component-update',
-          updatedAt: new Date().toISOString(),
+      // D-334: 引擎已经换好——记账失败只能降级告警，绝不能说成「下载失败」，
+      // 也不能静默吞掉写不进去的 state（无条目时下次启动会误报损坏，且重试不自愈）。
+      try {
+        const stat = await (deps.fileIo ?? nodeEngineFileIo).stat(deps.enginePath).catch(() => null);
+        if (stat === null) {
+          await deps.logger.warn('engine-update', 'post-swap stat failed; runtime state not recorded');
+        } else {
+          const recorded = await recordRuntimeState(nodeRuntimeStateIo, deps.statePath, 'yt-dlp.exe', {
+            sha256: entry.sha256.toLowerCase(),
+            sizeBytes: stat.size,
+            version: result.toVersion,
+            source: 'component-update',
+            updatedAt: new Date().toISOString(),
+          });
+          if (!recorded) {
+            await deps.logger.warn('engine-update', 'runtime state could not be written');
+          }
+          await this.patchHashCache(deps.enginePath, stat.size, stat.mtimeMs, entry.sha256.toLowerCase());
+        }
+        await deps.persistLatest(result.toVersion);
+      } catch (error) {
+        await deps.logger.warn('engine-update', 'post-swap bookkeeping failed', {
+          detail: messageOf(error),
         });
-        await this.patchHashCache(deps.enginePath, stat.size, stat.mtimeMs, entry.sha256.toLowerCase());
       }
-      await deps.persistLatest(result.toVersion);
       this.state = {
         ...this.state,
         phase: 'done',

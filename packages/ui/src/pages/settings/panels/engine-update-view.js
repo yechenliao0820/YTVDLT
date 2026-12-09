@@ -86,6 +86,14 @@
           ? t('settings.engine.latest', { version: engine.latestVersion })
           : t('settings.engine.unknown');
       }
+      // D-333: 便携版不能就地换引擎（运行时在会被清空的临时目录里）。两个按钮都关掉，
+      // 原因用本语言字典而不是主进程原句——英文界面不会因此显示中文。
+      if (engine.supported === false) {
+        if (check !== null) check.disabled = true;
+        if (button !== null) button.disabled = true;
+        setState('no-source', t('settings.engine.portableUnsupported'));
+        return;
+      }
       if (check !== null) check.disabled = busy || downloading || installing || phase === 'checking';
       if (button !== null) {
         // D-320's rule, reused: while bytes move this ONE button becomes the

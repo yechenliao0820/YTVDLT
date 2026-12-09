@@ -120,6 +120,19 @@ describe('D-321 · engine update view · painting', () => {
     expect(app.button.disabled).toBe(true);
   });
 
+  it('D-333 · 便携版（supported:false）两个按钮都关掉，并给出本语言的原因', () => {
+    const app = harness();
+    app.view.paint(engineState({
+      supported: false, updateAvailable: true, latestVersion: '2026.11.23',
+      message: '便携版从临时目录运行，应用内更新引擎的结果无法保留到下次启动',
+    }));
+    expect(app.button.disabled).toBe(true);
+    expect(app.check.disabled).toBe(true);
+    expect(app.status.getAttribute('data-component-state')).toBe('no-source');
+    // 原因走字典键，而不是把主进程的中文原句贴到英文界面。
+    expect(app.status.textContent).toBe('settings.engine.portableUnsupported');
+  });
+
   it('an error phase shows the main-process message verbatim', () => {
     const app = harness();
     app.view.paint(engineState({

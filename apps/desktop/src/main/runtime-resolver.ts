@@ -10,13 +10,11 @@
  */
 import { join } from 'node:path';
 import { promises as fs } from 'node:fs';
-import type { HashPort, RuntimeCheckReport, RuntimeManifest } from '@ytvdlt/shared';
-import { checkRuntime, validateManifest } from '@ytvdlt/core';
+import type { HashPort, RuntimeCheckReport } from '@ytvdlt/shared';
+import { checkRuntime } from '@ytvdlt/core';
 import { createNodePorts } from './adapters/node-ports.js';
 import { resolveRuntimeDir } from './runtime-paths.js';
-import {
-  applyRuntimeState, nodeRuntimeStateIo, readRuntimeState,
-} from './runtime-state.js';
+import { resolveEffectiveManifest } from './runtime-state.js';
 
 /** The three `app.*` reads `checkRuntimeForApp` used to do itself. */
 export interface CheckRuntimeForAppEnv {
@@ -43,21 +41,10 @@ export interface CheckRuntimeForAppOptions {
 }
 
 /**
- * D-319: bundled manifest + verified replacements ⇒ the manifest the check runs
- * against. A state file that cannot be read is NOT an error: the bundled
- * manifest is used as-is, which keeps the check fail-closed.
+ * D-319 / D-332: bundled manifest + verified replacements ⇒ the manifest the
+ * check runs against; the state file only wins where the file on disk is no
+ * longer the bundled one (see runtime-state.ts).
  */
-async function effectiveManifest(
-  ports: { fs: { readText(path: string): Promise<string> } },
-  manifestPath: string,
-  statePath: string | undefined,
-): Promise<RuntimeManifest | undefined> {
-  if (statePath === undefined) return undefined;
-  const base = validateManifest(await ports.fs.readText(manifestPath));
-  const state = await readRuntimeState(nodeRuntimeStateIo, statePath);
-  return applyRuntimeState(base, state);
-}
-
 export async function checkRuntimeForApp(
   env: CheckRuntimeForAppEnv,
   options: CheckRuntimeForAppOptions = {},
@@ -92,7 +79,9 @@ export async function checkRuntimeForApp(
     };
 
   const manifestPath = join(runtimeDir, 'runtime-manifest.json');
-  const manifest = await effectiveManifest(ports, manifestPath, options.statePath);
+  const manifest = await resolveEffectiveManifest(
+    { fs: ports.fs, hash }, runtimeDir, manifestPath, options.statePath,
+  );
   return checkRuntime({ ...ports, hash }, manifest ?? manifestPath);
 }
 
