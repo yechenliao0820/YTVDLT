@@ -9,8 +9,9 @@
  *
  * Safety model (all four rules are load-bearing; each has a unit case):
  *   1. `armed` is memory only — a restart clears it, no config key exists.
- *   2. Firing needs a queue that was seen ACTIVE this session (`sawActive`),
- *      so ticking the box on an already-empty queue shuts nothing down.
+ *   2. Firing needs a queue that was seen ACTIVE since the last `arm()`
+ *      (`sawActive`), so ticking the box on an already-empty queue — or
+ *      re-arming for the next batch — shuts nothing down.
  *   3. A task that ends `Error` / `Canceled` while armed cancels the whole
  *      thing ("有 N 个任务未成功") instead of powering the machine off on a
  *      failed download.
@@ -315,6 +316,10 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
       armed = true;
       fired = false;
       failures = 0;
+      // "Seen active" is scoped to THIS arm: a queue that drained under a
+      // previous, already disarmed arm must not authorise an immediate
+      // shutdown for a box the user only ticked for the NEXT batch.
+      sawActive = false;
       reason = '';
       phase = 'idle';
       evaluate();

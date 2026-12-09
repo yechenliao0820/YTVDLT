@@ -160,6 +160,21 @@ describe('D-324 · power-off service · arming rules', () => {
     expect(service.status()).toMatchObject({ phase: 'idle', armed: true });
   });
 
+  it('重新 arm 必须重新见过活跃任务：上一轮 disarm 后空闲的队列不开火', () => {
+    const { service, queue, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm(30);
+    service.disarm();
+    queue.move('t1', 'Running', 'Completed');
+    // 用户只是「给下一批任务先挂着」：此刻队列空闲，但这一轮 arm 还没见过活跃任务。
+    const status = service.arm(30);
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(status).toMatchObject({ armed: true, phase: 'idle', secondsLeft: 0 });
+
+    queue.add('t2');
+    queue.move('t2', 'Running', 'Completed');
+    expect(shutdownCalls(spawns)).toBe(1);
+  });
+
   it('一次性 arm：倒计时结束（done）后队列再忙再闲也不二次关机', () => {
     const { service, queue, clock, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
     service.arm();

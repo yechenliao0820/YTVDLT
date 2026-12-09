@@ -122,8 +122,11 @@
       var pending = invokeBridge(CHANNELS.status, {});
       if (pending === null) { state.supported = false; render(); return; }
       Promise.resolve(pending).then(apply, function () {
+        // D-335: 传输失败 ≠「系统不支持」。保守地先关掉控件，但**必须重排轮询**——
+        // 旧实现在这里停表，一次瞬时 IPC 抖动会让控件一直停在「不支持」直到重开页面。
         state.supported = false;
         render();
+        schedule();
       });
     }
 
@@ -135,6 +138,7 @@
       Promise.resolve(pending).then(apply, function () {
         state.supported = false;
         render();
+        schedule();
       });
     }
 

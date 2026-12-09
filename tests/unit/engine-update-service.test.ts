@@ -14,7 +14,9 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EngineUpdateService, createEngineUpdateService } from '../../apps/desktop/src/main/engine-update-service.js';
+import {
+  EngineUpdateService, PORTABLE_ENGINE_UPDATE_MESSAGE, createEngineUpdateService,
+} from '../../apps/desktop/src/main/engine-update-service.js';
 import { createInMemoryPorts, sha256Of } from './helpers/in-memory-ports.js';
 
 const ENGINE = 'C:/runtime/yt-dlp.exe';
@@ -44,6 +46,9 @@ interface Setup {
   readonly state: ReturnType<typeof createInMemoryPorts>['state'];
   readonly dataDir: string;
   readonly persisted: string[];
+  readonly warns: string[];
+  /** D-334: 用例在换件开始前打开 `persistThrows`，只让换件之后那一次失败。 */
+  readonly control: { persistThrows: boolean };
   readonly sums: string;
   readonly downloadCalls: number;
 }
@@ -52,6 +57,13 @@ function setup(options: {
   withUpdate?: boolean;
   checksum?: string;
   download?: (request: any) => Promise<any>;
+  portable?: boolean;
+  /** D-334: 把换件卡在 installing（readFile 之前等这道闸）。 */
+  holdAtInstall?: Promise<void>;
+  /** D-334: 让 state 写不进去（父目录不存在）。 */
+  brokenStatePath?: boolean;
+  /** D-334: 让 persistLatest 抛错；用 `control` 在换件前再打开，check() 也要用它。 */
+  persistThrows?: boolean;
 } = {}): Setup {
   const { ports, state } = createInMemoryPorts();
   state.files.set(ENGINE, OLD);
@@ -61,6 +73,8 @@ function setup(options: {
 
   const dataDir = tempDir();
   const persisted: string[] = [];
+  const warns: string[] = [];
+  const control = { persistThrows: options.persistThrows === true };
   const sums = `${options.checksum ?? sha256Of(NEW)}  yt-dlp.exe\n`;
   let downloadCalls = 0;
   const withUpdate = options.withUpdate !== false;
@@ -69,10 +83,13 @@ function setup(options: {
     ports,
     logger: {
       debug: async () => undefined, info: async () => undefined,
-      warn: async () => undefined, error: async () => undefined,
+      warn: async (scope: string, message: string) => { warns.push(`${scope}: ${message}`); },
+      error: async () => undefined,
     } as any,
     enginePath: ENGINE,
-    statePath: join(dataDir, 'runtime-state.json'),
+    statePath: options.brokenStatePath === true
+      ? join(dataDir, 'missing-dir', 'runtime-state.json')
+      : join(dataDir, 'runtime-state.json'),
     cachePath: join(dataDir, 'runtime-hash-cache.json'),
     fetchChecksums: async () => sums,
     binaryUrl: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe',
@@ -84,12 +101,19 @@ function setup(options: {
       error: null,
     }),
     readPersistedLatest: () => '',
-    persistLatest: async (version: string) => { persisted.push(version); },
+    persistLatest: async (version: string) => {
+      if (control.persistThrows) throw new Error('EACCES: read-only');
+      persisted.push(version);
+    },
     intakeGate: null,
+    ...(options.portable === undefined ? {} : { portable: options.portable }),
     hostPolicy: () => true,
     installedVersion: '2026.10.26',
     fileIo: {
-      async readFile() { return new Uint8Array(Buffer.from(NEW, 'utf8')); },
+      async readFile() {
+        if (options.holdAtInstall !== undefined) await options.holdAtInstall;
+        return new Uint8Array(Buffer.from(NEW, 'utf8'));
+      },
       async stat() { return { size: Buffer.byteLength(NEW, 'utf8'), mtimeMs: 1_000 }; },
       async remove() { await Promise.resolve(); },
     },
@@ -102,10 +126,102 @@ function setup(options: {
   });
 
   return {
-    service, state, dataDir, persisted, sums,
+    service, state, dataDir, persisted, warns, sums, control,
     get downloadCalls() { return downloadCalls; },
   } as Setup;
 }
+
+/** 让出事件循环，直到条件成立（换件链路是若干个 await 串起来的）。 */
+async function waitFor(predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 50; i += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+  }
+  throw new Error('condition was never reached');
+}
+
+function deferred(): { promise: Promise<void>; release: () => void } {
+  let release: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => { release = () => resolve(); });
+  return { promise, release };
+}
+
+describe('D-333 · 便携版不提供应用内换引擎', () => {
+  it('状态如实报告 supported:false，且不预填「发现新版本」', () => {
+    const s = setup({ portable: true });
+    const state = s.service.stateOf();
+    expect(state.supported).toBe(false);
+    expect(state.updateAvailable).toBe(false);
+    expect(state.phase).toBe('idle');
+    expect(state.message).toBe(PORTABLE_ENGINE_UPDATE_MESSAGE);
+  });
+
+  it('check / download / cancel 一律拒绝：不下载、不换件、不写持久化版本', async () => {
+    const s = setup({ portable: true });
+    expect(await s.service.check()).toMatchObject({ ok: false, action: 'check' });
+    expect(await s.service.download()).toMatchObject({ ok: false, action: 'download' });
+    expect(await s.service.cancel()).toMatchObject({ ok: false, action: 'cancel-download' });
+    expect(s.downloadCalls).toBe(0);
+    expect(engineContent(s)).toBe(OLD);
+    expect(s.persisted).toEqual([]);
+    expect(s.service.stateOf().phase).toBe('idle');
+  });
+
+  it('非便携构建不受影响（缺省判定来自 PORTABLE_EXECUTABLE_DIR，测试环境没有它）', () => {
+    const s = setup();
+    expect(s.service.stateOf().supported).toBeUndefined();
+  });
+});
+
+describe('D-334 · 换件成功后的记账失败不回滚结论', () => {
+  it('persistLatest 抛错 → 仍然报「已更新」，只降级成一条 warn', async () => {
+    const s = setup();
+    await s.service.check();
+    s.control.persistThrows = true;
+    const result = await s.service.download();
+    expect(result.ok).toBe(true);
+    expect(result.state.phase).toBe('done');
+    expect(result.state.message).toBe(`已更新到 ${NEW_VERSION}`);
+    expect(engineContent(s)).toBe(NEW);
+    expect(s.warns.some((line) => line.includes('post-swap bookkeeping failed'))).toBe(true);
+  });
+
+  it('runtime-state 写不进去 → 仍然报「已更新」，并且不再静默', async () => {
+    const s = setup({ brokenStatePath: true });
+    await s.service.check();
+    const result = await s.service.download();
+    expect(result.ok).toBe(true);
+    expect(result.state.phase).toBe('done');
+    expect(engineContent(s)).toBe(NEW);
+    expect(s.warns.some((line) => line.includes('runtime state could not be written'))).toBe(true);
+  });
+});
+
+describe('D-334 · 换件进行中（installing）不被 check / cancel 打断', () => {
+  it('check 与 cancel 一律拒绝，相位保持 installing，换件照常完成', async () => {
+    const gate = deferred();
+    const s = setup({ holdAtInstall: gate.promise });
+    await s.service.check();
+    const running = s.service.download();
+    await waitFor(() => s.service.stateOf().phase === 'installing');
+
+    const check = await s.service.check();
+    expect(check.ok).toBe(false);
+    expect(s.service.stateOf().phase).toBe('installing');
+
+    const cancel = await s.service.cancel();
+    expect(cancel.ok).toBe(false);
+    expect(cancel.action).toBe('cancel-download');
+    expect(cancel.message).toContain('无法取消');
+    expect(s.service.stateOf().phase).toBe('installing');
+
+    gate.release();
+    const result = await running;
+    expect(result.ok).toBe(true);
+    expect(result.state.phase).toBe('done');
+    expect(engineContent(s)).toBe(NEW);
+  });
+});
 
 describe('D-321 · check', () => {
   it('reports an available update and persists the version for the next start', async () => {

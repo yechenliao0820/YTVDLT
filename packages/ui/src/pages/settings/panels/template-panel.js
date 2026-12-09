@@ -73,11 +73,9 @@
     }
 
     /**
-     * D-324: main-process failures must reach the user as sentences, never as
-     * a raw exception dump. Three outcomes exist: an unknown id (the record
-     * vanished between render and save), a rejected argv (`CUSTOM_COMMAND_
-     * REJECTED`, D-51 whitelist) and anything else — which is reported as a
-     * generic failure instead of echoing `[m5-ipc] …` into the panel.
+     * D-324: main-process failures reach the user as sentences, never as a raw
+     * exception dump: unknown id, rejected argv (`CUSTOM_COMMAND_REJECTED`,
+     * D-51 whitelist), or a generic failure instead of echoing `[m5-ipc] …`.
      */
     function describeError(error) {
       var raw = error === null || error === undefined ? ''
@@ -230,6 +228,7 @@
       var pending = invokeBridge(TEMPLATE_CHANNELS.save, payload);
       if (pending === null) { templateNote(t('settings.templates.unavailable')); return; }
       var wasEdit = editingId !== null;
+      var sentId = editingId;
       Promise.resolve(pending).then(function (result) {
         if (!result || result.created === undefined) {
           var reason = result && (result.message || result.reason) ? String(result.message || result.reason) : '';
@@ -238,7 +237,8 @@
             : describeError(reason));
           return;
         }
-        exitEdit(true);
+        // D-336: 保存期间可能已点开另一行——只有仍在编辑同一条时才退出编辑态。
+        if (editingId === sentId) exitEdit(true);
         templateNote(wasEdit ? t('settings.templates.updated') : t('settings.templates.saved'));
         loadTemplates();
       }).catch(function (error) {
