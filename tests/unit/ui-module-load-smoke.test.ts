@@ -82,6 +82,10 @@ const MODULES: string[] = [
   // D-327: the download-control panel loads after the engine panel and before
   // the page — same order as index.html; same shared registry.
   'pages/settings/panels/download-panel.js',
+  // D-342: the auth panel (账号与认证) loads after the download panel and before
+  // the page — same order as index.html; same shared registry. Live-only, so it
+  // creates no DOM at load time.
+  'pages/settings/panels/auth-panel.js',
   'pages/settings/settings.js',
   'pages/task-detail/task-detail.js',
   'pages/task-log/task-log.js',
@@ -110,6 +114,8 @@ const SETTINGS_PANEL_MODULES: Record<string, string> = {
   'pages/settings/panels/engine-panel.js': 'engine',
   // D-327: the sixth panel registers the same way (entry, not a new window key).
   'pages/settings/panels/download-panel.js': 'download',
+  // D-342: the seventh panel (auth profiles).
+  'pages/settings/panels/auth-panel.js': 'auth',
 };
 
 beforeAll(async () => {

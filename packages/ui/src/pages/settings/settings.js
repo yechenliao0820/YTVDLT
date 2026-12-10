@@ -205,7 +205,7 @@
   function notify(handler) { snapshotHandlers.push(handler); }
 
   /** P2 (D-297): fail loud when a panel file is missing from the load order. */
-  var PANEL_KEYS = ['appUpdate', 'cache', 'template', 'paths', 'engine', 'download'];
+  var PANEL_KEYS = ['appUpdate', 'cache', 'template', 'paths', 'engine', 'download', 'auth'];
   function assertPanelsRegistered() {
     var registry = global.YTVDLTSettingsPanels || {};
     var missing = PANEL_KEYS.filter(function (key) { return typeof registry[key] !== 'function'; });
@@ -405,6 +405,11 @@
     // D-327: BEFORE installSectionNav() — the nav resolves its anchors with a
     // static querySelectorAll, so #section-download must already be in the DOM.
     panels.download(ctx).install();
+    // D-342: the auth panel mounts its OWN nav anchor, so it must also run
+    // before installSectionNav() (same rule as the download panel). It is
+    // live-only: without a bridge it injects nothing, so the static
+    // screenshot baselines stay frozen.
+    panels.auth(ctx).install();
     installSectionNav();
     panels.template(ctx).install();
   }

@@ -63,6 +63,9 @@ import { createM5Host, type M5Host } from '../m5-host.js';
 import type { EngineUpdatePortLike } from '../m5-channels.js';
 import { readSiteSupportNetwork } from '../site-support-network.js';
 import { createTxtFilePicker } from '../adapters/txt-file-picker.js';
+import { createAuthFilePicker } from '../adapters/auth-file-picker.js';
+import { createSafeStoragePort } from '../adapters/safe-storage.js';
+import { createAuthService } from '../auth/auth-service.js';
 import { createSubtitlePreviewService, type SubtitlePreviewService } from '../subtitle-preview-service.js';
 import type { AppUpdatePortLike } from '../m5-channels.js';
 
@@ -432,6 +435,18 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       // the Star prompt opens its repo URL inside the main process, never via
       // a renderer-supplied link.
       openExternal: async (url: string) => { await shell.openExternal(url); },
+      // D-342: Cookie Vault + import tickets. The two Electron adapters
+      // (`safeStorage`, native picker) are created HERE, so no auth module
+      // imports `electron` and every other auth file stays offline-testable.
+      auth: createAuthService({
+        fs: ports.fs,
+        safeStorage: createSafeStoragePort(),
+        filePicker: createAuthFilePicker(),
+        dataDir: dataDir.dataDir,
+        nowIso: () => ports.clock.nowIso(),
+        nowEpochMs: () => ports.clock.nowEpochMs(),
+        newId: () => randomUUID(),
+      }),
     });
     refs.hostRef = host;
     refs.configRef = host.m4.task.config;

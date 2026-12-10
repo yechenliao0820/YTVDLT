@@ -149,6 +149,16 @@ const PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
   [IPC_CHANNELS.DOWNLOAD_CONTROL_SET]: [
     'maxRate', 'concurrency', 'concurrentFragments', 'ipv4Only',
   ],
+  // D-342: auth profiles. LIST / IMPORT take NOTHING — the native dialog and the
+  // bounded file read live in the main process, so the renderer can never name
+  // a path (same rule as TXT_IMPORT_PICK / PATH_ACTION). CONFIRM takes the
+  // opaque ticket plus the display name and the domain scope the user picked;
+  // DELETE takes one opaque profile id. No path, no cookie value, no URL and no
+  // argv token exists on this surface.
+  [IPC_CHANNELS.AUTH_PROFILE_LIST]: [],
+  [IPC_CHANNELS.AUTH_PROFILE_IMPORT]: [],
+  [IPC_CHANNELS.AUTH_PROFILE_IMPORT_CONFIRM]: ['importId', 'displayName', 'domains'],
+  [IPC_CHANNELS.AUTH_PROFILE_DELETE]: ['profileId'],
 };
 
 export function validateM5Payload(channel: string, payload: unknown): Record<string, unknown> {
@@ -371,6 +381,11 @@ export const M5_CHANNELS: readonly string[] = [
   // live slot limit; the handler layer owns the clamping.
   IPC_CHANNELS.DOWNLOAD_CONTROL_GET,
   IPC_CHANNELS.DOWNLOAD_CONTROL_SET,
+  // D-342 (append-only): the auth-profile surface (A1).
+  IPC_CHANNELS.AUTH_PROFILE_LIST,
+  IPC_CHANNELS.AUTH_PROFILE_IMPORT,
+  IPC_CHANNELS.AUTH_PROFILE_IMPORT_CONFIRM,
+  IPC_CHANNELS.AUTH_PROFILE_DELETE,
 ];
 
 /** Longest URL the preview endpoint will look at (matches the service). */

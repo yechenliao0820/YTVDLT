@@ -103,7 +103,8 @@ describe('m5 host · gateway composition', () => {
     // + the two engine-download channels (D-321, append-only)
     // + the two Windows power-off channels (D-324, append-only)
     // + the two download-control channels (D-327, append-only).
-    expect(built.channels).toHaveLength(37);
+    // + the four auth-profile channels (D-342, append-only).
+    expect(built.channels).toHaveLength(41);
     expect(new Set(channels).size).toBe(channels.length);
     built.dispose();
   });

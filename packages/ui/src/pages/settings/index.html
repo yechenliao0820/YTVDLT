@@ -160,6 +160,7 @@
       <a href="#section-updates" data-nav-target="section-updates" aria-current="false" data-i18n="settings.nav.updates" data-fit>更新</a>
       <a href="#section-paths" data-nav-target="section-paths" aria-current="false" data-i18n="settings.nav.paths" data-fit>下载位置</a>
       <a href="#section-download" data-nav-target="section-download" aria-current="false" data-i18n="settings.nav.download" data-fit>下载控制</a>
+      <a href="#section-auth" data-nav-target="section-auth" aria-current="false" data-i18n="settings.auth.title" data-fit>账号与认证</a>
       <a href="#section-cache" data-nav-target="section-cache" aria-current="false" data-i18n="settings.nav.cache" data-fit>封面缓存</a>
       <a href="#section-about" data-nav-target="section-about" aria-current="false" data-i18n="settings.nav.about" data-fit>关于</a>
       <a href="#section-templates" data-nav-target="section-templates" aria-current="false" data-i18n="settings.nav.templates" data-fit>命令模板</a>
@@ -485,6 +486,9 @@ use, modify or replace those components under their own licenses.</pre>
 <!-- D-327: the download-control panel registers its factory only; settings.js
      installs it BEFORE installSectionNav() so #section-download is resolvable. -->
 <script src="./panels/download-panel.js"></script>
+<!-- D-342: the auth panel (账号与认证). Live-only — without a bridge it mounts
+     nothing, so the static screenshot baselines keep only this script line. -->
+<script src="./panels/auth-panel.js"></script>
 <script src="./settings.js"></script>
 <script src="../../about/about.js"></script>
 </body>

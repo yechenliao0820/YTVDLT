@@ -34,6 +34,7 @@ import { SiteSupportService } from './site-support-service.js';
 import type { SiteSupportPortLike } from './m5-channels.js';
 import { createStarPromptService } from './star-prompt-service.js';
 import { createPowerOffService, type PowerOffService } from './power-off-service.js';
+import type { AuthPortLike } from './m5-auth-handlers.js';
 
 export interface M5HostOptions extends M4HostOptions {
   /** OS probe (nativeTheme + registry accent); injected so tests stay offline. */
@@ -116,6 +117,13 @@ export interface M5HostOptions extends M4HostOptions {
    * records its answer, just opens no page (unit-test builds).
    */
   readonly openExternal?: (url: string) => Promise<void>;
+  /**
+   * D-342: the auth-profile service (Cookie Vault + import tickets). Assembled
+   * by `startup/host.ts`, which owns the two Electron adapters it needs
+   * (`safeStorage` + the native picker). Absent = the four auth channels answer
+   * `AUTH_UNAVAILABLE`.
+   */
+  readonly auth?: AuthPortLike;
 }
 
 /**
@@ -172,7 +180,7 @@ export function mergeGateways(...gateways: readonly IpcGateway[]): IpcGateway {
     },
     registerAll(registrar): void {
       for (const [channel, handler] of handlers) {
-        registrar.register(channel, (payload: unknown) => handler(payload ?? {}));
+        registrar.register(channel, (payload: unknown, event?: unknown) => handler(payload ?? {}, event));
       }
     },
   };
@@ -378,6 +386,9 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     // use (electron-entry hands it in). Absent = CLIPBOARD_WRITE reports
     // `CLIPBOARD_UNAVAILABLE` instead of a silent fake success.
     ...(options.clipboard === undefined ? {} : { clipboard: options.clipboard }),
+    // D-342: the auth-profile service. Absent = the four auth channels report
+    // AUTH_UNAVAILABLE rather than pretending a profile list exists.
+    ...(options.auth === undefined ? {} : { auth: options.auth }),
     // TXT import reuses the ENGINE's own URL whitelist (assertHttpUrl), the
     // same one `argv-builder-download.ts` calls before building argv. We do
     // not invent a site registry: whether yt-dlp supports a host is decided
@@ -404,7 +415,7 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     },
     registerAll(registrar): void {
       for (const [channel, handler] of handlers) {
-        registrar.register(channel, (payload: unknown) => handler(payload ?? {}));
+        registrar.register(channel, (payload: unknown, event?: unknown) => handler(payload ?? {}, event));
       }
     },
   };
