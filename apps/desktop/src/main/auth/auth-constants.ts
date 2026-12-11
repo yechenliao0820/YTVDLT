@@ -38,6 +38,10 @@ export const VAULT_FILE_SUFFIX = '.cookie.enc';
  * 绝不混放，也绝不为清理凭据去递归删 work。
  */
 export const AUTH_WORK_DIR_NAME = 'auth-work';
+/** A2 · 每个租约目录里的工作副本文件名（yt-dlp `--cookies` 直接消费）。 */
+export const AUTH_COOKIE_FILE_NAME = 'cookies.txt';
+/** A2 · 单次清扫 / 释放允许删除的租约目录上限（超出留待下次启动）。 */
+export const AUTH_MAX_LEASE_REMOVALS = 200;
 
 /** Profile / 票据标识形状：主进程颁发的 UUID，Renderer 只能原样回传。 */
 export const AUTH_ID_RE =
@@ -70,4 +74,9 @@ export type AuthCode =
   | 'AUTH_DOMAIN_NOT_ALLOWED'
   | 'AUTH_VAULT_CORRUPT'
   | 'AUTH_PROFILE_NOT_FOUND'
-  | 'AUTH_WRITE_FAILED';
+  | 'AUTH_WRITE_FAILED'
+  // A2 (D-343) · append-only. 租约链路专用，同样只回码、不回路径与值。
+  | 'AUTH_CREDENTIAL_EXPIRED'
+  | 'AUTH_NO_COOKIES_FOR_HOST'
+  | 'AUTH_LEASE_FAILED'
+  | 'AUTH_LEASE_CLEANUP_FAILED';

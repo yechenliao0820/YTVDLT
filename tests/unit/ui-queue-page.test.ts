@@ -1046,6 +1046,8 @@ describe('D-187 · 单链接入队：payload 组装与预检生命周期', () =>
     expect(model.enqueueRefusalKey('PRIVATE_DIR_UNRESOLVABLE')).toBe('queue.precheck.privateDir');
     expect(model.enqueueRefusalKey('WHATEVER')).toBeNull();
     expect(model.enqueueRefusalKey(42)).toBeNull();
+    // A2 (D-343): the credential-store refusal has its own localised key.
+    expect(model.enqueueRefusalKey('AUTH_VAULT_CORRUPT')).toBe('queue.precheck.authStore');
 
     // D-254 的单链接归一化拒绝：code 是稳定码，reason 是主进程中文句子。
     const refused = {
@@ -1082,6 +1084,21 @@ describe('D-187 · 单链接入队：payload 组装与预检生命周期', () =>
     });
     expect(node('queue-status').textContent)
       .toBe(T('queue.notify.enqueueFailed', { reason: 'ipc-原文' }));
+  });
+
+  it('失败简报镜像与 core 的 FailureKind 同步（含 A2 的 auth 桶）', () => {
+    const model = win().YTVDLT.queueModel as {
+      isFailureKind(value: unknown): boolean;
+      failureKeyOf(task: { state: string; failureKind?: unknown }): string | null;
+    };
+    // A2 (D-343) 给 core 加了 `auth` 桶；UI 镜像漏掉它，认证失败就会退回
+    // 「下载失败，请查看详情」，用户看不到唯一能动手的那句话。
+    expect(model.isFailureKind('auth')).toBe(true);
+    expect(model.failureKeyOf({ state: 'Error', failureKind: 'auth' })).toBe('queue.failure.auth');
+    expect(model.failureKeyOf({ state: 'Error', failureKind: 'save' })).toBe('queue.failure.save');
+    // 未知桶 / 非 Error 态不变。
+    expect(model.failureKeyOf({ state: 'Error', failureKind: 'nope' })).toBe('queue.failure.unknown');
+    expect(model.failureKeyOf({ state: 'Completed', failureKind: 'auth' })).toBeNull();
   });
 
   it('PRECHECK_CANCELLED 判定终止一切：无确认框、无 DOWNLOAD_START（T5/D-160）', async () => {

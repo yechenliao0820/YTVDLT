@@ -135,7 +135,7 @@
 
   /** D-109: mirror of core's `FailureKind` — guards the i18n key lookup so an
    *  unknown bucket can never print a raw `queue.failure.x` key on a card. */
-  var FAILURE_KINDS = ['network', 'service', 'forbidden', 'save', 'unknown'];
+  var FAILURE_KINDS = ['network', 'service', 'forbidden', 'save', 'auth', 'unknown'];
 
   /**
    * D-115: mirror of shared `EngineStage`. An unknown value is treated as "no
@@ -203,7 +203,8 @@
     ITEM_UNSUPPORTED: 'queue.precheck.blocked.item',
     PRECHECK_CANCELLED: 'queue.precheck.cancelled',
     PRIVATE_DIR_UNRESOLVABLE: 'queue.precheck.privateDir',
-    DOWNLOAD_DIR_UNRESOLVABLE: 'queue.precheck.downloadDir'
+    DOWNLOAD_DIR_UNRESOLVABLE: 'queue.precheck.downloadDir',
+    AUTH_VAULT_CORRUPT: 'queue.precheck.authStore'
   };
 
   function enqueueRefusalKey(code) {

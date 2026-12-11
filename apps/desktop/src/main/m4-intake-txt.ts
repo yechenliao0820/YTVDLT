@@ -19,6 +19,7 @@ import { buildDownloadRequest } from '@ytvdlt/core';
 import { dirUnresolvableCode, dirUnresolvableReason, type M4Defaults } from './m4-defaults.js';
 import { applyFormatChoice, type SingleEnqueueInput } from './m4-format.js';
 import { resolveTempDirFor } from './m4-paths.js';
+import { authRefusalReason, resolveBindingFor } from './auth/auth-refusal.js';
 import type { M4IntakeContext } from './m4-host.js';
 import type { TxtBatchRequest, TxtBatchResult, TxtBatchFailure } from './txt-import-service.js';
 
@@ -77,6 +78,9 @@ export function createTxtIntake(
             ),
           },
         };
+        // A2 (D-343): resolve before the record exists; a refusal lands in the
+        // per-URL failure list instead of enqueuing an anonymous task.
+        const binding = await resolveBindingFor(ctx.resolveAuth, url);
         records.push({
           id: taskId,
           url,
@@ -91,9 +95,11 @@ export function createTxtIntake(
           error: null,
           privateMode: base.paths.privateMode,
           postprocessed: false,
+          // A2 (D-343): one resolution per URL, before the record exists.
+          ...(binding === null ? {} : { auth: { ...binding, boundAt: now } }),
         });
       } catch (error) {
-        failures.push({ url, reason: error instanceof Error ? error.message : String(error) });
+        failures.push({ url, reason: authRefusalReason(error) });
       }
     }
 

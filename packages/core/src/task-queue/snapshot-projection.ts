@@ -91,29 +91,46 @@ export function buildPersistProjection(
   return records.map((record) => {
     const request = record.request;
     // external online audit P2 · malformed request must not break
-    // restore/persist (D-268): the old guard read
-    // `request.network.proxy` after only a `request !== null` check, so ONE
-    // malformed row — a non-null `request` that is not a plain object, or one
-    // whose `network` domain is missing (old schema / hand-edited / damaged
-    // import) — threw a TypeError HERE. The projection is on the path of every
-    // structural write, so that single row made `restore()` fail the whole
-    // boot and every later enqueue/restart/remove report 「快照写入失败」
-    // (D-242 / D-259 / D-263 rethrow write failures honestly — the poison is
-    // the projection, not the reporting). The strip now applies only when the
-    // request is a real object AND its `network` domain is a real object AND
-    // `proxy` is a non-empty string; every other shape passes through
-    // untouched. Zero-throw contract: a malformed row can never break the
-    // projection, and it can never leak a proxy either — no `network` object
-    // means there is nothing to strip.
-    const needsProxyStrip = request !== null
-      && typeof request === 'object'
-      && typeof request.network === 'object' && request.network !== null
-      && typeof request.network.proxy === 'string' && request.network.proxy !== '';
+    // restore/persist (D-268): the old guard read `request.network.proxy`
+    // after only a `request !== null` check, so ONE malformed row — a non-null
+    // `request` that is not a plain object, or one whose `network` domain is
+    // missing (old schema / hand-edited / damaged import) — threw a TypeError
+    // HERE, and that single row made `restore()` fail the whole boot. Anything
+    // that is not a real request with a real `network` domain has nothing to
+    // strip and passes through untouched: zero-throw contract.
+    if (request === null || typeof request !== 'object'
+      || typeof request.network !== 'object' || request.network === null) {
+      return {
+        ...record,
+        artifacts: [...record.artifacts],
+        mediaInfo: record.mediaInfo === null ? null : stripCredentialUrls(record.mediaInfo),
+      };
+    }
+    const network = request.network;
+    // D-236: a proxy value can carry `http://user:password@host`, and
+    // `tasks.json` is the file users attach to bug reports. The in-memory
+    // record is untouched; the host's `repairRestoredRequest` re-injects the
+    // CURRENT config value at restore time.
+    const needsProxyStrip = typeof network.proxy === 'string' && network.proxy !== '';
+    // A2 (D-343): `network.cookiesFile` is blanked UNCONDITIONALLY. Two values
+    // can sit there at run time — the user's legacy cookie file and the
+    // per-task lease copy under `<dataDir>/auth-work/<leaseId>/cookies.txt` —
+    // and neither may reach disk: a restored task re-resolves its credentials
+    // in the main process instead of trusting a path from a snapshot.
+    // `TaskRecord.auth` carries the stable profile id only.
+    const needsCookieStrip = network.cookiesFile !== null;
     return {
-      ...(needsProxyStrip
+      ...(needsProxyStrip || needsCookieStrip
         ? {
           ...record,
-          request: { ...request, network: { ...request.network, proxy: null } },
+          request: {
+            ...request,
+            network: {
+              ...network,
+              ...(needsProxyStrip ? { proxy: null } : {}),
+              ...(needsCookieStrip ? { cookiesFile: null } : {}),
+            },
+          },
         }
         : record),
       artifacts: [...record.artifacts],

@@ -263,6 +263,16 @@ export const M3_TEST_FILE_MAP = {
   'ui-download-panel.test.ts': ['A-D327'],
   // D-328 / D-329 · 安装脚本不再按 $INSTDIR 前缀杀进程；探测超时不再误报 UNKNOWN。
   'installer-script.test.ts': ['A-D328'],
+  // D-343 · A2 Cookie Resolver 与下载链路集成。六个新测试文件各挂 A-D343
+  // （状态仍由 findTestCount 对真实 vitest 结果计数，任一文件失败或被跳过，
+  // A-D343 就会红）。
+  'auth-cookie-resolver.test.ts': ['A-D343'],
+  'auth-cookie-lease.test.ts': ['A-D343'],
+  'auth-runtime.test.ts': ['A-D343'],
+  'task-queue-auth-lease.test.ts': ['A-D343'],
+  'site-support-auth.test.ts': ['A-D343'],
+  'm4-intake-auth.test.ts': ['A-D343'],
+  'auth-work-io.test.ts': ['A-D343'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */

@@ -13,7 +13,7 @@
 import type { CorePorts, DownloadEngine } from '@ytvdlt/shared';
 import {
   ConfigStore, HistoryStore, MIGRATIONS, TaskQueue, TaskStore, normalizeConcurrency, restoreTasks,
-  type IArtifactVerifier, type IHistoryStore,
+  type IArtifactVerifier, type IHistoryStore, type TaskQueueDeps,
 } from '@ytvdlt/core';
 
 export interface TaskHostOptions {
@@ -37,6 +37,8 @@ export interface TaskHostOptions {
     paths: readonly string[],
     roots: readonly string[],
   ) => Promise<readonly string[]>;
+  /** A2 (D-343): the per-run credential lease; absent = pre-A2 behaviour. */
+  authLease?: TaskQueueDeps['authLease'];
 }
 
 export interface TaskHost {
@@ -79,6 +81,7 @@ export async function createTaskHost(options: TaskHostOptions): Promise<TaskHost
     jsRuntimePath: options.jsRuntimePath,
     concurrency,
     ...(options.recycleSubtitleFiles === undefined ? {} : { recycleSubtitleFiles: options.recycleSubtitleFiles }),
+    ...(options.authLease === undefined ? {} : { authLease: options.authLease }),
     // D-236: the persisted snapshot blanks `network.proxy` (it can carry
     // `http://user:pass@host` and `tasks.json` is the file users attach to
     // bug reports). Re-inject the CURRENT config value at restore time — the

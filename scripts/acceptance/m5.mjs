@@ -195,6 +195,9 @@ export const M5_ASSERTIONS = [
   // D-329 · 探测被 30 s / 60 s 上限杀掉时 stderr 为空，旧路径落入 UNKNOWN
   // （「未知错误」）。现在按 NETWORK_TIMEOUT 报告并记录 timeoutMs/exitCode。
   { id: 'A-D329', layer: 'L1', subject: '元数据探测超时不再误报 UNKNOWN：probe（30 s）与 probePlaylist（60 s）被上限杀掉时抛 NETWORK_TIMEOUT（retryable），日志记录 timeoutMs / exitCode / stderrBytes；正常失败仍走关键词映射', tests: ['download-engine.contract'], needs: ['vitest'], evidence: ['packages/engine-ytdlp/src/yt-dlp-engine.ts', 'tests/contract/download-engine.contract.test.ts', 'docs/DECISIONS.md::D-329'] },
+  // D-343 · A2 Cookie Resolver 与下载链路集成。六个新测试文件各挂同一条真断言：
+  // 任何一个失败或被跳过，这条就红。
+  { id: 'A-D343', layer: 'L1', subject: 'A2 认证接入下载链路：解析器域边界（example.com ≠ notexample.com、单标签域名不授权任何站点、最具体优先、Profile 命中即压制 Legacy、存储读不出来是拒绝）；每任务独立 Cookie 工作副本（不同 scope 不同文件、只带本 host 的 Cookie、释放与启动清扫走五道守卫且不进回收站、清理失败只记稳定码并下次重试、符号链接目录不跟随）；预检与下载同一账号（verdict 缓存键纳入 profileId、预检租约短命且用完即收、凭据产不出来时 INDETERMINATE 不缓存且不回落 Legacy）；入队三条链路（单视频 / 播放列表 / TXT）都写 TaskRecord.auth 且拒绝时逐条报错；执行期不再解析、绑定失效是明确错误；租约路径只进运行时副本，tasks.json 与错误里都没有路径与 Cookie 值；无 authLease / resolveAuth / auth 端口时行为与 A2 之前逐字相同', tests: ['auth-cookie-resolver', 'auth-cookie-lease', 'auth-runtime', 'task-queue-auth-lease', 'site-support-auth', 'm4-intake-auth', 'auth-work-io'], needs: ['vitest'], evidence: ['reports/vitest-results.json::auth-cookie-resolver.test.ts,auth-cookie-lease.test.ts,auth-runtime.test.ts,task-queue-auth-lease.test.ts,site-support-auth.test.ts,m4-intake-auth.test.ts,auth-work-io.test.ts', 'apps/desktop/src/main/auth/cookie-resolver.ts', 'apps/desktop/src/main/auth/cookie-task-lease.ts', 'apps/desktop/src/main/auth/auth-runtime.ts', 'packages/core/src/task-queue/task-queue.ts::authLease', 'packages/core/src/task-queue/snapshot-projection.ts::buildPersistProjection', 'docs/DECISIONS.md::D-343'] },
 ];
 
 /** M5 e2e cases that must exist and pass for the visual assertions. */

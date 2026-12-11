@@ -12,6 +12,7 @@ import { assertPreviewId, MAX_URL_CHARS, validateM5Payload } from './m5-contract
 import type { M5HandlerContext, M5HandlerMap } from './m5-channels.js';
 import type { AudioFormatChoice, AudioQualityChoice, VideoQualityChoice } from './m5-channels.js';
 import { dirUnresolvableCode } from './m4-host.js';
+import { authRefusalCode } from './auth/auth-refusal.js';
 import {
   AUDIO_FORMAT_VALUES,
   AUDIO_QUALITY_VALUES,
@@ -202,8 +203,9 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
     } catch (error) {
       // D-279: both root-expansion refusals answer in the same stable shape —
       // the renderer maps the CODE to a localised sentence (it never prints the
-      // Chinese `reason` for a known code).
-      const code = dirUnresolvableCode(error);
+      // Chinese `reason` for a known code). A2 (D-343) adds the credential
+      // refusal: a store we cannot read must not degrade into an anonymous run.
+      const code = dirUnresolvableCode(error) ?? authRefusalCode(error);
       if (code === null) throw error;
       return {
         accepted: false, enqueued: false, taskIds: [],

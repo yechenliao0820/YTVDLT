@@ -17,6 +17,7 @@ import type { DownloadRequest, SubtitleDomain, TaskRecord } from '@ytvdlt/shared
 import { buildDownloadRequest } from '@ytvdlt/core';
 import { applyFormatChoice, type SingleEnqueueInput } from './m4-format.js';
 import { resolveTempDirFor } from './m4-paths.js';
+import { resolveBindingFor } from './auth/auth-refusal.js';
 import type { M4IntakeContext } from './m4-host.js';
 
 export function createSingleIntake(
@@ -39,6 +40,10 @@ export function createSingleIntake(
       defaults: { ...defaults, format: applyFormatChoice(defaults.format, input), subtitle },
     });
     const now = ctx.nowIso();
+    // A2 (D-343): the credential binding is resolved ONCE, here — before the
+    // record exists. The run never resolves again, so the pre-check's account
+    // and the download's account cannot diverge.
+    const binding = await resolveBindingFor(ctx.resolveAuth, input.url);
     // D-303: `++singleSeq` became `ctx.nextSharedSeq()` — the same shared
     // per-host sequence, pre-incremented, one accessor for single + TXT.
     const taskId = `single-${now.replace(/[^0-9]/g, '')}-${ctx.nextSharedSeq()}`;
@@ -70,6 +75,8 @@ export function createSingleIntake(
       error: null,
       privateMode: base.paths.privateMode,
       postprocessed: false,
+      // Stable, non-sensitive ids only — no path, no cookie value.
+      ...(binding === null ? {} : { auth: { ...binding, boundAt: now } }),
     };
     await ctx.queue.enqueue(record);
     return [taskId];

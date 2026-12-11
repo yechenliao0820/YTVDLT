@@ -193,3 +193,40 @@ export function serializeNetscape(cookies: readonly ParsedCookie[]): string {
   ];
   return `${lines.join('\n')}\n`;
 }
+
+/**
+ * A2 · does `domain` authorize `host`? Domain-boundary semantics, never a
+ * substring test: `example.com` must not match `notexample.com`.
+ *
+ * Both sides must already be normalized (lower-case, no leading / trailing
+ * dot). The subdomain branch additionally requires the domain to have at
+ * least two labels — a single-label domain such as `com` would otherwise
+ * authorize EVERY site under it, which is exactly the "one site's cookies
+ * reach every site" failure the whole feature exists to prevent. (A cookie
+ * file may legitimately carry `.com`; it simply never authorizes anything.)
+ */
+export function domainAuthorizesHost(domain: string, host: string): boolean {
+  if (domain === '' || host === '') return false;
+  if (host === domain) return true;
+  return domain.includes('.') && host.endsWith(`.${domain}`);
+}
+
+/**
+ * A2 · does this cookie apply to `host`?
+ *
+ * A host-only cookie (Netscape domain field WITHOUT a leading dot) only ever
+ * applies to its exact host; a domain cookie also covers subdomains — subject
+ * to the same two-label floor as `domainAuthorizesHost`.
+ */
+export function cookieAppliesToHost(cookie: ParsedCookie, host: string): boolean {
+  if (host === cookie.domain) return true;
+  return !cookie.hostOnly && domainAuthorizesHost(cookie.domain, host);
+}
+
+/** A2 · the per-task working copy only ever carries cookies that reach `host`. */
+export function filterByHost(
+  cookies: readonly ParsedCookie[],
+  host: string,
+): readonly ParsedCookie[] {
+  return cookies.filter((cookie) => cookieAppliesToHost(cookie, host));
+}

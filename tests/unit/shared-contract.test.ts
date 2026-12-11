@@ -19,18 +19,20 @@ import type {
 } from '@ytvdlt/shared';
 
 describe('A-INF-01 shared contract · ErrorCode', () => {
-  it('exports EXACTLY 17 error codes, no duplicates', () => {
-    expect(shared.ALL_ERROR_CODES).toHaveLength(17);
-    expect(new Set(shared.ALL_ERROR_CODES).size).toBe(17);
+  it('exports the M1 17 codes plus the A2 append-only additions, no duplicates', () => {
+    expect(shared.ALL_ERROR_CODES).toHaveLength(20);
+    expect(new Set(shared.ALL_ERROR_CODES).size).toBe(20);
   });
 
-  it('contains the exact §6.7 enumeration in frozen order', () => {
+  it('contains the exact §6.7 enumeration in frozen order, then the appended codes', () => {
     expect(shared.ALL_ERROR_CODES).toEqual([
       'INVALID_URL', 'UNSUPPORTED_SITE', 'FORMAT_UNAVAILABLE',
       'NETWORK_TIMEOUT', 'DNS_FAILURE', 'HTTP_403', 'HTTP_429',
       'ALREADY_DOWNLOADED', 'DISK_FULL', 'PERMISSION_DENIED',
       'ENGINE_MISSING', 'JS_RUNTIME_MISSING', 'FFMPEG_MISSING',
       'EJS_FAILED', 'ARTIFACT_INCOMPLETE', 'CUSTOM_COMMAND_REJECTED', 'UNKNOWN',
+      // A2 (D-343) · append-only: the first 17 keep their order and their ids.
+      'AUTH_PROFILE_MISSING', 'AUTH_CREDENTIAL_UNAVAILABLE', 'AUTH_COOKIE_FILE_UNAVAILABLE',
     ]);
   });
 

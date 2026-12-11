@@ -66,6 +66,12 @@ import { createTxtFilePicker } from '../adapters/txt-file-picker.js';
 import { createAuthFilePicker } from '../adapters/auth-file-picker.js';
 import { createSafeStoragePort } from '../adapters/safe-storage.js';
 import { createAuthService } from '../auth/auth-service.js';
+import { createCookieResolver } from '../auth/cookie-resolver.js';
+import { createCookieTaskLease } from '../auth/cookie-task-lease.js';
+import {
+  createIntakeAuth, createPrecheckAuth, createQueueAuthLease,
+} from '../auth/auth-runtime.js';
+import { createAuthWorkIo } from '../adapters/auth-work-io.js';
 import { createSubtitlePreviewService, type SubtitlePreviewService } from '../subtitle-preview-service.js';
 import type { AppUpdatePortLike } from '../m5-channels.js';
 
@@ -360,6 +366,50 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
     });
     refs.thumbnailsRef = thumbnails;
 
+    // D-342: Cookie Vault + import tickets. The two Electron adapters
+    // (`safeStorage`, native picker) are created HERE, so no auth module
+    // imports `electron` and every other auth file stays offline-testable.
+    const authService = createAuthService({
+      fs: ports.fs,
+      safeStorage: createSafeStoragePort(),
+      filePicker: createAuthFilePicker(),
+      dataDir: dataDir.dataDir,
+      nowIso: () => ports.clock.nowIso(),
+      nowEpochMs: () => ports.clock.nowEpochMs(),
+      newId: () => randomUUID(),
+    });
+    // A2 (D-343): ONE resolver + ONE lease instance behind all three seams
+    // (intake / pre-check / run), so "which account" is answered by a single
+    // implementation and the verdict cache key, the intake binding and the
+    // working copy can never disagree.
+    const authRuntime = {
+      resolver: createCookieResolver({
+        listProfiles: async () => {
+          const listed = await authService.list();
+          return listed.ok ? { ok: true as const, value: listed.value } : { ok: false as const, code: listed.code };
+        },
+        // Lazy on purpose: a settings change inside one session must be picked
+        // up, and the host's config ref only exists after `createM5Host`.
+        legacyCookiesFile: () => readSiteSupportNetwork(refs.configRef).cookiesFile ?? null,
+      }),
+      lease: createCookieTaskLease({
+        authWorkDir: authService.authWorkDir,
+        readProfileCookies: (profileId: string) => authService.readProfileCookies(profileId),
+        io: createAuthWorkIo(ports.fs),
+        newId: () => randomUUID(),
+      }),
+      legacyCookiesFile: () => readSiteSupportNetwork(refs.configRef).cookiesFile ?? null,
+      legacyFileUsable: async (path: string): Promise<boolean> => {
+        try {
+          const info = await ports.fs.stat(path);
+          return info.isFile && info.sizeBytes > 0;
+        } catch {
+          return false;
+        }
+      },
+      newId: () => randomUUID(),
+    };
+
     const host = await createM5Host({
       ports,
       engine,
@@ -435,18 +485,12 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       // the Star prompt opens its repo URL inside the main process, never via
       // a renderer-supplied link.
       openExternal: async (url: string) => { await shell.openExternal(url); },
-      // D-342: Cookie Vault + import tickets. The two Electron adapters
-      // (`safeStorage`, native picker) are created HERE, so no auth module
-      // imports `electron` and every other auth file stays offline-testable.
-      auth: createAuthService({
-        fs: ports.fs,
-        safeStorage: createSafeStoragePort(),
-        filePicker: createAuthFilePicker(),
-        dataDir: dataDir.dataDir,
-        nowIso: () => ports.clock.nowIso(),
-        nowEpochMs: () => ports.clock.nowEpochMs(),
-        newId: () => randomUUID(),
-      }),
+      // D-342: Cookie Vault + import tickets (assembled above).
+      auth: authService,
+      // A2 (D-343): the three credential seams, all over the same resolver + lease.
+      authLease: createQueueAuthLease(authRuntime),
+      resolveAuth: createIntakeAuth(authRuntime),
+      precheckAuth: createPrecheckAuth(authRuntime),
     });
     refs.hostRef = host;
     refs.configRef = host.m4.task.config;
@@ -619,6 +663,15 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       workRoots: [join(dataDir.dataDir, 'work'), ...privateWorkRoot],
     }).then(async (removed) => {
       if (removed > 0) await logger.info('task-temp', 'empty temp dirs removed', { removed });
+    }).catch(() => undefined);
+
+    // A2 (D-343): credential working copies left behind by a crash or a forced
+    // quit. Nothing is running at this point — D-209 keeps restored tasks from
+    // auto-starting — so every directory under `<dataDir>/auth-work` is
+    // residue. Direct unlink, never the recycle bin (D-341). Never awaited:
+    // housekeeping must not delay the first frame.
+    void authRuntime.lease.sweep().then(async (removed) => {
+      if (removed > 0) await logger.info('auth-work', 'stale credential leases removed', { removed });
     }).catch(() => undefined);
 
     // Never awaited: a slow network must not delay the first frame.

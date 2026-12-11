@@ -12,7 +12,7 @@
 import type {
   DownloadEngine, EngineEvent, EngineStage, TaskRecord, TaskEvent, TaskState, AppError,
   CorePorts, ExpectedArtifactManifest, TaskSnapshot,
-  SubtitleFileLink, DownloadRequest,
+  SubtitleFileLink, DownloadRequest, ErrorCode,
 } from '@ytvdlt/shared';
 import { isForwardStage } from '@ytvdlt/shared';
 import type { ICancelHandle, IArtifactVerifier, IHistoryStore, ITaskQueue, ITaskStore } from '../ports.js';
@@ -35,6 +35,7 @@ import {
 } from './snapshot-projection.js';
 import { buildHistoryEntry } from './history-entry.js';
 import { toAppError } from './app-error.js';
+import { CODE_META } from '../error-mapper/rules.js';
 
 // Task-6 split compat: the concurrency rule moved verbatim to
 // `./concurrency.js` — these re-exports keep every old import path working
@@ -101,7 +102,35 @@ export interface TaskQueueDeps {
    * keeps core tests side-effect free and a build without config access safe).
    */
   repairRestoredRequest?: (request: DownloadRequest) => DownloadRequest;
+  /**
+   * A2 (D-343, append-only): the credential lease for THIS run.
+   *
+   * Acquired ONCE, before the probe, so the metadata probe and the transfer
+   * read the SAME cookie working copy; released in `run()`'s `finally`, so
+   * completion / cancel / failure / an unexpected throw all clean up. The
+   * binding comes from `record.auth` (resolved at intake) — the run never
+   * re-resolves which account to use, so a profile deleted in between fails
+   * with `AUTH_PROFILE_MISSING` instead of quietly downloading as somebody
+   * else. `cookiesFile: null` means "run without cookies" (public download).
+   *
+   * Absent = the pre-A2 behaviour, byte for byte: the request's own
+   * `network.cookiesFile` (legacy config) reaches argv unchanged.
+   */
+  authLease?: {
+    acquire(input: {
+      readonly scopeId: string;
+      readonly url: string;
+      readonly profileId: string | null;
+      readonly providerId: string | null;
+    }): Promise<AuthLeaseAcquire>;
+    release(scopeId: string): Promise<void>;
+  };
 }
+
+/** A2: what `authLease.acquire()` answers. `ok: false` is a refusal, never a fallback. */
+export type AuthLeaseAcquire =
+  | { readonly ok: true; readonly cookiesFile: string | null }
+  | { readonly ok: false; readonly code: ErrorCode };
 
 const nowIso = (ports: CorePorts): string => ports.clock.nowIso();
 
@@ -484,6 +513,29 @@ export class TaskQueue implements ITaskQueue {
   private async run(record: TaskRecord): Promise<void> {
     this.running.add(record.id);
     try {
+      // --- 0) A2 (D-343): credentials for THIS run -------------------------
+      // Acquired BEFORE the probe so the metadata probe and the transfer read
+      // the SAME cookie working copy, and released in the `finally` below so
+      // every terminal path cleans up. The binding is whatever intake wrote
+      // into `record.auth` — this method never re-resolves which account a URL
+      // belongs to.
+      let leaseCookiesFile: string | null = null;
+      const authLease = this.deps.authLease;
+      if (authLease !== undefined) {
+        const binding = record.auth;
+        const acquired = await authLease.acquire({
+          scopeId: record.id,
+          url: record.url,
+          profileId: binding === undefined ? null : binding.profileId,
+          providerId: binding === undefined ? null : binding.providerId,
+        });
+        if (!acquired.ok) {
+          this.failAuthRun(record, acquired.code);
+          return;
+        }
+        leaseCookiesFile = acquired.cookiesFile;
+      }
+
       // --- 1) probe (unless mediaInfo was already cached by restart) ---
       if (record.mediaInfo === null) {
         this.transition(record, 'FetchingInfo');
@@ -503,6 +555,8 @@ export class TaskQueue implements ITaskQueue {
         try {
           record.mediaInfo = await this.deps.engine.probe(record.url, {
             jsRuntimePath: this.deps.jsRuntimePath,
+            // A2: the probe runs under the SAME lease the transfer will use.
+            ...(leaseCookiesFile === null ? {} : { cookiesFile: leaseCookiesFile }),
           }, { signal: probeControl.signal });
         } catch (error) {
           if (probeControl.signal.aborted) return;
@@ -560,7 +614,20 @@ export class TaskQueue implements ITaskQueue {
       // only arrive later, from a marker the engine actually printed.
       record.lastStage = 'downloading';
 
-      const outcome = await this.executeDownload(record, effectiveRequest);
+      // A2 (D-343): the lease path goes into a RUNTIME COPY only. `record.request`
+      // is never mutated — it is what the snapshot projection serialises, and a
+      // temporary credential location must never reach `tasks.json`. Everything
+      // downstream that reads paths / plans (`acceptContainedArtifacts`,
+      // `resolveDownloadPlan`) keeps using `effectiveRequest`; only the engine
+      // sees the copy.
+      const runtimeRequest = leaseCookiesFile === null
+        ? effectiveRequest
+        : {
+          ...effectiveRequest,
+          network: { ...effectiveRequest.network, cookiesFile: leaseCookiesFile },
+        };
+
+      const outcome = await this.executeDownload(record, runtimeRequest);
       if (outcome.kind === 'canceled') {
         // D-142: `cancel()` may already have transitioned the record while the
         // engine's close event was still pending (the kill is confirmed before
@@ -739,6 +806,12 @@ export class TaskQueue implements ITaskQueue {
     } finally {
       this.handles.delete(record.id);
       this.running.delete(record.id);
+      // A2 (D-343): the lease dies with the run — completion, cancel, failure
+      // and an unexpected throw all land here. A failing release must never
+      // skip the refill below (that would park every queued task), so it is
+      // swallowed HERE; the lease service records the stable code itself and
+      // retries the leftover on the next start.
+      await this.releaseAuthLease(record.id);
       // D-237: the copy-suffix reservation dies with the run — by now the
       // artifact either sits in the output directory (readdir sees it) or
       // this attempt produced nothing for a name to collide with.
@@ -757,6 +830,57 @@ export class TaskQueue implements ITaskQueue {
       // A freed slot is immediately offered to the FIFO (auto-fill, ①).
       this.pump();
     }
+  }
+
+  /**
+   * A2 (D-343): release this run's credential lease.
+   *
+   * Never rethrows: the caller is `run()`'s `finally`, whose contract is that
+   * the slot is released and the FIFO is refilled. A leftover working copy is
+   * the lease service's own problem — it records a stable code (no path, no
+   * cookie) and sweeps again on the next start.
+   */
+  private async releaseAuthLease(taskId: string): Promise<void> {
+    const port = this.deps.authLease;
+    if (port === undefined) return;
+    try {
+      await port.release(taskId);
+    } catch { /* see above */ }
+  }
+
+  /**
+   * A2 (D-343): this run cannot proceed because the credentials it was bound
+   * to are gone or unusable. Explicit, never a fallback to another account.
+   *
+   * The state walk is forced by the machine: `pump()` only starts `Idle` and
+   * `ReadyWithInfo` records, and NEITHER has a direct `-> Error` edge
+   * (`state-machine.ts`). `Idle` walks the same two legal edges the probe path
+   * would; `ReadyWithInfo` (a cached probe / a restart) has to go through
+   * `Running` because that is the only legal route to a failure. The end state
+   * is the honest one — the task failed and nothing was downloaded.
+   */
+  private failAuthRun(record: TaskRecord, code: ErrorCode): void {
+    const meta = CODE_META[code];
+    record.error = {
+      code,
+      message: meta.message,
+      // No path, no cookie value, no errno text: this error is shown on the
+      // card, copied into the error report and attached to bug reports.
+      detail: '',
+      retryable: meta.retryable,
+      report: `${code}: the credentials bound to this task could not be issued`,
+    };
+    if (record.state === 'Idle') {
+      this.transition(record, 'FetchingInfo');
+      this.transition(record, 'Error');
+      return;
+    }
+    if (record.state === 'ReadyWithInfo') {
+      this.transition(record, 'Running');
+      this.transition(record, 'Error');
+      return;
+    }
+    try { this.transition(record, 'Error'); } catch { /* already terminal */ }
   }
 
   /**

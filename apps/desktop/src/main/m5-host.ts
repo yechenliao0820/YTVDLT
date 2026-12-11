@@ -30,7 +30,7 @@ import { createTxtImportService } from './txt-import-service.js';
 import type { TxtImportFilePort } from './txt-import-service.js';
 import { randomUUID } from 'node:crypto';
 import { PlaylistPreviewService } from './playlist-preview-service.js';
-import { SiteSupportService } from './site-support-service.js';
+import { SiteSupportService, type SiteSupportAuthPort } from './site-support-service.js';
 import type { SiteSupportPortLike } from './m5-channels.js';
 import { createStarPromptService } from './star-prompt-service.js';
 import { createPowerOffService, type PowerOffService } from './power-off-service.js';
@@ -124,6 +124,13 @@ export interface M5HostOptions extends M4HostOptions {
    * `AUTH_UNAVAILABLE`.
    */
   readonly auth?: AuthPortLike;
+  /**
+   * A2 (D-343): the credential seam of the URL pre-check. Absent = this build
+   * has no auth service and the pre-check keeps its exact pre-A2 behaviour.
+   * Built by `startup/host.ts` from the SAME resolver + lease the queue uses,
+   * so "pre-check account == download account" is structural.
+   */
+  readonly precheckAuth?: SiteSupportAuthPort;
 }
 
 /**
@@ -319,6 +326,7 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     // Always forwarded: the option is required upstream (R1-01), so there is no
     // "forgot to pass it" branch left to compile.
     network: options.siteSupportNetwork,
+    ...(options.precheckAuth === undefined ? {} : { auth: options.precheckAuth }),
   });
 
   // D-148: the "Star on GitHub" nudge. TIMING NOTE: this runs after

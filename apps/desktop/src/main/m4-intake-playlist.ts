@@ -19,6 +19,7 @@ import { buildDownloadRequest, buildPlaylistBatchRecordsByUrl } from '@ytvdlt/co
 import { dirUnresolvableCode, dirUnresolvableReason, type M4Defaults } from './m4-defaults.js';
 import { applyFormatChoice } from './m4-format.js';
 import { resolveTempDirFor } from './m4-paths.js';
+import { authRefusalReason, resolveBindingFor } from './auth/auth-refusal.js';
 import type { M4IntakeContext } from './m4-host.js';
 
 export interface PlaylistEnqueueInput {
@@ -157,6 +158,9 @@ export function createPlaylistIntake(ctx: M4IntakeContext): {
         if (record.request === null) { records.push(record); continue; }
         // D-118: one temp dir PER TASK → own `.part` / `.ytdl` AND own
         // artifact manifest. No two members can collide.
+        // A2 (D-343): one credential resolution per entry URL — a playlist can
+        // mix sites, and every member must carry its OWN binding.
+        const binding = await resolveBindingFor(ctx.resolveAuth, record.url);
         records.push({
           ...record,
           request: {
@@ -166,11 +170,14 @@ export function createPlaylistIntake(ctx: M4IntakeContext): {
               tempDir: resolveTempDirFor(record.request, record.id, ctx.expandPath, ctx.internalWorkDir),
             },
           },
+          ...(binding === null
+            ? {}
+            : { auth: { ...binding, boundAt: ctx.nowIso() } }),
         });
       } catch (error) {
         failures.push({
           id: record.id,
-          reason: error instanceof Error ? error.message : String(error),
+          reason: authRefusalReason(error),
         });
       }
     }

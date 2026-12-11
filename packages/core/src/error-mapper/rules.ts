@@ -149,4 +149,9 @@ export const CODE_META: Readonly<Record<ErrorCode, { message: string; retryable:
   ARTIFACT_INCOMPLETE: { message: '产物不完整，可重试', retryable: true },
   CUSTOM_COMMAND_REJECTED: { message: '命令含禁用选项，已拒绝执行', retryable: false },
   UNKNOWN: { message: '未知错误，详见错误报告', retryable: true },
+  // A2 (D-343) · append-only. Never produced from stderr — only from the
+  // credential resolver / lease, so no ORDERED_RULES entry exists.
+  AUTH_PROFILE_MISSING: { message: '任务绑定的账号已被删除，请重新导入凭据后重试', retryable: false },
+  AUTH_CREDENTIAL_UNAVAILABLE: { message: '账号凭据不可用（已损坏、无法解密或无有效 Cookie）', retryable: false },
+  AUTH_COOKIE_FILE_UNAVAILABLE: { message: '配置的 Cookie 文件不可用，已拒绝匿名下载', retryable: false },
 };

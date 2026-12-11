@@ -213,6 +213,15 @@ export interface SupportNetworkContext {
   readonly proxy?: string;
   readonly cookiesFile?: string;
   readonly userAgent?: string;
+  /**
+   * A2 (D-343): which Cookie Profile the verdict was produced under.
+   *
+   * A verdict is a statement about "what this engine can do with this URL
+   * under THIS credential", so switching accounts must not serve the previous
+   * account's answer. Only the stable id travels — never a cookie value and
+   * never a lease path (a per-operation path would make every check a miss).
+   */
+  readonly authProfileId?: string;
 }
 
 /**
@@ -230,8 +239,10 @@ export interface SupportNetworkContext {
  * Pure JS on purpose — `shared` may never import `node:crypto` (§2 layering).
  */
 export function networkContextSignature(context: SupportNetworkContext = {}): string {
-  const joined = [context.proxy ?? '', context.cookiesFile ?? '', context.userAgent ?? '']
-    .join('\u0000');
+  const joined = [
+    context.proxy ?? '', context.cookiesFile ?? '', context.userAgent ?? '',
+    context.authProfileId ?? '',
+  ].join('\u0000');
   let hash = 0x811c9dc5;
   for (let index = 0; index < joined.length; index += 1) {
     hash ^= joined.charCodeAt(index);
