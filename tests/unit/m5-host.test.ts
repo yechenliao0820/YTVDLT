@@ -13,6 +13,8 @@ import type {
 import { IPC_CHANNELS } from '@ytvdlt/shared';
 import type { IArtifactVerifier } from '@ytvdlt/core';
 import { createM5Host, mergeGateways } from '../../apps/desktop/src/main/m5-host.js';
+import type { M5HostOptions } from '../../apps/desktop/src/main/m5-host.js';
+import type { EngineUpdatePortLike } from '../../apps/desktop/src/main/m5-channels.js';
 import { createIpcGateway, type IpcGateway } from '../../apps/desktop/src/main/ipc-gateway.js';
 import { createInMemoryPorts } from './helpers/in-memory-ports.js';
 
@@ -56,7 +58,7 @@ const verifier: IArtifactVerifier = {
   },
 };
 
-async function host() {
+async function host(extra: Partial<M5HostOptions> = {}) {
   const ports = createInMemoryPorts();
   const built = await createM5Host({
     ports: ports.ports,
@@ -76,6 +78,7 @@ async function host() {
       prefersReducedMotion: () => false,
       accent: () => '#0f6b64',
     },
+    ...extra,
   });
   return { built, ports };
 }
@@ -296,6 +299,41 @@ describe('m5 host · pre-check network context reaches the engine (R1-01)', () =
       userAgent: 'UA/1.0',
       jsRuntimePath: 'C:/runtime/node.exe',
     });
+    built.dispose();
+  });
+});
+
+/**
+ * D-344 — the engine-update surface must reach the SETTINGS handlers.
+ *
+ * The proxy existed on `M5HostOptions`, but `createM5Host()` never forwarded it
+ * into `createM5Handlers()`, so `deps.engineUpdate` was always `undefined` in a
+ * packaged build: COMPONENT_STATUS came back without the `engine` field (the
+ * panel painted nothing and stayed on 「组件版本读取中…」) and COMPONENT_CHECK
+ * silently fell back to the legacy network path (「正在检查…」 forever). Both
+ * halves are asserted here, because a green handler-level test could not see
+ * the missing pass-through.
+ */
+describe('m5 host · engine-update surface reaches the settings handlers (D-344)', () => {
+  it('attaches `engine` to COMPONENT_STATUS and routes COMPONENT_CHECK to it', async () => {
+    const state = {
+      phase: 'idle', installedVersion: '2026.11.06', latestVersion: null,
+      updateAvailable: false, supported: true, message: '',
+    };
+    let checked = 0;
+    const engineUpdate: EngineUpdatePortLike = {
+      stateOf: () => state,
+      check: async () => { checked += 1; return { ok: true, action: 'check', message: '', state }; },
+      download: async () => ({ ok: false, action: 'download', message: 'unused', state }),
+      cancel: async () => ({ ok: false, action: 'cancel-download', message: 'unused', state }),
+    };
+    const { built } = await host({ engineUpdate });
+
+    const status = await built.gateway.dispatch(IPC_CHANNELS.COMPONENT_STATUS, {}) as { engine?: unknown };
+    expect(status.engine).toEqual(state);
+
+    await built.gateway.dispatch(IPC_CHANNELS.COMPONENT_CHECK, {});
+    expect(checked).toBe(1);
     built.dispose();
   });
 });

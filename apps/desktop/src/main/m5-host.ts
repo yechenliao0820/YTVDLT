@@ -368,6 +368,8 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     ...(options.systemStartup === undefined ? {} : { systemStartup: options.systemStartup }),
     ...(options.onAppearanceChanged === undefined ? {} : { onAppearanceChanged: options.onAppearanceChanged }),
     ...(options.componentUpdate === undefined ? {} : { componentUpdate: options.componentUpdate }),
+    // D-344: without this pass-through the panel had no `engine` field to paint.
+    ...(options.engineUpdate === undefined ? {} : { engineUpdate: options.engineUpdate }),
     ...(options.appUpdate === undefined ? {} : { appUpdate: options.appUpdate }),
     ...(options.thumbnails === undefined ? {} : { thumbnails: options.thumbnails }),
     ...(options.expandPath === undefined ? {} : { expandPath: options.expandPath }),

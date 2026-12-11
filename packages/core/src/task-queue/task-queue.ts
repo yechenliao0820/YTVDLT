@@ -36,6 +36,9 @@ import {
 import { buildHistoryEntry } from './history-entry.js';
 import { toAppError } from './app-error.js';
 import { CODE_META } from '../error-mapper/rules.js';
+// D-345: per-stream tracking + byte-weighted task percent. The class below owns
+// the tracker instances (one per task); the module owns the state machine.
+import { createStreamTracker, type StreamTracker } from './stream-progress.js';
 
 // Task-6 split compat: the concurrency rule moved verbatim to
 // `./concurrency.js` — these re-exports keep every old import path working
@@ -264,6 +267,13 @@ export class TaskQueue implements ITaskQueue {
    * re-claims when the user restarts it.
    */
   private readonly copySuffixClaims = new Map<string, CopySuffixClaim>();
+
+  /**
+   * D-345: one stream tracker per RUNNING task. Lives only in memory — the
+   * serializable result is written onto the record (`streams` / `overall*`),
+   * so a restored snapshot needs no tracker and a retry starts a fresh one.
+   */
+  private readonly streamTrackers = new Map<string, StreamTracker>();
 
   constructor(deps: TaskQueueDeps) {
     this.deps = deps;
@@ -512,6 +522,9 @@ export class TaskQueue implements ITaskQueue {
   /** Execute one task to a terminal state. */
   private async run(record: TaskRecord): Promise<void> {
     this.running.add(record.id);
+    // D-345: every run starts with an empty stream history — a retry must never
+    // inherit the previous attempt's streams (mirrors the D-107 percent reset).
+    this.resetStreamProgress(record);
     try {
       // --- 0) A2 (D-343): credentials for THIS run -------------------------
       // Acquired BEFORE the probe so the metadata probe and the transfer read
@@ -916,6 +929,41 @@ export class TaskQueue implements ITaskQueue {
     return record.state === 'Canceled';
   }
 
+  /**
+   * D-345: fold one progress event into this task's stream state.
+   *
+   * The tracker keeps one state per stream and derives the byte-weighted task
+   * percent from yt-dlp's own expected-stream list; it never averages percents
+   * and never lets a later stream overwrite a finished one. The result is
+   * copied onto the record so the DTO / UI / snapshot all read the same values.
+   */
+  private applyStreamProgress(
+    record: TaskRecord,
+    event: Extract<EngineEvent, { type: 'progress' }>,
+  ): void {
+    let tracker = this.streamTrackers.get(record.id);
+    if (tracker === undefined) {
+      tracker = createStreamTracker();
+      this.streamTrackers.set(record.id, tracker);
+    }
+    const aggregate = tracker.update(event);
+    record.streams = aggregate.streams;
+    record.streamMode = aggregate.mode;
+    record.overallPercent = aggregate.overallPercent;
+    record.overallDownloadedBytes = aggregate.overallDownloadedBytes;
+    record.overallTotalBytes = aggregate.overallTotalBytes;
+  }
+
+  /** D-345: a NEW run carries no stream history from the previous attempt. */
+  private resetStreamProgress(record: TaskRecord): void {
+    this.streamTrackers.delete(record.id);
+    record.streams = [];
+    delete record.streamMode;
+    delete record.overallPercent;
+    delete record.overallDownloadedBytes;
+    delete record.overallTotalBytes;
+  }
+
   /** Wrap the engine's callback API into a single awaited outcome. */
   private executeDownload(
     record: TaskRecord,
@@ -941,6 +989,10 @@ export class TaskQueue implements ITaskQueue {
       const handle = this.deps.engine.download(request, (event: EngineEvent) => {
         this.emit(event);
         if (event.type === 'progress') {
+          // D-345: per-stream state + byte-weighted task percent. `lastPercent`
+          // below stays the CURRENT STREAM's number (pre-D-345 meaning), so an
+          // old consumer and the new UI can both read an honest value.
+          this.applyStreamProgress(record, event);
           record.lastPercent = event.percent ?? record.lastPercent;
           // 0.2.1 (D-95): keep the raw transfer numbers too — the queue card
           // needs size/speed/ETA, and recomputing them from percent is guessing.
@@ -1216,6 +1268,9 @@ export class TaskQueue implements ITaskQueue {
     record.lastTotalBytes = null;
     record.lastSpeedBps = null;
     record.lastEtaSec = null;
+    // D-345: the previous attempt's streams / overall percent must not survive
+    // into the fresh run either (same reason as D-107 above).
+    this.resetStreamProgress(record);
     // D-115: a retry starts at the transfer again; keeping "verifying" would
     // make the fresh attempt claim it is already finishing.
     record.lastStage = null;
@@ -1285,6 +1340,8 @@ export class TaskQueue implements ITaskQueue {
     // `remove()` refuses above — a leftover entry here is stale, so it stays
     // deleted even on the failure path below.)
     this.cancelRequested.delete(taskId);
+    // D-345: a removed task can never be observed again — drop its tracker too.
+    this.streamTrackers.delete(taskId);
     this.records.delete(taskId);
     const persisted = await this.persistSnapshot();
     if (!persisted) {

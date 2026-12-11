@@ -1,4 +1,5 @@
 import type { AppError } from './errors.js';
+import type { ExpectedStream, StreamIdentity } from './progress.js';
 
 /**
  * A produced file. `path` is absolute; M2 obtains it from `--print after_move:filepath`.
@@ -69,9 +70,19 @@ export type EngineEvent =
       percent: number | null;
       downloadedBytes: number | null;
       totalBytes: number | null;
+      /** D-345: yt-dlp's `total_bytes_estimate`, when the source only estimated. */
+      totalBytesEstimate?: number | null;
       speedBps: number | null;
       etaSec: number | null;
       rawLine: string;
+      /**
+       * D-345: optional and append-only. `stream` says which transfer this line
+       * describes; `expectedStreams` is yt-dlp's own list of the transfers this
+       * task will run (present on every line when the source published it).
+       * Absent = "this build/source cannot tell", never an assumed value.
+       */
+      stream?: StreamIdentity;
+      expectedStreams?: readonly ExpectedStream[];
     }
   | { type: 'artifact'; taskId: string; path: string }
   | { type: 'completed'; taskId: string; artifacts: Artifact[] }

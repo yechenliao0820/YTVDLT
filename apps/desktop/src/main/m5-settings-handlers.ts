@@ -110,17 +110,18 @@ export function createSettingsHandlers(ctx: M5HandlerContext): M5HandlerMap {
   const handlers = new Map<string, M5Handler>();
   const deps = ctx.deps;
 
-
     handlers.set(IPC_CHANNELS.COMPONENT_STATUS, async (payload) => {
     validateM5Payload(IPC_CHANNELS.COMPONENT_STATUS, payload);
+    // D-321/D-344: the engine phase rides along; resolved BEFORE the component
+    // guard so an engine-only build still answers, and absent keeps the exact
+    // legacy shape (no `engine` key at all).
+    const engine = deps.engineUpdate === undefined ? undefined : deps.engineUpdate.stateOf();
     if (deps.componentUpdate === undefined) {
-      return { components: [], source: null, updating: false };
+      return engine === undefined ? { components: [], source: null, updating: false }
+        : { components: [], source: null, updating: false, engine };
     }
     const status = await deps.componentUpdate.status();
-    // D-321: the engine's own phase rides along, so the panel can paint progress
-    // and the cancel affordance without a second polling channel.
-    const engine = deps.engineUpdate === undefined ? null : deps.engineUpdate.stateOf();
-    return { ...(status as Record<string, unknown>), engine };
+    return engine === undefined ? status : { ...(status as Record<string, unknown>), engine };
   });
 
   handlers.set(IPC_CHANNELS.COMPONENT_UPDATE, async (payload) => {

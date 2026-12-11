@@ -204,7 +204,9 @@ describe('L1 download contract · FakeEngine and YtDlpEngine agree', () => {
 
   it('the frozen progress template is shared by the argv builder', () => {
     expect(YTVDLT_PROGRESS_TEMPLATE.startsWith('download:YTVDLT|')).toBe(true);
-    expect(YTVDLT_PROGRESS_TEMPLATE.split('|')).toHaveLength(7);
+    // D-345: 7 numeric/legacy segments + format_id + vcodec + acodec + the
+    // JSON `requested_downloads` list.
+    expect(YTVDLT_PROGRESS_TEMPLATE.split('|')).toHaveLength(11);
   });
 });
 

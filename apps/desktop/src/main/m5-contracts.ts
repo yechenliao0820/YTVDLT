@@ -11,6 +11,7 @@
  */
 import { IPC_CHANNELS } from '@ytvdlt/shared';
 import type { SubtitleArtifactSource, SubtitleOutcome, TaskRecord } from '@ytvdlt/shared';
+import type { StreamProgressSnapshot } from '@ytvdlt/shared';
 import { classifyFailure, maskUrlSecrets } from '@ytvdlt/core';
 import type { FailureKind } from '@ytvdlt/core';
 import type { LocalFileState, LocalFileStatus as FileStatusBucket } from './local-file-status.js';
@@ -198,6 +199,25 @@ export interface TaskListItemDto {
   readonly speedBps: number | null;
   readonly etaSec: number | null;
   /**
+   * D-345: the CURRENT STREAM's percent, kept separate from `percent`.
+   * `percent` above is the TASK number (`overallPercent ?? lastPercent`), so a
+   * multi-stream task never shows a stream number as if it were the task's.
+   */
+  readonly streamPercent?: number | null;
+  /** D-345: `single|exact|degraded|unknown` — how `percent` was derived. */
+  readonly streamMode?: string;
+  /** D-345: per-stream rows, present only when yt-dlp reported stream identity. */
+  readonly streams?: readonly StreamProgressSnapshot[];
+  /** D-345: byte-weighted task bytes (exact mode only) — `downloadedBytes` /
+   *  `totalBytes` above stay the CURRENT stream's numbers. */
+  readonly overallDownloadedBytes?: number | null;
+  readonly overallTotalBytes?: number | null;
+  /** D-345: the current stream's speed/ETA. Task-level fields above go null
+   *  when several streams are involved — a stream number must not pose as the
+   *  task's speed. */
+  readonly streamSpeedBps?: number | null;
+  readonly streamEtaSec?: number | null;
+  /**
    * D-115: how far the run has actually got. `null` / absent means "no reliable
    * information" — the renderer then keeps the previous behaviour rather than
    * assuming a merge. Values: `fetching|downloading|merging|postprocess|verifying`.
@@ -251,6 +271,32 @@ export interface TaskDetailDto {
   readonly subtitleOutcome?: SubtitleOutcome;
 }
 
+/**
+ * D-345: stream rows + the current-stream numbers.
+ *
+ * Returns an EMPTY object when the run never reported stream identity, so an
+ * old snapshot / a single-stream task keeps the exact pre-D-345 DTO shape
+ * (no `streams: []` noise for the UI or the screenshot baselines to react to).
+ */
+function projectStreams(record: TaskRecord): Partial<TaskListItemDto> {
+  const streams = record.streams ?? [];
+  if (streams.length === 0) return {};
+  const multi = streams.length > 1;
+  return {
+    streamPercent: record.lastPercent,
+    streamMode: record.streamMode ?? 'unknown',
+    streams: streams.map((stream) => ({ ...stream })),
+    ...(multi
+      ? {
+        streamSpeedBps: record.lastSpeedBps ?? null,
+        streamEtaSec: record.lastEtaSec ?? null,
+        overallDownloadedBytes: record.overallDownloadedBytes ?? null,
+        overallTotalBytes: record.overallTotalBytes ?? null,
+      }
+      : {}),
+  };
+}
+
 /** URL-free projection: the list never needs a link to render a card. */
 export function toTaskListItem(
   record: TaskRecord,
@@ -269,7 +315,11 @@ export function toTaskListItem(
     title: record.mediaInfo?.title ?? record.id,
     uploader: record.mediaInfo?.uploader ?? null,
     duration: record.mediaInfo?.duration ?? null,
-    percent: record.lastPercent,
+    // D-345: `percent` is the TASK number. With a reliable multi-stream
+    // denominator that is the byte-weighted total; otherwise it stays the
+    // current stream's percent exactly as before (single-stream UX unchanged).
+    percent: record.overallPercent ?? record.lastPercent,
+    ...(projectStreams(record)),
     errorCode: record.error?.code ?? null,
     // D-109: derived from the stable code only — never from yt-dlp text, and
     // never a localized string (the renderer owns the copy).
@@ -277,8 +327,12 @@ export function toTaskListItem(
     artifactCount: record.artifacts.length,
     downloadedBytes: record.lastDownloadedBytes ?? null,
     totalBytes: record.lastTotalBytes ?? null,
-    speedBps: record.lastSpeedBps ?? null,
-    etaSec: record.lastEtaSec ?? null,
+    // D-345: a multi-stream run must not present one stream's speed / ETA as the
+    // task's. Those move to `streamSpeedBps` / `streamEtaSec` below; the
+    // task-level fields stay `null` because the task's real throughput is not
+    // observable from separate sequential transfers.
+    speedBps: (record.streams?.length ?? 0) > 1 ? null : record.lastSpeedBps ?? null,
+    etaSec: (record.streams?.length ?? 0) > 1 ? null : record.lastEtaSec ?? null,
     // D-115: only the queue knows how far the run got; the renderer must not
     // infer a phase from `percent === 100` (two streams each reach 100%).
     stage: record.lastStage ?? null,

@@ -195,6 +195,18 @@
       // ETA are optional independently, so one monolithic template cannot fit.
       'queue.card.size': '{done} / {total}',
       'queue.card.eta': '剩余 {eta}',
+      // D-345: task-level vs stream-level copy. `overall` is only used when the
+      // byte-weighted denominator is exact; otherwise the bar says 当前流.
+      'queue.card.overall': '总体 {percent}',
+      'queue.card.currentStream': '当前流 {percent}',
+      'queue.card.currentSpeed': '当前流 {speed}',
+      'queue.card.currentEta': '当前流剩余 {eta}',
+      'queue.stream.video': '视频流',
+      'queue.stream.audio': '音频流',
+      'queue.stream.muxed': '音视频流',
+      'queue.stream.unknown': '媒体流',
+      'queue.stream.complete': '已完成',
+      'queue.stream.downloading': '正在下载 {percent}',
       'queue.card.ready': '已解析，待开始',
       'queue.card.queued': '排队中',
       // 0.2.2 (D-102): 等待态不确定进度条的无障碍标签（不编造百分比）。
@@ -880,6 +892,17 @@
       'queue.card.progress.plain': '{percent}%',
       'queue.card.size': '{done} / {total}',
       'queue.card.eta': '{eta} left',
+      // D-345: task-level vs stream-level copy (see the zh block).
+      'queue.card.overall': 'Overall {percent}',
+      'queue.card.currentStream': 'Current stream {percent}',
+      'queue.card.currentSpeed': 'Current stream {speed}',
+      'queue.card.currentEta': '{eta} left on this stream',
+      'queue.stream.video': 'Video stream',
+      'queue.stream.audio': 'Audio stream',
+      'queue.stream.muxed': 'Muxed stream',
+      'queue.stream.unknown': 'Media stream',
+      'queue.stream.complete': 'done',
+      'queue.stream.downloading': 'downloading {percent}',
       'queue.card.ready': 'Parsed, ready to start',
       'queue.card.queued': 'Queued',
       // 0.2.2 (D-102): accessible label for the indeterminate waiting bar.

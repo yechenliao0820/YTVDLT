@@ -23,11 +23,14 @@ const CTX = {
   artifactManifestPath: 'C:/temp/ytvdlt-artifacts-t1.txt',
 };
 
-/** Hand-written literal of the frozen progress template (no import). */
+/** Hand-written literal of the frozen progress template (no import).
+ *  D-345 appended four stream-identity fields: format_id / vcodec / acodec and
+ *  the JSON `requested_downloads` list. */
 const PROGRESS_TEMPLATE_LITERAL =
   'download:YTVDLT|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|'
   + '%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|'
-  + '%(progress.elapsed)s';
+  + '%(progress.elapsed)s|%(info.format_id)s|%(info.vcodec)s|%(info.acodec)s|'
+  + '%(info.requested_downloads.:.{format_id,vcodec,acodec,filesize,filesize_approx})#j';
 
 const format = (o: Partial<FormatDomain> = {}): FormatDomain => ({
   quality: 'best', videoCodecPref: 'auto', formatId: null, sortingFields: null,

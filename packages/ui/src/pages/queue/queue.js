@@ -288,7 +288,10 @@
         task.id, task.state, task.thumbPath, task.errorCode,
         task.failureKind, progressMode(task.state, hasPercent(task), task.stage),
         // D-120: a state change repaints ONE card once, not on every poll.
-        task.fileStatus, task.subtitleOutcome
+        task.fileStatus, task.subtitleOutcome,
+        // D-345: the number of streams decides whether the per-stream rows
+        // exist at all — the 1 → 2 transition must repaint the card once.
+        task.streams ? task.streams.length : 0
       ].join(',');
     }).join('~');
     return [model.tab, model.query, model.sort, list.length, rows].join('#');
@@ -300,7 +303,11 @@
         task.id, task.percent, task.downloadedBytes, task.totalBytes, task.speed, task.eta,
         // D-115: merging → finalizing keeps the same mode but changes the copy,
         // so the stage has to take part in the in-place patch key too.
-        task.stage
+        task.stage,
+        // D-345: per-stream copy is patched in place as well.
+        (task.streams || []).map(function (stream) {
+          return stream.streamId + ':' + stream.percent + ':' + stream.status;
+        }).join(';')
       ].join(',');
     }).join('~');
   }
@@ -369,8 +376,32 @@
         var fill = bar !== null && bar.children.length > 0 ? bar.children[0] : null;
         if (fill !== null) fill.style.width = Math.max(0, Math.min(100, task.percent)) + '%';
       }
+      // D-345: per-stream rows are created by the full render; here only their
+      // text is refreshed (count changes go through paintKey → render).
+      patchStreamRows(node, task);
     });
     lastProgress = progressKey(list);
+  }
+
+  /** D-345: in-place refresh of the `.card-stream` spans (same copy source).
+   *  Walks the tree instead of indexing `children`: the row separator is a TEXT
+   *  node, so `children[1]` is not the second row (and the test DOM keeps text
+   *  nodes in `children` as well). */
+  function patchStreamRows(node, task) {
+    var texts = streamRows(task);
+    if (texts.length === 0) return;
+    var rows = [];
+    (function walk(current) {
+      var kids = (current && current.children) || [];
+      for (var i = 0; i < kids.length; i += 1) {
+        var kid = kids[i];
+        if ((' ' + String(kid.className || '') + ' ').indexOf(' card-stream ') !== -1) rows.push(kid);
+        walk(kid);
+      }
+    })(node);
+    for (var i = 0; i < rows.length && i < texts.length; i += 1) {
+      rows[i].textContent = texts[i];
+    }
   }
 
   /** D-112: is anything still in flight? Drives the poll cadence.
@@ -645,6 +676,7 @@
   var progressText = queueFormat.progressText;
   var unknownProgressText = queueFormat.unknownProgressText;
   var cardText = queueFormat.cardText;
+  var streamRows = queueFormat.streamRows;
 
   function emit(action, task, value) {
     var output = doc.getElementById('ytvdlt-output');
@@ -1218,7 +1250,10 @@
     },
     onContextMenu: taskActions.openContextMenu,
     isLive: function () { return live.active; },
-    cardText: cardText
+    cardText: cardText,
+    // D-345: per-stream rows (empty for single-stream tasks) — the same single
+    // source feeds the first paint and the in-place patch.
+    streamRows: streamRows
   });
   var result = render();
   if (live.active) {
