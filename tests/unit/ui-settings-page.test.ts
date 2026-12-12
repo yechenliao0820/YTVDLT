@@ -180,6 +180,10 @@ beforeAll(async () => {
   await loadUiModule('pages/settings/panels/engine-panel.js', globals);
   // D-327: the download-control panel — loaded before settings.js like the rest.
   await loadUiModule('pages/settings/panels/download-panel.js', globals);
+  // D-342: the auth panel — same order as index.html. Live-only, so with the
+  // harness's `bridge: null` it mounts nothing and every existing assertion
+  // below keeps seeing the same DOM.
+  await loadUiModule('pages/settings/panels/auth-panel.js', globals);
   await loadUiModule('pages/settings/settings.js', globals);
   settings = globals.attached.YTVDLTSettings;
   // SETTINGS_GET 快照故意挂起：先抓“注入兜底”下的 autostart 初值，再放行快照。

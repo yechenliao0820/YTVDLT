@@ -149,6 +149,28 @@
       refresh();
     }
 
+    /**
+     * D-344: an answer without the `engine` field (old build, or the proxy's
+     * not-ready state) used to paint nothing, leaving the panel on
+     * 「组件版本读取中…」/「正在检查…」 forever. Fall back to the component list so
+     * the panel always reaches a terminal text.
+     */
+    function paintComponentList(status) {
+      var components = status !== null && typeof status === 'object'
+        && Array.isArray(status.components) ? status.components : [];
+      var current = node('settings-engine-current');
+      components.forEach(function (component) {
+        if (current === null || component === null || component.id !== 'yt-dlp') return;
+        current.textContent = component.installed
+          ? t('settings.engine.installed', { version: component.version || '?' })
+          : t('settings.engine.missing');
+      });
+      var list = components.map(function (component) {
+        return component.label + ' ' + (component.installed ? (component.version || '?') : '×');
+      }).join(' / ');
+      setState('idle', t('settings.component.idle', { list: list }));
+    }
+
     function refresh() {
       var pending = invokeBridge(CHANNELS.status, {});
       if (pending === null) {
@@ -159,6 +181,7 @@
         var engine = status !== null && typeof status === 'object'
           && status.engine !== null && typeof status.engine === 'object' ? status.engine : null;
         if (engine !== null) paint(engine);
+        else paintComponentList(status);
         return engine;
       }).catch(function () {
         setState('offline', t('settings.offlineCheck'));

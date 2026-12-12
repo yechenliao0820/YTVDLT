@@ -319,6 +319,14 @@ export function dto(overrides: Record<string, unknown> = {}): Record<string, unk
     // D-120: absent by default -> the static preview paints NO file hint.
     ...(typeof task['fileStatus'] === 'string' ? { fileStatus: task['fileStatus'] } : {}),
     ...(typeof task['dirStatus'] === 'string' ? { dirStatus: task['dirStatus'] } : {}),
+    // D-345: stream detail is opt-in per fixture; absent keeps the old DTO shape.
+    ...(task['streams'] === undefined ? {} : { streams: task['streams'] }),
+    ...(task['streamPercent'] === undefined ? {} : { streamPercent: task['streamPercent'] }),
+    ...(task['streamMode'] === undefined ? {} : { streamMode: task['streamMode'] }),
+    ...(task['overallDownloadedBytes'] === undefined ? {} : { overallDownloadedBytes: task['overallDownloadedBytes'] }),
+    ...(task['overallTotalBytes'] === undefined ? {} : { overallTotalBytes: task['overallTotalBytes'] }),
+    ...(task['streamSpeedBps'] === undefined ? {} : { streamSpeedBps: task['streamSpeedBps'] }),
+    ...(task['streamEtaSec'] === undefined ? {} : { streamEtaSec: task['streamEtaSec'] }),
   };
 }
 

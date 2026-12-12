@@ -35,6 +35,27 @@ const NUMERIC_PROGRESS_KEYS: readonly string[] = [
   'lastDownloadedBytes', 'lastTotalBytes', 'lastSpeedBps', 'lastEtaSec',
 ];
 
+/** D-345: the four aggregate modes a snapshot may carry. */
+const STREAM_MODES: ReadonlySet<string> = new Set(['single', 'exact', 'degraded', 'unknown']);
+
+/**
+ * D-345: one `streams[]` entry must be usable as a display row. Anything else
+ * is dropped (not isolated): the array is a cache of what yt-dlp said, and a
+ * half-written row would otherwise reach the card as `NaN%`.
+ */
+function isStreamProgressEntry(value: unknown): boolean {
+  if (!isObjectRecord(value)) return false;
+  if (typeof value['streamId'] !== 'string' || value['streamId'] === '') return false;
+  const kinds = ['video', 'audio', 'muxed', 'unknown'];
+  if (typeof value['kind'] !== 'string' || !kinds.includes(value['kind'])) return false;
+  if (value['status'] !== 'downloading' && value['status'] !== 'complete') return false;
+  for (const key of ['downloadedBytes', 'totalBytes', 'totalBytesEstimate', 'percent']) {
+    const field = value[key];
+    if (field !== undefined && field !== null && typeof field !== 'number') return false;
+  }
+  return true;
+}
+
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -86,6 +107,37 @@ function sanitizeRecord(
   }
   for (const key of NUMERIC_PROGRESS_KEYS) {
     const value = asLoose(raw)[key];
+    if (value !== undefined && value !== null && typeof value !== 'number') {
+      fix((r) => { asLoose(r)[key] = null; });
+    }
+  }
+  // D-345: per-stream progress + the aggregated total are a DISPLAY cache. A
+  // malformed value is dropped instead of isolating the record — the download
+  // outcome never depends on them, and `restart()` clears them anyway.
+  const loose = asLoose(raw);
+  if (loose['streams'] !== undefined && !Array.isArray(loose['streams'])) {
+    fix((r) => {
+      delete r.streams;
+      delete r.streamMode;
+      delete r.overallPercent;
+      delete r.overallDownloadedBytes;
+      delete r.overallTotalBytes;
+    });
+  } else if (Array.isArray(loose['streams'])) {
+    const cleaned = (loose['streams'] as unknown[]).filter(isStreamProgressEntry);
+    if (cleaned.length !== loose['streams'].length) {
+      const dropped = loose['streams'].length - cleaned.length;
+      fix((r) => {
+        asLoose(r)['streams'] = cleaned;
+      });
+      repaired += dropped - 1;
+    }
+  }
+  if (loose['streamMode'] !== undefined && !STREAM_MODES.has(String(loose['streamMode']))) {
+    fix((r) => { delete r.streamMode; });
+  }
+  for (const key of ['overallPercent', 'overallDownloadedBytes', 'overallTotalBytes']) {
+    const value = loose[key];
     if (value !== undefined && value !== null && typeof value !== 'number') {
       fix((r) => { asLoose(r)[key] = null; });
     }

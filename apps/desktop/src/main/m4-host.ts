@@ -24,10 +24,11 @@ import type {
 import {
   CommandTemplateStore, NotificationCenter, TaskDetailService,
   buildErrorReport, formatErrorReport,
-  type ClipboardPort, type IArtifactVerifier, type DesktopNotification,
+  type ClipboardPort, type IArtifactVerifier, type DesktopNotification, type TaskQueueDeps,
 } from '@ytvdlt/core';
 import { createTaskHost, type TaskHost } from './task-host.js';
 import { createIpcGateway, type IpcGateway } from './ipc-gateway.js';
+import type { AuthIntakeResolution } from './auth/auth-refusal.js';
 import type { TxtBatchRequest, TxtBatchResult } from './txt-import-service.js';
 // P6A (D-302) + P6B (D-303): the defaults / format / path helpers and the
 // three intake flows moved to their single-purpose modules; the re-exports
@@ -98,6 +99,15 @@ export interface M4HostOptions {
     paths: readonly string[],
     roots: readonly string[],
   ) => Promise<readonly string[]>;
+  /**
+   * A2 (D-343): the credential lease handed to `TaskQueue`. Absent = the
+   * queue keeps its pre-A2 behaviour (the request's own `cookiesFile`).
+   */
+  authLease?: TaskQueueDeps['authLease'];
+  /**
+   * A2 (D-343): intake-time credential resolution (one call per URL).
+   */
+  resolveAuth?: (url: string) => Promise<AuthIntakeResolution>;
 }
 
 export interface M4Host {
@@ -142,6 +152,12 @@ export interface M4IntakeContext {
   readonly resolvePlaylist: (url: string) => Promise<PlaylistInfo>;
   /** The shared single/TXT id sequence: 1, 2, 3… per host (pre-incremented). */
   readonly nextSharedSeq: () => number;
+  /**
+   * A2 (D-343): resolve the credential binding for ONE url, before the record
+   * exists. Absent = this build has no auth service and every record is
+   * enqueued exactly as before A2.
+   */
+  readonly resolveAuth?: (url: string) => Promise<AuthIntakeResolution>;
 }
 
 export async function createM4Host(options: M4HostOptions): Promise<M4Host> {
@@ -156,6 +172,7 @@ export async function createM4Host(options: M4HostOptions): Promise<M4Host> {
     ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
     ...(options.recycleSubtitleFiles === undefined
       ? {} : { recycleSubtitleFiles: options.recycleSubtitleFiles }),
+    ...(options.authLease === undefined ? {} : { authLease: options.authLease }),
   });
 
   const commandTemplates = new CommandTemplateStore({ ports });
@@ -232,6 +249,7 @@ export async function createM4Host(options: M4HostOptions): Promise<M4Host> {
     ...(options.internalWorkDir === undefined ? {} : { internalWorkDir: options.internalWorkDir }),
     resolvePlaylist,
     nextSharedSeq: () => { singleSeq += 1; return singleSeq; },
+    ...(options.resolveAuth === undefined ? {} : { resolveAuth: options.resolveAuth }),
   };
   // P6B (D-303): the three intake flows are byte-identical moves into
   // m4-intake-{single,playlist,txt}.js over this context; the local names

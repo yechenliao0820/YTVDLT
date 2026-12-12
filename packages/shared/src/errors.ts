@@ -1,6 +1,6 @@
 /**
- * HANDOFF §6.7 error-code enumeration — EXACTLY 17 codes, frozen for M1.
- * IDs are stable: later milestones may append, never renumber.
+ * HANDOFF §6.7 error-code enumeration — the M1 set of 17 codes, frozen.
+ * IDs are stable: later milestones may append, never renumber (A2 appends 3).
  * Pure data only: no `node:*` / `electron` imports.
  */
 
@@ -21,7 +21,12 @@ export type ErrorCode =
   | 'EJS_FAILED'
   | 'ARTIFACT_INCOMPLETE'
   | 'CUSTOM_COMMAND_REJECTED'
-  | 'UNKNOWN';
+  | 'UNKNOWN'
+  // A2 (D-343) · append-only, never renumbered: credential failures the
+  // existing 17 codes cannot express without lying about the cause.
+  | 'AUTH_PROFILE_MISSING'
+  | 'AUTH_CREDENTIAL_UNAVAILABLE'
+  | 'AUTH_COOKIE_FILE_UNAVAILABLE';
 
 /** Runtime-missing codes: the "jump to self-check page" grouping (§6.7 / §12.4 铁律 3). */
 export const RUNTIME_MISSING_CODES: readonly ErrorCode[] = [
@@ -31,7 +36,7 @@ export const RUNTIME_MISSING_CODES: readonly ErrorCode[] = [
   'EJS_FAILED',
 ] as const;
 
-/** All 17 codes as a runtime tuple — single source of truth for contract tests. */
+/** Every code as a runtime tuple — single source of truth for contract tests. */
 export const ALL_ERROR_CODES: readonly ErrorCode[] = [
   'INVALID_URL',
   'UNSUPPORTED_SITE',
@@ -50,6 +55,9 @@ export const ALL_ERROR_CODES: readonly ErrorCode[] = [
   'ARTIFACT_INCOMPLETE',
   'CUSTOM_COMMAND_REJECTED',
   'UNKNOWN',
+  'AUTH_PROFILE_MISSING',
+  'AUTH_CREDENTIAL_UNAVAILABLE',
+  'AUTH_COOKIE_FILE_UNAVAILABLE',
 ] as const;
 
 /**

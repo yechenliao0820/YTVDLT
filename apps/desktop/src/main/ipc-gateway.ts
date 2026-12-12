@@ -47,10 +47,11 @@ export interface IpcGatewayOptions {
 }
 
 export interface IpcRegistrar {
-  register(channel: string, handler: (payload: unknown) => unknown | Promise<unknown>): void;
+  /** D-342: `event` is the raw `ipcMain` invoke event, forwarded unchanged. */
+  register(channel: string, handler: (payload: unknown, event?: unknown) => unknown | Promise<unknown>): void;
 }
 
-export type IpcHandler = (payload: unknown) => Promise<unknown>;
+export type IpcHandler = (payload: unknown, event?: unknown) => Promise<unknown>;
 
 /** The narrow slice of `ConfigStore` the gateway is allowed to touch. */
 export interface IpcConfigPort {
@@ -296,7 +297,7 @@ export function createIpcGateway(options: IpcGatewayOptions): IpcGateway {
     },
     registerAll(registrar: IpcRegistrar): void {
       for (const [channel, handler] of handlers) {
-        registrar.register(channel, (payload: unknown) => handler(payload ?? {}));
+        registrar.register(channel, (payload: unknown, event?: unknown) => handler(payload ?? {}, event));
       }
     },
   };

@@ -12,7 +12,7 @@
 import type {
   DownloadEngine, EngineEvent, EngineStage, TaskRecord, TaskEvent, TaskState, AppError,
   CorePorts, ExpectedArtifactManifest, TaskSnapshot,
-  SubtitleFileLink, DownloadRequest,
+  SubtitleFileLink, DownloadRequest, ErrorCode,
 } from '@ytvdlt/shared';
 import { isForwardStage } from '@ytvdlt/shared';
 import type { ICancelHandle, IArtifactVerifier, IHistoryStore, ITaskQueue, ITaskStore } from '../ports.js';
@@ -35,6 +35,10 @@ import {
 } from './snapshot-projection.js';
 import { buildHistoryEntry } from './history-entry.js';
 import { toAppError } from './app-error.js';
+import { CODE_META } from '../error-mapper/rules.js';
+// D-345: per-stream tracking + byte-weighted task percent. The class below owns
+// the tracker instances (one per task); the module owns the state machine.
+import { createStreamTracker, type StreamTracker } from './stream-progress.js';
 
 // Task-6 split compat: the concurrency rule moved verbatim to
 // `./concurrency.js` — these re-exports keep every old import path working
@@ -101,7 +105,35 @@ export interface TaskQueueDeps {
    * keeps core tests side-effect free and a build without config access safe).
    */
   repairRestoredRequest?: (request: DownloadRequest) => DownloadRequest;
+  /**
+   * A2 (D-343, append-only): the credential lease for THIS run.
+   *
+   * Acquired ONCE, before the probe, so the metadata probe and the transfer
+   * read the SAME cookie working copy; released in `run()`'s `finally`, so
+   * completion / cancel / failure / an unexpected throw all clean up. The
+   * binding comes from `record.auth` (resolved at intake) — the run never
+   * re-resolves which account to use, so a profile deleted in between fails
+   * with `AUTH_PROFILE_MISSING` instead of quietly downloading as somebody
+   * else. `cookiesFile: null` means "run without cookies" (public download).
+   *
+   * Absent = the pre-A2 behaviour, byte for byte: the request's own
+   * `network.cookiesFile` (legacy config) reaches argv unchanged.
+   */
+  authLease?: {
+    acquire(input: {
+      readonly scopeId: string;
+      readonly url: string;
+      readonly profileId: string | null;
+      readonly providerId: string | null;
+    }): Promise<AuthLeaseAcquire>;
+    release(scopeId: string): Promise<void>;
+  };
 }
+
+/** A2: what `authLease.acquire()` answers. `ok: false` is a refusal, never a fallback. */
+export type AuthLeaseAcquire =
+  | { readonly ok: true; readonly cookiesFile: string | null }
+  | { readonly ok: false; readonly code: ErrorCode };
 
 const nowIso = (ports: CorePorts): string => ports.clock.nowIso();
 
@@ -235,6 +267,13 @@ export class TaskQueue implements ITaskQueue {
    * re-claims when the user restarts it.
    */
   private readonly copySuffixClaims = new Map<string, CopySuffixClaim>();
+
+  /**
+   * D-345: one stream tracker per RUNNING task. Lives only in memory — the
+   * serializable result is written onto the record (`streams` / `overall*`),
+   * so a restored snapshot needs no tracker and a retry starts a fresh one.
+   */
+  private readonly streamTrackers = new Map<string, StreamTracker>();
 
   constructor(deps: TaskQueueDeps) {
     this.deps = deps;
@@ -483,7 +522,33 @@ export class TaskQueue implements ITaskQueue {
   /** Execute one task to a terminal state. */
   private async run(record: TaskRecord): Promise<void> {
     this.running.add(record.id);
+    // D-345: every run starts with an empty stream history — a retry must never
+    // inherit the previous attempt's streams (mirrors the D-107 percent reset).
+    this.resetStreamProgress(record);
     try {
+      // --- 0) A2 (D-343): credentials for THIS run -------------------------
+      // Acquired BEFORE the probe so the metadata probe and the transfer read
+      // the SAME cookie working copy, and released in the `finally` below so
+      // every terminal path cleans up. The binding is whatever intake wrote
+      // into `record.auth` — this method never re-resolves which account a URL
+      // belongs to.
+      let leaseCookiesFile: string | null = null;
+      const authLease = this.deps.authLease;
+      if (authLease !== undefined) {
+        const binding = record.auth;
+        const acquired = await authLease.acquire({
+          scopeId: record.id,
+          url: record.url,
+          profileId: binding === undefined ? null : binding.profileId,
+          providerId: binding === undefined ? null : binding.providerId,
+        });
+        if (!acquired.ok) {
+          this.failAuthRun(record, acquired.code);
+          return;
+        }
+        leaseCookiesFile = acquired.cookiesFile;
+      }
+
       // --- 1) probe (unless mediaInfo was already cached by restart) ---
       if (record.mediaInfo === null) {
         this.transition(record, 'FetchingInfo');
@@ -503,6 +568,8 @@ export class TaskQueue implements ITaskQueue {
         try {
           record.mediaInfo = await this.deps.engine.probe(record.url, {
             jsRuntimePath: this.deps.jsRuntimePath,
+            // A2: the probe runs under the SAME lease the transfer will use.
+            ...(leaseCookiesFile === null ? {} : { cookiesFile: leaseCookiesFile }),
           }, { signal: probeControl.signal });
         } catch (error) {
           if (probeControl.signal.aborted) return;
@@ -560,7 +627,20 @@ export class TaskQueue implements ITaskQueue {
       // only arrive later, from a marker the engine actually printed.
       record.lastStage = 'downloading';
 
-      const outcome = await this.executeDownload(record, effectiveRequest);
+      // A2 (D-343): the lease path goes into a RUNTIME COPY only. `record.request`
+      // is never mutated — it is what the snapshot projection serialises, and a
+      // temporary credential location must never reach `tasks.json`. Everything
+      // downstream that reads paths / plans (`acceptContainedArtifacts`,
+      // `resolveDownloadPlan`) keeps using `effectiveRequest`; only the engine
+      // sees the copy.
+      const runtimeRequest = leaseCookiesFile === null
+        ? effectiveRequest
+        : {
+          ...effectiveRequest,
+          network: { ...effectiveRequest.network, cookiesFile: leaseCookiesFile },
+        };
+
+      const outcome = await this.executeDownload(record, runtimeRequest);
       if (outcome.kind === 'canceled') {
         // D-142: `cancel()` may already have transitioned the record while the
         // engine's close event was still pending (the kill is confirmed before
@@ -739,6 +819,12 @@ export class TaskQueue implements ITaskQueue {
     } finally {
       this.handles.delete(record.id);
       this.running.delete(record.id);
+      // A2 (D-343): the lease dies with the run — completion, cancel, failure
+      // and an unexpected throw all land here. A failing release must never
+      // skip the refill below (that would park every queued task), so it is
+      // swallowed HERE; the lease service records the stable code itself and
+      // retries the leftover on the next start.
+      await this.releaseAuthLease(record.id);
       // D-237: the copy-suffix reservation dies with the run — by now the
       // artifact either sits in the output directory (readdir sees it) or
       // this attempt produced nothing for a name to collide with.
@@ -757,6 +843,57 @@ export class TaskQueue implements ITaskQueue {
       // A freed slot is immediately offered to the FIFO (auto-fill, ①).
       this.pump();
     }
+  }
+
+  /**
+   * A2 (D-343): release this run's credential lease.
+   *
+   * Never rethrows: the caller is `run()`'s `finally`, whose contract is that
+   * the slot is released and the FIFO is refilled. A leftover working copy is
+   * the lease service's own problem — it records a stable code (no path, no
+   * cookie) and sweeps again on the next start.
+   */
+  private async releaseAuthLease(taskId: string): Promise<void> {
+    const port = this.deps.authLease;
+    if (port === undefined) return;
+    try {
+      await port.release(taskId);
+    } catch { /* see above */ }
+  }
+
+  /**
+   * A2 (D-343): this run cannot proceed because the credentials it was bound
+   * to are gone or unusable. Explicit, never a fallback to another account.
+   *
+   * The state walk is forced by the machine: `pump()` only starts `Idle` and
+   * `ReadyWithInfo` records, and NEITHER has a direct `-> Error` edge
+   * (`state-machine.ts`). `Idle` walks the same two legal edges the probe path
+   * would; `ReadyWithInfo` (a cached probe / a restart) has to go through
+   * `Running` because that is the only legal route to a failure. The end state
+   * is the honest one — the task failed and nothing was downloaded.
+   */
+  private failAuthRun(record: TaskRecord, code: ErrorCode): void {
+    const meta = CODE_META[code];
+    record.error = {
+      code,
+      message: meta.message,
+      // No path, no cookie value, no errno text: this error is shown on the
+      // card, copied into the error report and attached to bug reports.
+      detail: '',
+      retryable: meta.retryable,
+      report: `${code}: the credentials bound to this task could not be issued`,
+    };
+    if (record.state === 'Idle') {
+      this.transition(record, 'FetchingInfo');
+      this.transition(record, 'Error');
+      return;
+    }
+    if (record.state === 'ReadyWithInfo') {
+      this.transition(record, 'Running');
+      this.transition(record, 'Error');
+      return;
+    }
+    try { this.transition(record, 'Error'); } catch { /* already terminal */ }
   }
 
   /**
@@ -792,6 +929,41 @@ export class TaskQueue implements ITaskQueue {
     return record.state === 'Canceled';
   }
 
+  /**
+   * D-345: fold one progress event into this task's stream state.
+   *
+   * The tracker keeps one state per stream and derives the byte-weighted task
+   * percent from yt-dlp's own expected-stream list; it never averages percents
+   * and never lets a later stream overwrite a finished one. The result is
+   * copied onto the record so the DTO / UI / snapshot all read the same values.
+   */
+  private applyStreamProgress(
+    record: TaskRecord,
+    event: Extract<EngineEvent, { type: 'progress' }>,
+  ): void {
+    let tracker = this.streamTrackers.get(record.id);
+    if (tracker === undefined) {
+      tracker = createStreamTracker();
+      this.streamTrackers.set(record.id, tracker);
+    }
+    const aggregate = tracker.update(event);
+    record.streams = aggregate.streams;
+    record.streamMode = aggregate.mode;
+    record.overallPercent = aggregate.overallPercent;
+    record.overallDownloadedBytes = aggregate.overallDownloadedBytes;
+    record.overallTotalBytes = aggregate.overallTotalBytes;
+  }
+
+  /** D-345: a NEW run carries no stream history from the previous attempt. */
+  private resetStreamProgress(record: TaskRecord): void {
+    this.streamTrackers.delete(record.id);
+    record.streams = [];
+    delete record.streamMode;
+    delete record.overallPercent;
+    delete record.overallDownloadedBytes;
+    delete record.overallTotalBytes;
+  }
+
   /** Wrap the engine's callback API into a single awaited outcome. */
   private executeDownload(
     record: TaskRecord,
@@ -817,6 +989,10 @@ export class TaskQueue implements ITaskQueue {
       const handle = this.deps.engine.download(request, (event: EngineEvent) => {
         this.emit(event);
         if (event.type === 'progress') {
+          // D-345: per-stream state + byte-weighted task percent. `lastPercent`
+          // below stays the CURRENT STREAM's number (pre-D-345 meaning), so an
+          // old consumer and the new UI can both read an honest value.
+          this.applyStreamProgress(record, event);
           record.lastPercent = event.percent ?? record.lastPercent;
           // 0.2.1 (D-95): keep the raw transfer numbers too — the queue card
           // needs size/speed/ETA, and recomputing them from percent is guessing.
@@ -1092,6 +1268,9 @@ export class TaskQueue implements ITaskQueue {
     record.lastTotalBytes = null;
     record.lastSpeedBps = null;
     record.lastEtaSec = null;
+    // D-345: the previous attempt's streams / overall percent must not survive
+    // into the fresh run either (same reason as D-107 above).
+    this.resetStreamProgress(record);
     // D-115: a retry starts at the transfer again; keeping "verifying" would
     // make the fresh attempt claim it is already finishing.
     record.lastStage = null;
@@ -1161,6 +1340,8 @@ export class TaskQueue implements ITaskQueue {
     // `remove()` refuses above — a leftover entry here is stale, so it stays
     // deleted even on the failure path below.)
     this.cancelRequested.delete(taskId);
+    // D-345: a removed task can never be observed again — drop its tracker too.
+    this.streamTrackers.delete(taskId);
     this.records.delete(taskId);
     const persisted = await this.persistSnapshot();
     if (!persisted) {

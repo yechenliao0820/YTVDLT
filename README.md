@@ -255,6 +255,56 @@ print one block per version, oldest first. A machine on 0.3.0 upgrading to
 0.3.1 therefore reads what 0.3.1 changed — aggregated from the live release
 list — instead of one body that refers to a version it never ran. (D-140)
 
+### Accounts and authentication
+
+YTVDLT can use **your own** site credentials for downloads that need a signed-in
+session. Everything lives in *Settings → Accounts & authentication*, and the
+download engine is still yt-dlp — the app never re-implements a site's downloader.
+
+**Manual cookie import — the only source that works today.** Import a Netscape
+`cookies.txt` you exported yourself. The main process owns the native dialog and a
+bounded read (10 MiB, 100,000 lines, 50,000 cookies, 16 KiB per line — counted in
+bytes); the renderer never sees a path, a file name or a cookie value. You choose
+which domains of the file become the account, and importing the same site again
+explicitly replaces the previous credentials.
+
+**In-app sign-in — framework only, no site is enabled.** The machinery exists (each
+site would get its own isolated Electron session, a hardened window with no preload
+bridge, and a cookie export restricted to the origins that site declares), but the
+provider registry ships **empty**: no site has passed an "embedded sign-in allowed"
+check, so the panel says exactly that. Vimeo, YouTube and Bilibili were assessed as
+candidates and are **not** enabled; `docs/DECISIONS.md` D-347 records the official
+terms behind each verdict.
+
+**How an account is used.** One profile per site. A download URL is resolved to a
+profile once, before it is queued, and the pre-check and the download then use that
+same account. Every task gets its **own** short-lived working copy of the cookies
+under `<dataDir>/auth-work/`, filtered to the host being downloaded and deleted when
+the task ends (direct unlink, never the recycle bin). A profile that was deleted,
+has expired or cannot be decrypted is an **explicit error** — the app never quietly
+falls back to another account, to a legacy `network.cookiesFile`, or to an anonymous
+download.
+
+**Where credentials live.** Cookies are encrypted with the OS key store (Electron
+`safeStorage`) under `<dataDir>/auth/vault/`; only non-sensitive metadata (id,
+display name, domains, status, counts) is kept in plain text. If OS encryption is
+unavailable the app **refuses** to store anything — it never downgrades to
+plaintext. Cookie values, passwords, tokens and working-copy paths never reach the
+renderer, the logs, crash or error reports, the ordinary config export, or the task
+snapshot.
+
+**Not supported, on purpose.** Reading Chrome/Edge profiles or any other browser
+credential store (`--cookies-from-browser` is blocked in three places); embedded
+OAuth — Google's OAuth 2.0 policies disallow embedded user agents and the app has
+no workaround for it; any site whose terms forbid automated access; and anything
+that would circumvent DRM, paywalls, memberships, geo- or age restrictions, or
+generate a PO Token. If a site needs one of those, the app stays out of it.
+
+**Known limits.** A cookie file that exists is *not* proof that the credentials
+work: an imported account shows as "configured, not verified" until a validation
+strategy says otherwise, and sites without a reliable check stay honestly
+unverified. Expiry is decided by the site, never guessed by the app.
+
 ### Known limitations
 
 Stated plainly rather than glossed over:
@@ -294,6 +344,10 @@ Stated plainly rather than glossed over:
   (D-333); use the installed build for engine updates.
 - No real-device, all-sites coverage is claimed; the verification numbers in
   *Engineering and verification* are automated test results, not a field trial.
+- The authentication stack (cookie vault, per-task credential working copies, the
+  sign-in framework) is covered by automated tests only — it has not been
+  exercised on a packaged build, and no site is enabled for in-app sign-in
+  (D-346 / D-347).
 
 Full list: [`docs/AI-MAINTENANCE.md`](docs/AI-MAINTENANCE.md) §10.
 

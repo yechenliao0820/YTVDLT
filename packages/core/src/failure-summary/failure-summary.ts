@@ -26,11 +26,11 @@ import type { ErrorCode } from '@ytvdlt/shared';
  * The buckets a card may show. Stable identifiers — safe to persist or send
  * over IPC; the human sentence is resolved from `queue.failure.<kind>`.
  */
-export type FailureKind = 'network' | 'service' | 'forbidden' | 'save' | 'unknown';
+export type FailureKind = 'network' | 'service' | 'forbidden' | 'save' | 'auth' | 'unknown';
 
 /** Every kind, in display order (contract tests + i18n key coverage). */
 export const FAILURE_KINDS: readonly FailureKind[] = [
-  'network', 'service', 'forbidden', 'save', 'unknown',
+  'network', 'service', 'forbidden', 'save', 'auth', 'unknown',
 ] as const;
 
 /**
@@ -57,6 +57,13 @@ const KIND_BY_CODE: Readonly<Record<ErrorCode, FailureKind>> = {
   HTTP_403: 'forbidden',
   DISK_FULL: 'save',
   PERMISSION_DENIED: 'save',
+  // A2 (D-343): the task could not obtain the credentials it was bound to.
+  // Its own bucket — "the content is forbidden" and "the file could not be
+  // saved" are both wrong, and a generic card would hide the one thing the
+  // user can act on (re-import the profile / fix the legacy cookie file).
+  AUTH_PROFILE_MISSING: 'auth',
+  AUTH_CREDENTIAL_UNAVAILABLE: 'auth',
+  AUTH_COOKIE_FILE_UNAVAILABLE: 'auth',
   INVALID_URL: 'unknown',
   UNSUPPORTED_SITE: 'unknown',
   FORMAT_UNAVAILABLE: 'unknown',

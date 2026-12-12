@@ -13,5 +13,5 @@ export * from './copy-suffix.js';
 export * from './subtitle-ownership.js';
 export {
   TaskQueue, normalizeConcurrency, DEFAULT_CONCURRENCY, MAX_CONCURRENCY,
-  type TaskQueueDeps,
+  type TaskQueueDeps, type AuthLeaseAcquire,
 } from './task-queue.js';

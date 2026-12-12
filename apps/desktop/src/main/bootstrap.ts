@@ -273,7 +273,9 @@ export async function bootstrap(electron: ElectronLike, options: BootstrapOption
     register(channel, handler) {
       ipcMain.handle(channel, (event, payload) => {
         guarded(event);
-        return handler(payload);
+        // D-342: the event travels down to the handler so an import ticket can
+        // bind to the webContents that started it.
+        return handler(payload, event);
       });
       registeredChannels.push(channel);
     },

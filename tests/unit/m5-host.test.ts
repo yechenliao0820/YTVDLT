@@ -13,6 +13,9 @@ import type {
 import { IPC_CHANNELS } from '@ytvdlt/shared';
 import type { IArtifactVerifier } from '@ytvdlt/core';
 import { createM5Host, mergeGateways } from '../../apps/desktop/src/main/m5-host.js';
+import type { M5HostOptions } from '../../apps/desktop/src/main/m5-host.js';
+import type { EngineUpdatePortLike } from '../../apps/desktop/src/main/m5-channels.js';
+import type { AuthLoginPortLike } from '../../apps/desktop/src/main/m5-auth-handlers.js';
 import { createIpcGateway, type IpcGateway } from '../../apps/desktop/src/main/ipc-gateway.js';
 import { createInMemoryPorts } from './helpers/in-memory-ports.js';
 
@@ -56,7 +59,7 @@ const verifier: IArtifactVerifier = {
   },
 };
 
-async function host() {
+async function host(extra: Partial<M5HostOptions> = {}) {
   const ports = createInMemoryPorts();
   const built = await createM5Host({
     ports: ports.ports,
@@ -76,6 +79,7 @@ async function host() {
       prefersReducedMotion: () => false,
       accent: () => '#0f6b64',
     },
+    ...extra,
   });
   return { built, ports };
 }
@@ -103,7 +107,9 @@ describe('m5 host · gateway composition', () => {
     // + the two engine-download channels (D-321, append-only)
     // + the two Windows power-off channels (D-324, append-only)
     // + the two download-control channels (D-327, append-only).
-    expect(built.channels).toHaveLength(37);
+    // + the four auth-profile channels (D-342, append-only).
+    // + the five in-app sign-in channels (D-346, append-only).
+    expect(built.channels).toHaveLength(46);
     expect(new Set(channels).size).toBe(channels.length);
     built.dispose();
   });
@@ -296,5 +302,87 @@ describe('m5 host · pre-check network context reaches the engine (R1-01)', () =
       jsRuntimePath: 'C:/runtime/node.exe',
     });
     built.dispose();
+  });
+});
+
+/**
+ * D-344 — the engine-update surface must reach the SETTINGS handlers.
+ *
+ * The proxy existed on `M5HostOptions`, but `createM5Host()` never forwarded it
+ * into `createM5Handlers()`, so `deps.engineUpdate` was always `undefined` in a
+ * packaged build: COMPONENT_STATUS came back without the `engine` field (the
+ * panel painted nothing and stayed on 「组件版本读取中…」) and COMPONENT_CHECK
+ * silently fell back to the legacy network path (「正在检查…」 forever). Both
+ * halves are asserted here, because a green handler-level test could not see
+ * the missing pass-through.
+ */
+describe('m5 host · engine-update surface reaches the settings handlers (D-344)', () => {
+  it('attaches `engine` to COMPONENT_STATUS and routes COMPONENT_CHECK to it', async () => {
+    const state = {
+      phase: 'idle', installedVersion: '2026.11.06', latestVersion: null,
+      updateAvailable: false, supported: true, message: '',
+    };
+    let checked = 0;
+    const engineUpdate: EngineUpdatePortLike = {
+      stateOf: () => state,
+      check: async () => { checked += 1; return { ok: true, action: 'check', message: '', state }; },
+      download: async () => ({ ok: false, action: 'download', message: 'unused', state }),
+      cancel: async () => ({ ok: false, action: 'cancel-download', message: 'unused', state }),
+    };
+    const { built } = await host({ engineUpdate });
+
+    const status = await built.gateway.dispatch(IPC_CHANNELS.COMPONENT_STATUS, {}) as { engine?: unknown };
+    expect(status.engine).toEqual(state);
+
+    await built.gateway.dispatch(IPC_CHANNELS.COMPONENT_CHECK, {});
+    expect(checked).toBe(1);
+    built.dispose();
+  });
+});
+
+/**
+ * D-346 — the in-app sign-in port must reach the auth handlers.
+ *
+ * Same failure mode as D-344: the option exists on `M5HostOptions`, but a
+ * missing pass-through in `createM5Host()` would leave every login channel
+ * answering `AUTH_UNAVAILABLE` while the handler-level tests stayed green.
+ */
+describe('m5 host · auth sign-in surface reaches the auth handlers (D-346)', () => {
+  it('routes AUTH_LOGIN_START to the injected service, and says so when it is absent', async () => {
+    const started: string[] = [];
+    const authLogin = {
+      listProviders: () => [],
+      start: async (providerId: string) => {
+        started.push(providerId);
+        return {
+          ok: true,
+          value: {
+            providerId, displayName: 'Demo Site',
+            loginMode: 'embedded-session', supportsEmbeddedLogin: true,
+          },
+        };
+      },
+      complete: async () => ({ ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' }),
+      cancel: async () => ({ ok: true, value: null }),
+      logout: async () => ({ ok: true }),
+      deleteAccount: async () => ({ ok: true }),
+    } as unknown as AuthLoginPortLike;
+
+    const { built } = await host({ authLogin });
+    expect(await built.gateway.dispatch(IPC_CHANNELS.AUTH_LOGIN_START, { providerId: 'demo-site' }))
+      .toEqual({
+        ok: true,
+        provider: {
+          providerId: 'demo-site', displayName: 'Demo Site',
+          loginMode: 'embedded-session', supportsEmbeddedLogin: true,
+        },
+      });
+    expect(started).toEqual(['demo-site']);
+    built.dispose();
+
+    const bare = await host();
+    expect(await bare.built.gateway.dispatch(IPC_CHANNELS.AUTH_LOGIN_START, { providerId: 'demo-site' }))
+      .toEqual({ ok: false, code: 'AUTH_UNAVAILABLE' });
+    bare.built.dispose();
   });
 });

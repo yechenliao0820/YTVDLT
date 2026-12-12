@@ -138,3 +138,78 @@ describe('A-4.4-11 / A-4.4-12 progress · recorded fixtures', () => {
     expect(parseProgressLine('YTVDLT|6|7|NA|8|9|10', 't1')?.downloadedBytes).toBe(6);
   });
 });
+
+/**
+ * D-345 · stream identity from the extended line.
+ *
+ * The four appended fields are the ONLY source of stream identity: yt-dlp's
+ * `info.format_id` / `info.vcodec` / `info.acodec` and its own
+ * `info.requested_downloads`. Nothing here is inferred from size or order.
+ */
+describe('D-345 · stream identity & expected streams', () => {
+  const line = (fields: string): string => `YTVDLT|${fields}`;
+
+  it('reads a video-only transfer (acodec=none) as `video`', () => {
+    const event = parseProgressLine(line('100|200|NA|1|1|1|137|avc1.640028|none|[]'), 't1');
+    expect(event?.stream).toEqual({ streamId: '137', kind: 'video', formatId: '137' });
+    expect(event?.expectedStreams).toEqual([]);
+  });
+
+  it('reads an audio-only transfer (vcodec=none) as `audio`', () => {
+    const event = parseProgressLine(line('10|20|NA|1|1|1|140|none|opus|[]'), 't1');
+    expect(event?.stream?.kind).toBe('audio');
+  });
+
+  it('reads both codecs as `muxed`, never split by a guess', () => {
+    const event = parseProgressLine(line('10|20|NA|1|1|1|18|avc1|mp4a|[]'), 't1');
+    expect(event?.stream?.kind).toBe('muxed');
+  });
+
+  it('missing codec fields stay `unknown` (no size/extension guessing)', () => {
+    const event = parseProgressLine(line('10|20|NA|1|1|1|NA|NA|NA|[]'), 't1');
+    expect(event?.stream).toEqual({ streamId: 'unknown', kind: 'unknown', formatId: null });
+  });
+
+  it('parses requested_downloads into the expected set with exact sizes', () => {
+    const expected = JSON.stringify([
+      { format_id: '137', vcodec: 'avc1', acodec: 'none', filesize: 900 },
+      { format_id: '140', vcodec: 'none', acodec: 'opus', filesize_approx: 100 },
+    ]);
+    const event = parseProgressLine(line(`10|20|NA|1|1|1|137|avc1|none|${expected}`), 't1');
+    expect(event?.expectedStreams).toHaveLength(2);
+    expect(event?.expectedStreams?.[0]).toMatchObject({ streamId: '137', kind: 'video', totalBytes: 900 });
+    // An estimate is NOT promoted to an exact size.
+    expect(event?.expectedStreams?.[1]).toMatchObject({
+      streamId: '140', kind: 'audio', totalBytes: null, totalBytesEstimate: 100,
+    });
+  });
+
+  it('an unusable expected list is `undefined`, not an invented single stream', () => {
+    expect(parseProgressLine(line('1|2|NA|1|1|1|137|avc1|none|NA'), 't1')?.expectedStreams).toBeUndefined();
+    expect(parseProgressLine(line('1|2|NA|1|1|1|137|avc1|none|{broken'), 't1')?.expectedStreams).toBeUndefined();
+  });
+
+  it('keeps a JSON value containing the field separator intact (split limit)', () => {
+    const expected = JSON.stringify([{ format_id: 'a|b', vcodec: 'avc1', acodec: 'none', filesize: 5 }]);
+    const event = parseProgressLine(line(`1|2|NA|1|1|1|a|avc1|none|${expected}`), 't1');
+    // The `|` lives inside the LAST field, so the split limit keeps it whole and
+    // the numeric columns never shift.
+    expect(event?.downloadedBytes).toBe(1);
+    expect(event?.expectedStreams?.[0]?.streamId).toBe("a|b");
+  });
+
+  it('still accepts a pre-D-345 line, with NO identity attached', () => {
+    const event = parseProgressLine('YTVDLT|150000|308666|NA|1900000|9|1.5', 't1');
+    expect(event).not.toBeNull();
+    expect(event?.stream).toBeUndefined();
+    expect(event?.expectedStreams).toBeUndefined();
+    expect(event?.totalBytesEstimate).toBeNull();
+  });
+
+  it('exposes total_bytes_estimate separately from the exact total', () => {
+    const event = parseProgressLine(line('5|NA|100|1|1|1|140|none|opus|[]'), 't1');
+    expect(event?.totalBytes).toBeNull();
+    expect(event?.totalBytesEstimate).toBe(100);
+    expect(event?.percent).toBe(5);
+  });
+});

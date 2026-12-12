@@ -80,6 +80,12 @@ export interface SiteSupportServiceOptions {
    * of silently reused.
    */
   readonly pluginSignature?: string;
+  /**
+   * A2 (D-343): the credential seam. Absent = this build has no auth service,
+   * and the pre-check keeps its exact pre-A2 behaviour (the config's own
+   * `cookiesFile` is forwarded verbatim).
+   */
+  readonly auth?: SiteSupportAuthPort;
 }
 
 /** In-memory catalog slot: at most one engine identity is ever current. */
@@ -109,6 +115,37 @@ function cancelledVerdict(url: string): UrlSupportResult {
     url, state: 'CANCELLED', extractor: '', cached: false,
     reason: 'pre-check cancelled by the user',
   };
+}
+
+/**
+ * A2 (D-343) — the credentials this URL needs could not be produced.
+ *
+ * INDETERMINATE on purpose: the pre-check stays fail-open (it never blocks),
+ * the answer is NOT cached (a later attempt with working credentials must ask
+ * the engine again), and the reason never names a path or a cookie. Falling
+ * back to legacy cookies or to an anonymous run would be the silent account
+ * switch the whole feature exists to prevent.
+ */
+function credentialsUnavailableVerdict(url: string, reason: string): UrlSupportResult {
+  return { url, state: 'INDETERMINATE', extractor: '', cached: false, reason };
+}
+
+/**
+ * A2 (D-343) — the credential seam of the pre-check.
+ *
+ * Two calls, deliberately: `profileIdFor` is cheap (a profiles.json read) and
+ * feeds the verdict cache key, so a cache hit costs no lease at all; `lease`
+ * issues the short-lived working copy only when an engine run is really about
+ * to happen. The implementation lives in `auth/auth-runtime.ts`.
+ */
+export interface SiteSupportAuthPort {
+  profileIdFor(url: string): Promise<
+    { readonly ok: true; readonly profileId: string | null } | { readonly ok: false }
+  >;
+  lease(
+    url: string,
+    profileId: string | null,
+  ): Promise<{ readonly cookiesFile: string | null; release(): Promise<void> } | null>;
 }
 
 export class SiteSupportService {
@@ -263,11 +300,23 @@ export class SiteSupportService {
     }
     const version = await this.identity();
     const network = this.options.network?.() ?? {};
-    // D-137 (F-08): the SAME lazily-resolved context that is forwarded to the
-    // engine below also identifies the verdict. Changing a proxy / cookie file
-    // / UA can no longer serve a verdict produced under the old one.
+    // A2 (D-343): a verdict is a statement about what this engine can do with
+    // this URL UNDER THIS ACCOUNT. The profile id — never a cookie value and
+    // never the per-operation lease path — joins the key, so switching accounts
+    // cannot serve the previous account's answer.
+    const auth = this.options.auth;
+    let profileId: string | null = null;
+    if (auth !== undefined) {
+      const resolved = await auth.profileIdFor(url);
+      if (!resolved.ok) return credentialsUnavailableVerdict(url, 'credential store unavailable');
+      profileId = resolved.profileId;
+    }
     const key = supportCacheKey(
-      url, this.options.enginePath, version, this.plugins(), networkContextSignature(network),
+      url, this.options.enginePath, version, this.plugins(),
+      networkContextSignature({
+        ...network,
+        ...(profileId === null ? {} : { authProfileId: profileId }),
+      }),
     );
 
     if (!force) {
@@ -286,13 +335,30 @@ export class SiteSupportService {
       if (pending !== undefined) return pending;
     }
 
+    // A2: only now — an engine run is really about to happen — is a short-lived
+    // working copy issued. It is per-URL and released when the check settles, so
+    // the three pre-check workers never share one writable cookie file.
+    let leased: { cookiesFile: string | null; release(): Promise<void> } | null = null;
+    if (auth !== undefined) {
+      leased = await auth.lease(url, profileId);
+      if (leased === null) {
+        return credentialsUnavailableVerdict(url, 'credentials unavailable for this url');
+      }
+    }
+
     const opts: UrlSupportCheckOptions = {
       jsRuntimePath: this.options.jsRuntimePath,
       timeoutMs: URL_PRECHECK_TIMEOUT_MS,
-      // Reuse the SAME snapshot that produced the cache key: resolving it twice
-      // would let a config change between the two reads make the key describe a
-      // different argv than the one actually spawned.
-      ...network,
+      ...(network.proxy === undefined ? {} : { proxy: network.proxy }),
+      ...(network.userAgent === undefined ? {} : { userAgent: network.userAgent }),
+      // With the auth port present it OWNS the cookie file: a matched profile
+      // must never run next to the legacy path, and an unusable legacy file
+      // must never degrade into an anonymous check.
+      ...(auth === undefined
+        ? (network.cookiesFile === undefined ? {} : { cookiesFile: network.cookiesFile })
+        : (leased !== null && leased.cookiesFile !== null
+          ? { cookiesFile: leased.cookiesFile }
+          : {})),
       ...(signal === undefined ? {} : { signal }),
     };
     const task = engine.checkUrlSupport(url, opts)
@@ -323,7 +389,11 @@ export class SiteSupportService {
           reason: 'pre-check failed unexpectedly',
         };
       })
-      .finally(() => { this.verdictInflight.delete(key); });
+      .finally(() => {
+        this.verdictInflight.delete(key);
+        // A2: the short-lived lease dies with the check, whatever its outcome.
+        if (leased !== null) void leased.release().catch(() => undefined);
+      });
     if (signal === undefined) this.verdictInflight.set(key, task);
     return task;
   }

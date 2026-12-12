@@ -834,3 +834,57 @@ describe('D-161 · key nested fields are validated at load time', () => {
     expect(persisted.tasks[0]?.artifacts).toEqual([]);
   });
 });
+
+describe('D-345 · stream progress is a display cache, never a reason to drop the record', () => {
+  it('a non-array `streams` wipes the whole stream block instead of isolating the task', async () => {
+    const { mem, store } = setup();
+    writeRawTasks(mem, [damagedRecord({ streams: 'nope', streamMode: 'exact', overallPercent: 40 })]);
+    const task = (await store.load()).tasks[0];
+    expect(task?.id).toBe('t1');
+    expect(task?.streams).toBeUndefined();
+    expect(task?.streamMode).toBeUndefined();
+    expect(task?.overallPercent).toBeUndefined();
+    expect(store.lastLoadSkippedCount).toBe(0);
+    expect(store.lastLoadRepairedCount).toBe(1);
+  });
+
+  it('invalid stream rows are dropped and counted, valid rows survive verbatim', async () => {
+    const { mem, store } = setup();
+    const valid = {
+      streamId: '137', kind: 'video', formatId: '137', downloadedBytes: 900,
+      totalBytes: 900, totalBytesEstimate: null, percent: 100, status: 'complete',
+    };
+    writeRawTasks(mem, [damagedRecord({
+      streams: [
+        valid,
+        { streamId: '', kind: 'video', status: 'complete' },
+        { streamId: 'x', kind: 'gif', status: 'complete' },
+        { streamId: 'y', kind: 'audio', status: 'paused' },
+        { streamId: 'z', kind: 'audio', status: 'downloading', percent: '9%' },
+        null,
+        7,
+      ],
+      streamMode: 'exact',
+    })]);
+    const task = (await store.load()).tasks[0];
+    expect(task?.streams).toHaveLength(1);
+    expect(task?.streams?.[0]?.streamId).toBe('137');
+    expect(task?.streamMode).toBe('exact');
+    expect(store.lastLoadSkippedCount).toBe(0);
+    // 6 dropped rows are counted as repairs (one fix call).
+    expect(store.lastLoadRepairedCount).toBe(6);
+  });
+
+  it('an unknown streamMode and non-numeric aggregate values are cleared', async () => {
+    const { mem, store } = setup();
+    writeRawTasks(mem, [damagedRecord({
+      streamMode: 'sideways', overallPercent: '55%', overallDownloadedBytes: {}, overallTotalBytes: null,
+    })]);
+    const task = (await store.load()).tasks[0];
+    expect(task?.streamMode).toBeUndefined();
+    expect(task?.overallPercent).toBeNull();
+    expect(task?.overallDownloadedBytes).toBeNull();
+    expect(task?.overallTotalBytes).toBeNull();
+    expect(store.lastLoadSkippedCount).toBe(0);
+  });
+});

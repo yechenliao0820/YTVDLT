@@ -51,6 +51,7 @@ import { createSiteHandlers } from './m5-site-handlers.js';
 import { createTaskHandlers } from './m5-task-handlers.js';
 import { createPowerOffHandlers } from './m5-power-off-handlers.js';
 import { createDownloadControlHandlers } from './m5-download-control-handlers.js';
+import { createAuthHandlers, type AuthLoginPortLike, type AuthPortLike } from './m5-auth-handlers.js';
 import type { PowerOffService } from './power-off-service.js';
 export { readPaths } from './m5-settings-handlers.js';
 /**
@@ -410,6 +411,18 @@ export interface M5ChannelDeps {
    * instead of pretending a running queue changed.
    */
   readonly queueControl?: { get(): number; set(n: number): number };
+  /**
+   * D-342: Cookie / website-auth profile service (A1). Absent = the four auth
+   * channels answer `AUTH_UNAVAILABLE` instead of falling back to any
+   * renderer-side file access or a fabricated profile list.
+   */
+  readonly auth?: AuthPortLike;
+  /**
+   * D-346: in-app sign-in (A3) — registry lookup, the isolated login session
+   * and the cookie export. Absent = the five login channels answer
+   * `AUTH_UNAVAILABLE` and the four A1 channels keep their exact behaviour.
+   */
+  readonly authLogin?: AuthLoginPortLike;
 }
 
 /** D-114: what `APP_INFO` answers. `version` is `''` when it is unknown. */
@@ -442,8 +455,14 @@ export interface AppearanceDto {
   readonly audioDir: string;
 }
 
-/** One IPC handler: validated payload in, DTO promise out (the gateway shape). */
-export type M5Handler = (payload: unknown) => Promise<unknown>;
+/**
+ * One IPC handler: validated payload in, DTO promise out (the gateway shape).
+ *
+ * `event` is the raw `ipcMain` invoke event, forwarded so a handler can bind
+ * state to the webContents that asked (D-342 import tickets). It stays optional
+ * because `gateway.dispatch()` has no event to give.
+ */
+export type M5Handler = (payload: unknown, event?: unknown) => Promise<unknown>;
 /** The handler map `createM5Handlers` composes (one entry per M5 channel). */
 export type M5HandlerMap = Map<string, M5Handler>;
 
@@ -482,7 +501,7 @@ export interface M5HandlerContext {
 }
 
 export function createM5Handlers(deps: M5ChannelDeps): M5HandlerMap {
-  const handlers = new Map<string, (payload: unknown) => Promise<unknown>>();
+  const handlers = new Map<string, M5Handler>();
 
   // ---- D-160: per-submission pre-check cancellation -------------------------
   // Each user submission mints one opaque `operationId`; EVERY AbortController
@@ -588,6 +607,9 @@ export function createM5Handlers(deps: M5ChannelDeps): M5HandlerMap {
   // D-327: the download-control surface (rate / concurrency / fragments /
   // IPv4-only). Same composition rule: only this root registers domains.
   for (const [channel, handler] of createDownloadControlHandlers(ctx)) handlers.set(channel, handler);
+  // D-342: the seventh domain — auth profiles. Registered only through this
+  // root, so no domain can bypass the gateway.
+  for (const [channel, handler] of createAuthHandlers(ctx)) handlers.set(channel, handler);
 
   return handlers;
 }

@@ -478,14 +478,22 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
               continue;
             }
             // Project ProgressEvent onto the frozen EngineEvent 'progress' shape.
+            // D-345: `stream` / `expectedStreams` travel through untouched —
+            // the engine never decides what a stream IS, it only forwards what
+            // yt-dlp reported.
             onEvent({
               type: 'progress',
               taskId,
               percent: event.percent,
               downloadedBytes: event.downloadedBytes,
               totalBytes: event.totalBytes,
+              ...(event.totalBytesEstimate === null
+                ? {} : { totalBytesEstimate: event.totalBytesEstimate }),
               speedBps: event.speedBps,
               etaSec: event.etaSec,
+              ...(event.stream === undefined ? {} : { stream: event.stream }),
+              ...(event.expectedStreams === undefined
+                ? {} : { expectedStreams: event.expectedStreams }),
               rawLine: event.rawLine,
             });
           }

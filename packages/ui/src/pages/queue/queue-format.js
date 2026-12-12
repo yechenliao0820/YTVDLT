@@ -66,8 +66,13 @@
     /** Size / speed / ETA — only what the engine actually reported. */
     function transferParts(task) {
       var parts = [];
-      var done = task.downloadedBytes;
-      var total = task.totalBytes;
+      var multi = MODEL.isMultiStream(task);
+      // D-345: in `exact` mode the numbers are the TASK's (byte-weighted over
+      // the expected streams); otherwise they stay the current stream's, which
+      // is what the label then says.
+      var exact = multi && task.streamMode === 'exact';
+      var done = exact ? task.overallDownloadedBytes : task.downloadedBytes;
+      var total = exact ? task.overallTotalBytes : task.totalBytes;
       if (typeof done === 'number' && isFinite(done) && done > 0) {
         if (typeof total === 'number' && isFinite(total) && total > 0) {
           parts.push(t('queue.card.size', { done: fmtBytes(done), total: fmtBytes(total) }));
@@ -75,17 +80,56 @@
           parts.push(t('queue.card.downloaded', { done: fmtBytes(done) }));
         }
       }
-      if (task.state === 'Running' && typeof task.speed === 'number' && task.speed > 0) {
-        parts.push(fmtSpeed(task.speed));
-        if (typeof task.eta === 'number' && task.eta >= 0) {
-          parts.push(t('queue.card.eta', { eta: fmtEta(task.eta) }));
+      var speed = multi ? task.streamSpeed : task.speed;
+      var eta = multi ? task.streamEta : task.eta;
+      if (task.state === 'Running' && typeof speed === 'number' && speed > 0) {
+        // D-345: a stream's throughput is NOT the task's. Say which one it is.
+        parts.push(multi
+          ? t('queue.card.currentSpeed', { speed: fmtSpeed(speed) })
+          : fmtSpeed(speed));
+        if (typeof eta === 'number' && eta >= 0) {
+          parts.push(t(multi ? 'queue.card.currentEta' : 'queue.card.eta', { eta: fmtEta(eta) }));
         }
       }
       return parts;
     }
 
+    /**
+     * D-345: the percent that opens the progress line.
+     * Single stream: exactly the old "67.0%". Multi stream: `总体 67.0%` only
+     * when the denominator is exact, `当前流 48.0%` when it is not — a stream
+     * number never poses as the task total.
+     */
+    function percentPart(task) {
+      if (task.state === 'Completed') return percentLabel(task.percent);
+      if (!MODEL.isMultiStream(task)) return percentLabel(task.percent);
+      if (task.streamMode === 'exact') {
+        return t('queue.card.overall', { percent: percentLabel(task.percent) });
+      }
+      return t('queue.card.currentStream', { percent: percentLabel(task.streamPercent) });
+    }
+
     function progressText(task) {
-      return [percentLabel(task.percent)].concat(transferParts(task)).join(' · ');
+      return [percentPart(task)].concat(transferParts(task)).join(' · ');
+    }
+
+    /**
+     * D-345: one short row per stream ("视频流 · 已完成" / "音频流 · 48.0%").
+     * Empty unless there are TWO or more streams — a single-stream card keeps
+     * its old, shorter shape.
+     */
+    function streamRows(task) {
+      if (!MODEL.isMultiStream(task)) return [];
+      var rows = [];
+      for (var i = 0; i < task.streams.length; i += 1) {
+        var stream = task.streams[i];
+        var label = t('queue.stream.' + stream.kind);
+        var state = stream.status === 'complete'
+          ? t('queue.stream.complete')
+          : t('queue.stream.downloading', { percent: percentLabel(stream.percent) });
+        rows.push(label + ' · ' + state);
+      }
+      return rows;
     }
 
     /**
@@ -116,9 +160,16 @@
       if (mode === 'working') return stageText(task.stage);
       if (mode === 'unknown') return unknownProgressText(task);
       if (mode === 'complete') {
+        // D-345: carry the multi-stream numbers through — otherwise a merged
+        // 1 GB task ended on the SECOND stream's 31 MB as its "final size".
         return progressText({
           percent: 100, downloadedBytes: task.downloadedBytes,
-          totalBytes: task.totalBytes, state: 'Completed', speed: 0, eta: null
+          totalBytes: task.totalBytes, state: 'Completed', speed: 0, eta: null,
+          overallPercent: 100,
+          overallDownloadedBytes: task.overallDownloadedBytes,
+          overallTotalBytes: task.overallTotalBytes,
+          streamMode: task.streamMode, streamPercent: task.streamPercent,
+          streams: task.streams
         });
       }
       return progressText(task);
@@ -132,7 +183,8 @@
       transferParts: transferParts,
       progressText: progressText,
       unknownProgressText: unknownProgressText,
-      cardText: cardText
+      cardText: cardText,
+      streamRows: streamRows
     };
   };
 })(typeof window === 'undefined' ? this : window);

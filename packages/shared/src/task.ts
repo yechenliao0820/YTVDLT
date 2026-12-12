@@ -3,6 +3,7 @@ import type { AppError } from './errors.js';
 import type { MediaInfo } from './media.js';
 import type { DownloadRequest } from './request.js';
 import type { EngineEvent, EngineStage } from './events.js';
+import type { StreamAggregateMode, StreamProgressSnapshot } from './progress.js';
 import type { SubtitleFileLink, SubtitleOutcome } from './subtitle-artifact.js';
 
 /** 7 states, aligned with Seal `Task.kt`. `Completed` is terminal. */
@@ -44,6 +45,25 @@ export interface TaskRecord {
   lastSpeedBps?: number | null;
   lastEtaSec?: number | null;
   /**
+   * D-345: per-stream progress of the CURRENT run, in the order yt-dlp started
+   * the streams. Empty/absent = no stream identity was ever reported (legacy
+   * engine output, old snapshot), and the card then keeps its pre-D-345 shape.
+   */
+  streams?: readonly StreamProgressSnapshot[];
+  /**
+   * D-345: how trustworthy `overallPercent` is for this run:
+   * `single` (one stream), `exact` (byte-weighted total), `degraded` (multi
+   * stream but no reliable denominator) or `unknown` (no identity at all).
+   */
+  streamMode?: StreamAggregateMode;
+  /**
+   * D-345: byte-weighted TASK percent. Set only in `exact` mode — never a
+   * per-stream percent renamed, and never computed by averaging percentages.
+   */
+  overallPercent?: number | null;
+  overallDownloadedBytes?: number | null;
+  overallTotalBytes?: number | null;
+  /**
    * D-115: the furthest real stage this run has reached, so a card that is
    * still `Running` can say "merging / finalizing" instead of pretending the
    * transfer is still going. Optional: an older `tasks.json` has no value and
@@ -67,6 +87,24 @@ export interface TaskRecord {
    * asked for; absent = older record that predates this field.
    */
   subtitleOutcome?: SubtitleOutcome;
+  /**
+   * A2 (D-343): the Cookie Profile this task was bound to at intake.
+   *
+   * Optional and append-only: an older `tasks.json` has no `auth` at all and
+   * means "no binding". The binding is resolved ONCE, before enqueue; the run
+   * never re-resolves it from the URL, so a profile deleted afterwards makes
+   * the task fail with `AUTH_PROFILE_MISSING` instead of silently switching
+   * to another account. No path, no cookie value, no vault location.
+   */
+  auth?: TaskAuthBinding;
+}
+
+/** Non-sensitive, stable credential binding carried by a task (A2 · D-343). */
+export interface TaskAuthBinding {
+  readonly profileId: string;
+  readonly providerId: string;
+  /** ISO timestamp of the intake resolution. */
+  readonly boundAt: string;
 }
 
 export interface TaskSnapshot {

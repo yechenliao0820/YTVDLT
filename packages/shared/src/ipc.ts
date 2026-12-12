@@ -148,6 +148,37 @@ export const IPC_CHANNELS = {
   // writes through ONE patch.
   DOWNLOAD_CONTROL_GET: 'ytvdlt:downloadControl:get',
   DOWNLOAD_CONTROL_SET: 'ytvdlt:downloadControl:set',
+  // D-342 (append-only): Cookie / website-auth profile management (A1).
+  //   LIST    -> every configured profile's NON-SENSITIVE metadata. No cookie
+  //              value, no vault path, no imported file name.
+  //   IMPORT  -> takes NO payload: the main process owns the native dialog and
+  //              the bounded read, so the renderer can never name a path. It
+  //              answers an opaque single-use ticket plus a domain summary.
+  //   CONFIRM -> consumes that ticket (TTL + single use + bound to the
+  //              webContents that started the import) with the domain scope
+  //              the user picked; the main process filters, encrypts and stores.
+  //   DELETE  -> removes one profile by opaque id. It never touches the file
+  //              the user imported from.
+  // Deliberately NOT a CONFIG_GET / CONFIG_SET surface: the `network` domain
+  // holds `proxy` / `cookiesFile` and stays unreachable to the renderer (D-168).
+  AUTH_PROFILE_LIST: 'ytvdlt:auth:profile:list',
+  AUTH_PROFILE_IMPORT: 'ytvdlt:auth:profile:import',
+  AUTH_PROFILE_IMPORT_CONFIRM: 'ytvdlt:auth:profile:importConfirm',
+  AUTH_PROFILE_DELETE: 'ytvdlt:auth:profile:delete',
+  // D-346 (append-only): in-app sign-in (A3). Every channel takes a
+  // `providerId` / `profileId` and NOTHING else — no URL, no origin, no cookie,
+  // no path. The login window, its session partition and the cookie export all
+  // live in the main process; the renderer only ever learns non-sensitive state.
+  //   PROVIDER_LIST -> which sites have a verified embedded login (none today).
+  //   LOGIN_START   -> open the isolated, hardened login window.
+  //   LOGIN_COMPLETE-> export + validate + store; answers the stored profile.
+  //   LOGIN_CANCEL  -> close that window without touching any credential.
+  //   LOGOUT        -> delete the credentials AND the site session of one account.
+  AUTH_PROVIDER_LIST: 'ytvdlt:auth:provider:list',
+  AUTH_LOGIN_START: 'ytvdlt:auth:login:start',
+  AUTH_LOGIN_COMPLETE: 'ytvdlt:auth:login:complete',
+  AUTH_LOGIN_CANCEL: 'ytvdlt:auth:login:cancel',
+  AUTH_LOGOUT: 'ytvdlt:auth:logout',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

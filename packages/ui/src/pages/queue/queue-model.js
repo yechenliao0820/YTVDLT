@@ -128,6 +128,17 @@
       // `null` = no probe (old build / running task / static preview) → paint
       // nothing. It NEVER changes `state`: the download succeeded in the past.
       fileStatus: isFileStatus(item.fileStatus) ? item.fileStatus : null,
+      streamPercent: typeof item.streamPercent === 'number' && isFinite(item.streamPercent)
+        ? item.streamPercent : null,
+      streamMode: STREAM_MODES.indexOf(item.streamMode) !== -1 ? item.streamMode : 'unknown',
+      streams: toStreams(item.streams),
+      // Speed/ETA of the CURRENT stream; when several streams exist the task
+      // fields are null and these carry the only honest numbers.
+      streamSpeed: typeof item.streamSpeedBps === 'number' ? item.streamSpeedBps : 0,
+      streamEta: typeof item.streamEtaSec === 'number' ? item.streamEtaSec : null,
+      overallDownloadedBytes: typeof item.overallDownloadedBytes === 'number'
+        ? item.overallDownloadedBytes : null,
+      overallTotalBytes: typeof item.overallTotalBytes === 'number' ? item.overallTotalBytes : null,
       subtitleOutcome: item.subtitleOutcome === 'missing' || item.subtitleOutcome === 'partial' ? item.subtitleOutcome : null,
       dirStatus: isFileStatus(item.dirStatus) ? item.dirStatus : null
     };
@@ -135,7 +146,7 @@
 
   /** D-109: mirror of core's `FailureKind` — guards the i18n key lookup so an
    *  unknown bucket can never print a raw `queue.failure.x` key on a card. */
-  var FAILURE_KINDS = ['network', 'service', 'forbidden', 'save', 'unknown'];
+  var FAILURE_KINDS = ['network', 'service', 'forbidden', 'save', 'auth', 'unknown'];
 
   /**
    * D-115: mirror of shared `EngineStage`. An unknown value is treated as "no
@@ -143,6 +154,37 @@
    * card claim something it does not know.
    */
   var STAGES = ['fetching', 'downloading', 'merging', 'postprocess', 'verifying'];
+
+  /** D-345: mirrors of shared `StreamKind` / `StreamAggregateMode`. */
+  var STREAM_KINDS = ['video', 'audio', 'muxed', 'unknown'];
+  var STREAM_MODES = ['single', 'exact', 'degraded', 'unknown'];
+
+  /** D-345: only host-sanitised rows reach the card; anything else is dropped. */
+  function toStreams(value) {
+    if (!Array.isArray(value)) return [];
+    var rows = [];
+    for (var i = 0; i < value.length; i += 1) {
+      var row = value[i];
+      if (row === null || typeof row !== 'object') continue;
+      if (typeof row.streamId !== 'string' || row.streamId === '') continue;
+      if (STREAM_KINDS.indexOf(row.kind) === -1) continue;
+      if (row.status !== 'downloading' && row.status !== 'complete') continue;
+      rows.push({
+        streamId: row.streamId,
+        kind: row.kind,
+        percent: typeof row.percent === 'number' && isFinite(row.percent) ? row.percent : null,
+        status: row.status,
+        downloadedBytes: typeof row.downloadedBytes === 'number' ? row.downloadedBytes : null,
+        totalBytes: typeof row.totalBytes === 'number' ? row.totalBytes : null
+      });
+    }
+    return rows;
+  }
+
+  /** D-345: more than one stream = the card may show per-stream rows. */
+  function isMultiStream(task) {
+    return !!task && Array.isArray(task.streams) && task.streams.length > 1;
+  }
 
   function isStage(value) {
     return typeof value === 'string' && STAGES.indexOf(value) !== -1;
@@ -203,7 +245,8 @@
     ITEM_UNSUPPORTED: 'queue.precheck.blocked.item',
     PRECHECK_CANCELLED: 'queue.precheck.cancelled',
     PRIVATE_DIR_UNRESOLVABLE: 'queue.precheck.privateDir',
-    DOWNLOAD_DIR_UNRESOLVABLE: 'queue.precheck.downloadDir'
+    DOWNLOAD_DIR_UNRESOLVABLE: 'queue.precheck.downloadDir',
+    AUTH_VAULT_CORRUPT: 'queue.precheck.authStore'
   };
 
   function enqueueRefusalKey(code) {
@@ -311,6 +354,9 @@
     percentLabel: percentLabel,
     hasPercent: hasPercent,
     progressMode: progressMode,
+    isMultiStream: isMultiStream,
+    toStreams: toStreams,
+    STREAM_KINDS: STREAM_KINDS,
     waitPhase: waitPhase,
     toFileUrl: toFileUrl
   };

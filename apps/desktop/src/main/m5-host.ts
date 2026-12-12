@@ -30,10 +30,11 @@ import { createTxtImportService } from './txt-import-service.js';
 import type { TxtImportFilePort } from './txt-import-service.js';
 import { randomUUID } from 'node:crypto';
 import { PlaylistPreviewService } from './playlist-preview-service.js';
-import { SiteSupportService } from './site-support-service.js';
+import { SiteSupportService, type SiteSupportAuthPort } from './site-support-service.js';
 import type { SiteSupportPortLike } from './m5-channels.js';
 import { createStarPromptService } from './star-prompt-service.js';
 import { createPowerOffService, type PowerOffService } from './power-off-service.js';
+import type { AuthLoginPortLike, AuthPortLike } from './m5-auth-handlers.js';
 
 export interface M5HostOptions extends M4HostOptions {
   /** OS probe (nativeTheme + registry accent); injected so tests stay offline. */
@@ -116,6 +117,26 @@ export interface M5HostOptions extends M4HostOptions {
    * records its answer, just opens no page (unit-test builds).
    */
   readonly openExternal?: (url: string) => Promise<void>;
+  /**
+   * D-342: the auth-profile service (Cookie Vault + import tickets). Assembled
+   * by `startup/host.ts`, which owns the two Electron adapters it needs
+   * (`safeStorage` + the native picker). Absent = the four auth channels answer
+   * `AUTH_UNAVAILABLE`.
+   */
+  readonly auth?: AuthPortLike;
+  /**
+   * A3 (D-346): in-app sign-in. Assembled by `startup/host.ts` from the
+   * provider registry + the two Electron adapters. Absent = the five login
+   * channels answer `AUTH_UNAVAILABLE`.
+   */
+  readonly authLogin?: AuthLoginPortLike;
+  /**
+   * A2 (D-343): the credential seam of the URL pre-check. Absent = this build
+   * has no auth service and the pre-check keeps its exact pre-A2 behaviour.
+   * Built by `startup/host.ts` from the SAME resolver + lease the queue uses,
+   * so "pre-check account == download account" is structural.
+   */
+  readonly precheckAuth?: SiteSupportAuthPort;
 }
 
 /**
@@ -172,7 +193,7 @@ export function mergeGateways(...gateways: readonly IpcGateway[]): IpcGateway {
     },
     registerAll(registrar): void {
       for (const [channel, handler] of handlers) {
-        registrar.register(channel, (payload: unknown) => handler(payload ?? {}));
+        registrar.register(channel, (payload: unknown, event?: unknown) => handler(payload ?? {}, event));
       }
     },
   };
@@ -311,6 +332,7 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     // Always forwarded: the option is required upstream (R1-01), so there is no
     // "forgot to pass it" branch left to compile.
     network: options.siteSupportNetwork,
+    ...(options.precheckAuth === undefined ? {} : { auth: options.precheckAuth }),
   });
 
   // D-148: the "Star on GitHub" nudge. TIMING NOTE: this runs after
@@ -352,6 +374,8 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     ...(options.systemStartup === undefined ? {} : { systemStartup: options.systemStartup }),
     ...(options.onAppearanceChanged === undefined ? {} : { onAppearanceChanged: options.onAppearanceChanged }),
     ...(options.componentUpdate === undefined ? {} : { componentUpdate: options.componentUpdate }),
+    // D-344: without this pass-through the panel had no `engine` field to paint.
+    ...(options.engineUpdate === undefined ? {} : { engineUpdate: options.engineUpdate }),
     ...(options.appUpdate === undefined ? {} : { appUpdate: options.appUpdate }),
     ...(options.thumbnails === undefined ? {} : { thumbnails: options.thumbnails }),
     ...(options.expandPath === undefined ? {} : { expandPath: options.expandPath }),
@@ -378,6 +402,12 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     // use (electron-entry hands it in). Absent = CLIPBOARD_WRITE reports
     // `CLIPBOARD_UNAVAILABLE` instead of a silent fake success.
     ...(options.clipboard === undefined ? {} : { clipboard: options.clipboard }),
+    // D-342: the auth-profile service. Absent = the four auth channels report
+    // AUTH_UNAVAILABLE rather than pretending a profile list exists.
+    ...(options.auth === undefined ? {} : { auth: options.auth }),
+    // D-346: the in-app sign-in service. D-344's lesson: a port that is not
+    // forwarded here simply does not exist for the panels.
+    ...(options.authLogin === undefined ? {} : { authLogin: options.authLogin }),
     // TXT import reuses the ENGINE's own URL whitelist (assertHttpUrl), the
     // same one `argv-builder-download.ts` calls before building argv. We do
     // not invent a site registry: whether yt-dlp supports a host is decided
@@ -404,7 +434,7 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     },
     registerAll(registrar): void {
       for (const [channel, handler] of handlers) {
-        registrar.register(channel, (payload: unknown) => handler(payload ?? {}));
+        registrar.register(channel, (payload: unknown, event?: unknown) => handler(payload ?? {}, event));
       }
     },
   };

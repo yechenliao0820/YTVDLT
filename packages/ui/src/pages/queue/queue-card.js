@@ -324,6 +324,23 @@
         main.appendChild(el('div', 'card-meta', waitHint(task.state)));
       }
 
+      // D-345: per-stream rows ("视频流 · 已完成 / 音频流 · 48.0%"). Only when
+      // the run really has more than one stream — a single-stream card keeps
+      // its old shape, and the copy comes from the page's ONE formatter.
+      var rowTexts = typeof ctx.streamRows === 'function' ? ctx.streamRows(task) : [];
+      if (rowTexts.length > 0) {
+        var streamBox = el('div', 'card-meta card-streams');
+        for (var s = 0; s < rowTexts.length; s += 1) {
+          if (s > 0) streamBox.appendChild(doc.createTextNode(' · '));
+          var streamRow = el('span', 'card-stream');
+          streamRow.setAttribute('data-stream-kind', task.streams[s].kind);
+          streamRow.setAttribute('data-stream-status', task.streams[s].status);
+          streamRow.textContent = rowTexts[s];
+          streamBox.appendChild(streamRow);
+        }
+        main.appendChild(streamBox);
+      }
+
       var foot = el('div', 'card-foot');
       var allowed = actionsFor(task, ctx.isLive());
       var addButton = function (action, key) {

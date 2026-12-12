@@ -36,7 +36,15 @@ export const M3_TEST_FILE_MAP = {
   'layering.test.ts': ['A-4.6-04'],
   'logger.test.ts': ['A-4.4-30', 'A-4.5-01'],
   'path-resolver.test.ts': ['A-M3-07', 'A-M3-08', 'A-M3-09', 'A-4.4-03', 'A-4.6-01'],
-  'progress-parser.test.ts': ['A-M3-12'],
+  'progress-parser.test.ts': ['A-M3-12', 'A-D345'],
+  'stream-progress.test.ts': ['A-D345'],
+  'task-queue-streams.test.ts': ['A-D345'],
+  'queue-streams.test.ts': ['A-D345'],
+  'queue-format-streams.test.ts': ['A-D345'],
+  'queue-model-streams.test.ts': ['A-D345'],
+  'queue-model-streams.test.ts': ['A-D345'],
+  'queue-format-streams.test.ts': ['A-D345'],
+  'multistream-progress.test.ts': ['A-D345'],
   'redactor-m3.test.ts': ['A-4.4-30', 'A-4.4-26'],
   'runtime-resolver.test.ts': ['A-4.4-25'],
   'shared-contract.test.ts': ['A-4.6-04', 'A-M3-11'],
@@ -263,6 +271,23 @@ export const M3_TEST_FILE_MAP = {
   'ui-download-panel.test.ts': ['A-D327'],
   // D-328 / D-329 · 安装脚本不再按 $INSTDIR 前缀杀进程；探测超时不再误报 UNKNOWN。
   'installer-script.test.ts': ['A-D328'],
+  // D-343 · A2 Cookie Resolver 与下载链路集成。六个新测试文件各挂 A-D343
+  // （状态仍由 findTestCount 对真实 vitest 结果计数，任一文件失败或被跳过，
+  // A-D343 就会红）。
+  'auth-cookie-resolver.test.ts': ['A-D343'],
+  'auth-cookie-lease.test.ts': ['A-D343'],
+  'auth-runtime.test.ts': ['A-D343'],
+  'task-queue-auth-lease.test.ts': ['A-D343'],
+  'site-support-auth.test.ts': ['A-D343'],
+  'm4-intake-auth.test.ts': ['A-D343'],
+  'auth-work-io.test.ts': ['A-D343'],
+  // D-346 · A3 应用内登录与 Auth Provider Registry。四个新测试文件各挂 A-D346
+  // （状态仍由 findTestCount 对真实 vitest 结果计数，任一文件失败或被跳过，
+  // A-D346 就会红）。
+  'auth-provider-registry.test.ts': ['A-D346'],
+  'auth-cookie-export.test.ts': ['A-D346'],
+  'auth-login-service.test.ts': ['A-D346'],
+  'auth-login-adapters.test.ts': ['A-D346'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */

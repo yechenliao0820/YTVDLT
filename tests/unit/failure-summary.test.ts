@@ -23,6 +23,11 @@ const EXPECTED: Readonly<Record<ErrorCode, FailureKind>> = {
   HTTP_403: 'forbidden',
   DISK_FULL: 'save',
   PERMISSION_DENIED: 'save',
+  // A2 (D-343): credential failures get their own bucket — "forbidden" and
+  // "save" would both misdescribe them, and the user CAN act on this one.
+  AUTH_PROFILE_MISSING: 'auth',
+  AUTH_CREDENTIAL_UNAVAILABLE: 'auth',
+  AUTH_COOKIE_FILE_UNAVAILABLE: 'auth',
   INVALID_URL: 'unknown',
   UNSUPPORTED_SITE: 'unknown',
   FORMAT_UNAVAILABLE: 'unknown',
@@ -37,8 +42,8 @@ const EXPECTED: Readonly<Record<ErrorCode, FailureKind>> = {
 };
 
 describe('D-109 · failure classifier over the frozen error vocabulary', () => {
-  it('covers every one of the 17 codes exactly once (no silent generic drift)', () => {
-    expect(ALL_ERROR_CODES).toHaveLength(17);
+  it('covers every code exactly once (no silent generic drift)', () => {
+    expect(ALL_ERROR_CODES).toHaveLength(20);
     expect(Object.keys(FAILURE_KIND_BY_CODE).sort()).toEqual([...ALL_ERROR_CODES].sort());
     expect(Object.keys(EXPECTED).sort()).toEqual([...ALL_ERROR_CODES].sort());
   });

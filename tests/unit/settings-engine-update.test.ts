@@ -215,4 +215,19 @@ describe('D-321 · engine update view · actions', () => {
     app.check.click();
     expect(app.calls.map((c) => c.channel)).toContain('ytvdlt:component:check');
   });
+
+  it('D-344 · a status WITHOUT `engine` falls back to the component list instead of 读取中', async () => {
+    const app = harness();
+    app.install();
+    // Exactly what a build that loses the engine surface answered: versions are
+    // there, but no `engine` phase. The old code painted nothing and the panel
+    // stayed on the initial 「组件版本读取中…」 for the rest of the session.
+    app.resolveAll({
+      components: [{ id: 'yt-dlp', label: 'yt-dlp', installed: true, version: '2026.11.06' }],
+    });
+    await app.flush();
+    expect(app.status.getAttribute('data-component-state')).toBe('idle');
+    expect(app.status.textContent).toBe('settings.component.idle');
+    expect(app.current.textContent).toBe('settings.engine.installed');
+  });
 });

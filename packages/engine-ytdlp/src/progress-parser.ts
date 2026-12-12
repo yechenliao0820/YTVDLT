@@ -4,14 +4,30 @@
  * Only lines beginning with `YTVDLT|` are considered; every human-readable
  * `[download]` / `[info]` line is ignored. Any unusable field becomes `null`,
  * never NaN / Infinity / negative.
+ *
+ * D-345: the line also carries the stream's identity — but ONLY as yt-dlp
+ * reported it (`info.format_id` / `info.vcodec` / `info.acodec`). This parser
+ * never guesses a kind from size, extension or order: when the codec fields
+ * are unusable the kind is `unknown`.
  */
-import type { ProgressEvent, ProgressStage } from '@ytvdlt/shared';
+import type {
+  ExpectedStream, ProgressEvent, ProgressStage, StreamIdentity, StreamKind,
+} from '@ytvdlt/shared';
 import {
   PROGRESS_LINE_PREFIX, PROGRESS_FIELD_SEPARATOR, PROGRESS_SEGMENT_COUNT,
 } from './progress-template.js';
 
 /** Tokens yt-dlp emits when a value is unavailable. */
 const NULL_TOKENS = new Set(['', 'NA', 'N/A', 'None', 'null', 'undefined']);
+
+/** Pre-D-345 line: prefix + 6 numeric fields, no stream identity. */
+const LEGACY_SEGMENT_COUNT = 7;
+
+/** Same set, case-insensitive: yt-dlp prints `none` for an absent codec. */
+function isAbsentToken(raw: string | undefined): boolean {
+  const token = (raw ?? '').trim();
+  return token === '' || token.toLowerCase() === 'none' || NULL_TOKENS.has(token);
+}
 
 /** Parse one numeric field; unusable values (incl. negatives) become null. */
 export function parseNumericField(raw: string): number | null {
@@ -22,6 +38,77 @@ export function parseNumericField(raw: string): number | null {
   if (value < 0) return null;
   // `0` is a legal observation (e.g. stalled speed) and is returned as-is.
   return value;
+}
+
+/**
+ * D-345: stream kind from the codec fields ONLY.
+ * `vcodec`/`acodec` are `none` (or NA) on the side that is not in the file, so
+ * "both present" means a muxed file, not a guess.
+ */
+export function streamKindOf(vcodec: string | undefined, acodec: string | undefined): StreamKind {
+  const hasVideo = !isAbsentToken(vcodec);
+  const hasAudio = !isAbsentToken(acodec);
+  if (hasVideo && hasAudio) return 'muxed';
+  if (hasVideo) return 'video';
+  if (hasAudio) return 'audio';
+  return 'unknown';
+}
+
+/** A non-empty format id, or null. `NA`/`none` are not ids. */
+function formatIdOf(raw: string | undefined): string | null {
+  if (isAbsentToken(raw)) return null;
+  return (raw as string).trim();
+}
+
+/**
+ * D-345: parse `info.requested_downloads` (already rendered as JSON by the
+ * template). Returns:
+ *   - `undefined`  — yt-dlp did not publish it (or it is unusable) → unknown set
+ *   - `[]`         — yt-dlp's own answer for a single-format task
+ *   - entries      — the streams this task will download, in download order
+ * Malformed entries are dropped, never invented; duplicate ids are kept so the
+ * aggregator can refuse to use an ambiguous set.
+ */
+export function parseExpectedStreams(raw: string | undefined): ExpectedStream[] | undefined {
+  const token = (raw ?? '').trim();
+  if (token === '' || NULL_TOKENS.has(token)) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(token);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const streams: ExpectedStream[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    const rawId = typeof record['format_id'] === 'string' ? record['format_id'] : undefined;
+    const formatId = formatIdOf(rawId);
+    const vcodec = typeof record['vcodec'] === 'string' ? record['vcodec'] : undefined;
+    const acodec = typeof record['acodec'] === 'string' ? record['acodec'] : undefined;
+    const totalBytes = parseNumericField(String(record['filesize'] ?? ''));
+    const totalBytesEstimate = parseNumericField(String(record['filesize_approx'] ?? ''));
+    streams.push({
+      streamId: formatId ?? 'unknown',
+      kind: streamKindOf(vcodec, acodec),
+      formatId,
+      totalBytes: totalBytes !== null && totalBytes > 0 ? totalBytes : null,
+      totalBytesEstimate: totalBytesEstimate !== null && totalBytesEstimate > 0
+        ? totalBytesEstimate : null,
+    });
+  }
+  return streams;
+}
+
+/** Identity from one line; always present so the queue never has to guess. */
+function streamOf(
+  formatIdRaw: string | undefined,
+  vcodec: string | undefined,
+  acodec: string | undefined,
+): StreamIdentity {
+  const formatId = formatIdOf(formatIdRaw);
+  return { streamId: formatId ?? 'unknown', kind: streamKindOf(vcodec, acodec), formatId };
 }
 
 function clampPercent(value: number): number {
@@ -41,8 +128,25 @@ export function parseProgressLine(line: string, taskId: string): ProgressEvent |
   const trimmed = line.trim();
   if (!trimmed.startsWith(PROGRESS_LINE_PREFIX)) return null;
 
-  const segments = trimmed.split(PROGRESS_FIELD_SEPARATOR);
-  if (segments.length !== PROGRESS_SEGMENT_COUNT) return null;
+  // D-345: the LAST field is a JSON list, and JSON string values may contain
+  // the separator. Split without a limit, then re-join everything from the
+  // expected-stream column on — `String.split(sep, limit)` would DROP the tail
+  // instead of keeping it (measured on this runtime), which silently loses the
+  // manifest. The numeric columns stay at their own indices.
+  const parts = trimmed.split(PROGRESS_FIELD_SEPARATOR);
+  let segments: string[];
+  if (parts.length === LEGACY_SEGMENT_COUNT) {
+    // Pre-D-345 line: no stream identity.
+    segments = parts;
+  } else if (parts.length >= PROGRESS_SEGMENT_COUNT) {
+    segments = parts.slice(0, PROGRESS_SEGMENT_COUNT - 1);
+    segments.push(parts.slice(PROGRESS_SEGMENT_COUNT - 1).join(PROGRESS_FIELD_SEPARATOR));
+  } else {
+    return null;
+  }
+  if (segments.length !== PROGRESS_SEGMENT_COUNT && segments.length !== LEGACY_SEGMENT_COUNT) {
+    return null;
+  }
 
   // Segment count is exact, so indices 1..6 always exist.
   const downloadedBytes = parseNumericField(segments[1] as string);
@@ -59,15 +163,24 @@ export function parseProgressLine(line: string, taskId: string): ProgressEvent |
     percent = clampPercent((downloadedBytes / totalEstimate) * 100);
   }
 
+  const expected = segments.length === PROGRESS_SEGMENT_COUNT
+    ? parseExpectedStreams(segments[10]) : undefined;
   return {
     taskId,
     stage: 'downloading',
     percent,
     downloadedBytes,
     totalBytes,
+    totalBytesEstimate: totalEstimate,
     speedBps,
     etaSec,
     elapsedSec,
+    // D-345: identity is always reported for a new-format line; a legacy line
+    // has no metadata columns at all, so it stays `undefined` (never guessed).
+    ...(segments.length === PROGRESS_SEGMENT_COUNT
+      ? { stream: streamOf(segments[7], segments[8], segments[9]) }
+      : {}),
+    ...(expected === undefined ? {} : { expectedStreams: expected }),
     rawLine: trimmed,
   };
 }
