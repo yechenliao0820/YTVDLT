@@ -70,7 +70,7 @@ import { createCookieResolver } from '../auth/cookie-resolver.js';
 import { createCookieTaskLease } from '../auth/cookie-task-lease.js';
 import {
   createIntakeAuth, createPrecheckAuth, createQueueAuthLease, runWithPrecheckAuth,
-  type PrecheckAuthPort,
+  type PrecheckAuthPort, type ProfileIdLookup,
 } from '../auth/auth-runtime.js';
 import { createAuthWorkIo } from '../adapters/auth-work-io.js';
 import { createElectronAuthSessionPort } from '../adapters/electron-auth-session.js';
@@ -271,6 +271,15 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
      * after assembly, so the holder is always filled by then.
      */
     let precheckAuth: PrecheckAuthPort | undefined;
+    // D-349: both preview services key their in-flight maps by ACCOUNT as well as
+    // URL. The holder is empty until assembly below finishes; a preview can only
+    // be requested after that, and an early call would resolve to "anonymous",
+    // which is exactly what it is at that moment.
+    const profileOf = async (url: string): Promise<ProfileIdLookup> => {
+      const port = precheckAuth;
+      if (port === undefined) return { ok: true, profileId: null };
+      return port.profileIdFor(url);
+    };
     const subtitlePreview = createSubtitlePreviewService({
       probe: (url: string, cookiesFile?: string) => engine.probe(url, {
         jsRuntimePath: join(runtimeDir, 'node.exe'),
@@ -278,6 +287,7 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
         ...(cookiesFile === undefined ? {} : { cookiesFile }),
       }),
       withAuth: (url, run) => runWithPrecheckAuth(precheckAuth, url, run),
+      profileOf,
       clock: ports.clock,
       newId: () => randomUUID(),
       logger,

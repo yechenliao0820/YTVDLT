@@ -247,6 +247,10 @@ export function registerPlaylistHandlers(handlers: M5HandlerMap, ctx: M5HandlerC
       playlistUrl: url,
       kind: rawKind === 'audio' ? 'audio' : 'video',
       playlist,
+      // D-349: the account this listing was probed under. The batch refuses when
+      // the tasks are about to bind to a different one instead of quietly
+      // downloading account A's selection with account B's credentials.
+      previewProfileId: consumed.profileId ?? null,
       ...(rawQuality === undefined ? {} : { quality: rawQuality as VideoQualityChoice }),
       ...(rawAudioQuality === undefined ? {} : { audioQuality: rawAudioQuality as AudioQualityChoice }),
       ...(rawAudioFormat === undefined ? {} : { audioFormat: rawAudioFormat as AudioFormatChoice }),

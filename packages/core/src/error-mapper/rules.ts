@@ -46,8 +46,17 @@ export const ORDERED_RULES: readonly ErrorRule[] = [
   // too ("Subtitles are only available when logged in"), and a warning must
   // never become the reason a download is reported as failed. Wording is taken
   // from the bundled engine's own sources (2026.10.26), not guessed.
-  // MEMBERSHIP comes first on purpose: "You need to log in as its owner" is a
-  // statement about THIS account, not about missing credentials.
+  //
+  // D-349 ordered the buckets by what the user can actually DO, which is not
+  // the same as the order the words appear in:
+  //   MEMBERSHIP → an entitlement this account does not have;
+  //   CONTENT    → the video is not reachable at all (private / gone / geo);
+  //   AUTH       → the credential is missing or stale.
+  // CONTENT therefore runs BEFORE AUTH: "You need to log in as its owner"
+  // contains the words "log in", so the generic AUTH pattern would claim it and
+  // tell the user to re-authenticate — but the account is fine, the video is
+  // private to somebody else (or to another account). It is a content verdict,
+  // not a credential one.
   {
     code: 'MEMBERSHIP_REQUIRED',
     patterns: [
@@ -56,11 +65,27 @@ export const ORDERED_RULES: readonly ErrorRule[] = [
       /ERROR:[^\n]*available to subscribers only/i,
       /ERROR:[^\n]*supporter-only/i,
       /ERROR:[^\n]*You need to purchase/i,
-      /ERROR:[^\n]*log ?in as its owner/i,
       /ERROR:[^\n]*大会员/,
     ],
     retryable: false,
     message: '当前账号无法取得该资源（需要会员或单独购买）',
+  },
+  {
+    code: 'CONTENT_UNAVAILABLE',
+    patterns: [
+      /ERROR:[^\n]*Private video/i,
+      /ERROR:[^\n]*Video unavailable/i,
+      /ERROR:[^\n]*video is unavailable/i,
+      /ERROR:[^\n]*may be deleted or geo-restricted/i,
+      /ERROR:[^\n]*not available from your location/i,
+      // D-349: private / owner-only content. Matched here (before AUTH) so the
+      // "log in" wording below cannot turn it into a sign-in prompt.
+      /ERROR:[^\n]*log ?in as its owner/i,
+      /ERROR:[^\n]*This video is private/i,
+      /ERROR:[^\n]*inappropriate for some users/i,
+    ],
+    retryable: false,
+    message: '视频不可访问（可能已删除、设为私享或受地区限制）',
   },
   {
     code: 'AUTH_REQUIRED',
@@ -76,18 +101,6 @@ export const ORDERED_RULES: readonly ErrorRule[] = [
     ],
     retryable: false,
     message: '该网站要求登录，请重新登录账号后重试',
-  },
-  {
-    code: 'CONTENT_UNAVAILABLE',
-    patterns: [
-      /ERROR:[^\n]*Private video/i,
-      /ERROR:[^\n]*Video unavailable/i,
-      /ERROR:[^\n]*video is unavailable/i,
-      /ERROR:[^\n]*may be deleted or geo-restricted/i,
-      /ERROR:[^\n]*not available from your location/i,
-    ],
-    retryable: false,
-    message: '视频不可访问（可能已删除、设为私享或受地区限制）',
   },
   {
     code: 'NO_FORMATS',

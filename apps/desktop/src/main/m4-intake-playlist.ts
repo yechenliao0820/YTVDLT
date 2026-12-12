@@ -36,6 +36,12 @@ export interface PlaylistEnqueueInput {
   readonly quality?: FormatDomain['quality'];
   readonly audioQuality?: FormatDomain['audioQuality'];
   readonly audioFormat?: 'auto' | 'mp3' | 'm4a';
+  /**
+   * D-349: the account the CONSUMED preview listing was produced under
+   * (`null` = anonymous). Absent = the legacy M3 channel, which never had a
+   * ticket and therefore has nothing to compare against.
+   */
+  readonly previewProfileId?: string | null;
 }
 
 /** Real outcome of one batch; never rounded up to "all succeeded". */
@@ -81,6 +87,35 @@ export function createPlaylistIntake(ctx: M4IntakeContext): {
       requested, enqueued: 0, failed: 0, taskIds: [], failures: [],
     };
     if (requested === 0) return empty;
+
+    // D-349: the listing the user just looked at was produced under ONE account.
+    // If this URL now resolves to a different one, the rows on screen are not the
+    // rows these tasks would download: a members-only entry account A could see
+    // becomes a guaranteed failure under B, and "preview and download use the
+    // same account" (D-348) breaks in the most confusing direction. Refuse the
+    // WHOLE batch instead of silently binding somebody else's list — the tickets
+    // are cheap, a wrong batch is not.
+    if (input.previewProfileId !== undefined) {
+      let currentProfileId: string | null;
+      try {
+        const binding = await resolveBindingFor(ctx.resolveAuth, input.playlistUrl);
+        currentProfileId = binding === null ? null : binding.profileId;
+      } catch (error) {
+        return {
+          requested, enqueued: 0, failed: requested, taskIds: [],
+          failures: input.selectedIds.map((id) => ({ id, reason: authRefusalReason(error) })),
+        };
+      }
+      if (currentProfileId !== input.previewProfileId) {
+        return {
+          requested, enqueued: 0, failed: requested, taskIds: [],
+          failures: input.selectedIds.map((id) => ({
+            id,
+            reason: 'PREVIEW_ACCOUNT_CHANGED：预览所用的账号已变更，请重新预览后再下载',
+          })),
+        };
+      }
+    }
 
     let playlist: PlaylistInfo;
     try {

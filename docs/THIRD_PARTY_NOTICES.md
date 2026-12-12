@@ -52,6 +52,17 @@ FFmpeg 相关文件（全部在 `resources/runtime/ffmpeg/`，与 exe 同目录�
 |---|---|---|
 | Electron | 45.2.2 | MIT |
 | 应用自身代码（`@ytvdlt/{shared,core,engine-ytdlp,desktop,ui}`） | 0.1.0 | 见 §4 |
+| **Public Suffix List**（`packages/core/src/net/public-suffix.json`，D-349） | 快照日期见该文件 `fetchedAt` | **MPL-2.0** |
+
+> **Public Suffix List（MPL-2.0）**：本仓库**内嵌一份规则快照**，用于判断「某个域名是不是公共后缀」
+> （`co.uk` / `com.cn` / `github.io` 这类，见 D-349）。它不是代码依赖——只保留了规则条目
+> （后缀、通配、例外三组），原始注释与组织信息已剥离；来源为
+> `https://publicsuffix.org/list/public_suffix_list.dat`，重新生成方式写在
+> `scripts/update-public-suffix.mjs` 与快照的 `$comment` 里。
+> MPL-2.0 是**文件级** copyleft：本仓库对该数据文件的任何修改（即「重新生成」）仍在 MPL-2.0 之下，
+> 但它不会传染到本项目自有代码。分发安装包时该数据已内联进 `app.asar` 的应用代码，因此
+> **必须保留本条声明与来源 URL**；若甲方重新发布，请连同本文件一起分发。
+> 规则条目的许可见 `https://publicsuffix.org/list/` 与 Mozilla 的 MPL 2.0 全文。
 
 > 说明：`app.asar` 内**只有** `apps/desktop/dist/**`（已 bundle 的自有代码）+ `package.json`，**不含任何 `node_modules`**。因此不存在「随包分发了未声明 npm 依赖」的情况。
 

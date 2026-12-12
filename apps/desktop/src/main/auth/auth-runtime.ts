@@ -91,12 +91,20 @@ export function createQueueAuthLease(deps: AuthRuntimeDeps): {
   };
 }
 
+/**
+ * D-349 · cheap "which account owns this URL" answer, WITHOUT taking a lease.
+ * Used by the preview services to key their in-flight maps by account as well as
+ * by URL, so one account's probe is never handed to another's request.
+ * `ok: false` means the store could not answer — its own key, never "anonymous".
+ */
+export type ProfileIdLookup =
+  | { readonly ok: true; readonly profileId: string | null }
+  | { readonly ok: false };
+
 /** Pre-check port: a SHORT-LIVED lease, per URL, released when the check settles. */
 export interface PrecheckAuthPort {
   /** Cheap (no lease): which profile this URL resolves to. `ok: false` = store unreadable. */
-  profileIdFor(url: string): Promise<
-    { readonly ok: true; readonly profileId: string | null } | { readonly ok: false }
-  >;
+  profileIdFor(url: string): Promise<ProfileIdLookup>;
   /** `null` = the credentials cannot be produced; the caller must NOT fall back. */
   lease(
     url: string,

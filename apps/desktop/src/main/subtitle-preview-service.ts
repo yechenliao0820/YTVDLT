@@ -25,6 +25,7 @@ import {
   SubtitlePreviewCache, collectSubtitleTracks, sanitizeDisplayText, summarizeSubtitleTracks,
   toConsumption, type SubtitlePreviewEntry,
 } from '@ytvdlt/core';
+import type { ProfileIdLookup } from './auth/auth-runtime.js';
 
 /** Longest URL worth probing; also a cheap guard against IPC abuse. */
 const MAX_PREVIEW_URL_LENGTH = 2048;
@@ -59,6 +60,11 @@ export interface SubtitlePreviewServiceOptions {
     url: string,
     run: (cookiesFile: string | null) => Promise<T>,
   ) => Promise<{ readonly value: T; readonly profileId: string | null }>;
+  /**
+   * D-349: the account this URL resolves to, WITHOUT a lease — used only to key
+   * the in-flight map so account A's probe is never shared with account B.
+   */
+  readonly profileOf?: (url: string) => Promise<ProfileIdLookup>;
   /** Injected clock (`CorePorts.clock`) so TTL is testable and timezone-free. */
   readonly clock: Pick<ClockPort, 'nowIso' | 'nowEpochMs'>;
   /** Opaque id source; production passes `crypto.randomUUID`. */
@@ -195,7 +201,19 @@ export class SubtitlePreviewService implements SubtitlePreviewPort {
   }
 
   private probeOnce(url: string): Promise<ProbedMedia> {
-    const existing = this.inflight.get(url);
+    return this.probeKeyed(url);
+  }
+
+  /**
+   * D-349: the in-flight map is keyed by URL **and** account. Two callers on the
+   * same URL under different accounts must not share one probe — the second
+   * caller would receive the first account's media list, including formats only
+   * that account can see. The key is computed from a lease-free lookup; the
+   * ticket still records the id `withAuth` actually ran under.
+   */
+  private async probeKeyed(url: string): Promise<ProbedMedia> {
+    const key = await this.inflightKey(url);
+    const existing = this.inflight.get(key);
     if (existing !== undefined) return existing;
     let pending: Promise<ProbedMedia> | null = null;
     pending = (async (): Promise<ProbedMedia> => {
@@ -209,11 +227,19 @@ export class SubtitlePreviewService implements SubtitlePreviewPort {
         ));
         return { media: result.value, profileId: result.profileId };
       } finally {
-        if (this.inflight.get(url) === pending) this.inflight.delete(url);
+        if (this.inflight.get(key) === pending) this.inflight.delete(key);
       }
     })();
-    this.inflight.set(url, pending);
+    this.inflight.set(key, pending);
     return pending;
+  }
+
+  private async inflightKey(url: string): Promise<string> {
+    const profileOf = this.options.profileOf;
+    if (profileOf === undefined) return `anon\u0000${url}`;
+    const resolved = await profileOf(url);
+    if (!resolved.ok) return `unresolved\u0000${url}`;
+    return `profile:${resolved.profileId ?? ''}\u0000${url}`;
   }
 
   /**

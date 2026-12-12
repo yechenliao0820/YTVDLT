@@ -747,7 +747,10 @@ describe('D-348 · 引擎报错分类（不把一切都说成 Cookie 失效）',
     ['ERROR: [youtube] abc: This video is available to members only. Join this channel to get access to members-only content.', 'MEMBERSHIP_REQUIRED'],
     ['ERROR: [bilibili] BV1: This video is for premium members only. Use --cookies-from-browser or --cookies for the authentication.', 'MEMBERSHIP_REQUIRED'],
     ['ERROR: [bilibili] BV1: You need to purchase the course to download this episode', 'MEMBERSHIP_REQUIRED'],
-    ['ERROR: [bilibili] BV1: This is a private playlist. You need to login as its owner', 'MEMBERSHIP_REQUIRED'],
+    // D-349: ownership wording is a CONTENT verdict (this video/playlist belongs
+    // to somebody else), not an entitlement one — and it must beat AUTH_REQUIRED,
+    // whose generic "You need to log in" would otherwise claim it.
+    ['ERROR: [bilibili] BV1: This is a private playlist. You need to login as its owner', 'CONTENT_UNAVAILABLE'],
     ['ERROR: [youtube] abc: Private video', 'CONTENT_UNAVAILABLE'],
     ['ERROR: [youtube] abc: Video unavailable', 'CONTENT_UNAVAILABLE'],
     ['ERROR: [bilibili] BV1: This video may be deleted or geo-restricted.', 'CONTENT_UNAVAILABLE'],

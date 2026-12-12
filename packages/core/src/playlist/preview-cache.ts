@@ -28,6 +28,12 @@ export interface PlaylistPreviewEntry {
   readonly urlKey: string;
   /** Full probe result, entry URLs included. Main-process memory ONLY. */
   readonly playlist: PlaylistInfo;
+  /**
+   * D-349: the account the probe ran under (`null` = anonymous). The batch
+   * enqueue compares it with the account the task is about to bind to — a
+   * listing produced under account A must not become account B's selection.
+   */
+  readonly profileId: string | null;
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
 }
@@ -46,6 +52,8 @@ export interface PlaylistPreviewCachePut {
   readonly id: string;
   readonly urlKey: string;
   readonly playlist: PlaylistInfo;
+  /** D-349: account the probe ran under; absent = anonymous. */
+  readonly profileId?: string | null;
 }
 
 export class PlaylistPreviewCache {
@@ -77,6 +85,7 @@ export class PlaylistPreviewCache {
       id: input.id,
       urlKey: input.urlKey,
       playlist: input.playlist,
+      profileId: input.profileId ?? null,
       createdAtMs,
       expiresAtMs: createdAtMs + this.ttl,
     };
