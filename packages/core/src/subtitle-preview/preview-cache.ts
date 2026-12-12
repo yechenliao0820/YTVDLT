@@ -35,6 +35,8 @@ export interface SubtitlePreviewEntry {
   /** The full probe result, including signed URLs. Main-process memory ONLY. */
   readonly media: MediaInfo;
   readonly tracks: readonly SubtitleTrackPreview[];
+  /** D-348: the account the probe ran under; `null` = anonymous. */
+  readonly profileId: string | null;
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
 }
@@ -54,6 +56,8 @@ export interface SubtitlePreviewCachePut {
   readonly urlKey: string;
   readonly media: MediaInfo;
   readonly tracks: readonly SubtitleTrackPreview[];
+  /** D-348: the account the probe ran under; absent = anonymous. */
+  readonly profileId?: string | null;
 }
 
 export class SubtitlePreviewCache {
@@ -98,6 +102,7 @@ export class SubtitlePreviewCache {
       urlKey: input.urlKey,
       media: input.media,
       tracks: [...input.tracks],
+      profileId: input.profileId ?? null,
       createdAtMs,
       expiresAtMs: createdAtMs + this.ttl,
     };
@@ -186,5 +191,12 @@ export class SubtitlePreviewCache {
  */
 export function toConsumption(found: SubtitlePreviewLookup): SubtitlePreviewConsumeResult {
   if (!found.ok) return found;
-  return { ok: true, consumption: { media: found.entry.media, tracks: [...found.entry.tracks] } };
+  return {
+    ok: true,
+    consumption: {
+      media: found.entry.media,
+      tracks: [...found.entry.tracks],
+      profileId: found.entry.profileId,
+    },
+  };
 }

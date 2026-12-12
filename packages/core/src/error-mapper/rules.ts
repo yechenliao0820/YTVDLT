@@ -41,6 +41,73 @@ export const ORDERED_RULES: readonly ErrorRule[] = [
     retryable: true,
     message: '网络超时，可重试',
   },
+  // D-348 · what the engine said about a signed-in download. Every pattern is
+  // anchored to the `ERROR:` line: yt-dlp prints login hints on WARNING lines
+  // too ("Subtitles are only available when logged in"), and a warning must
+  // never become the reason a download is reported as failed. Wording is taken
+  // from the bundled engine's own sources (2026.10.26), not guessed.
+  // MEMBERSHIP comes first on purpose: "You need to log in as its owner" is a
+  // statement about THIS account, not about missing credentials.
+  {
+    code: 'MEMBERSHIP_REQUIRED',
+    patterns: [
+      /ERROR:[^\n]*premium member/i,
+      /ERROR:[^\n]*members[- ]only/i,
+      /ERROR:[^\n]*available to subscribers only/i,
+      /ERROR:[^\n]*supporter-only/i,
+      /ERROR:[^\n]*You need to purchase/i,
+      /ERROR:[^\n]*log ?in as its owner/i,
+      /ERROR:[^\n]*大会员/,
+    ],
+    retryable: false,
+    message: '当前账号无法取得该资源（需要会员或单独购买）',
+  },
+  {
+    code: 'AUTH_REQUIRED',
+    patterns: [
+      /ERROR:[^\n]*Sign in to confirm/i,
+      /ERROR:[^\n]*only available for registered users/i,
+      /ERROR:[^\n]*Login details are needed/i,
+      /ERROR:[^\n]*You need to log ?in/i,
+      /ERROR:[^\n]*requires login/i,
+      /ERROR:[^\n]*only works when logged-in/i,
+      /ERROR:[^\n]*Authentication may be needed/i,
+      /ERROR:[^\n]*HTTP Error 401/i,
+    ],
+    retryable: false,
+    message: '该网站要求登录，请重新登录账号后重试',
+  },
+  {
+    code: 'CONTENT_UNAVAILABLE',
+    patterns: [
+      /ERROR:[^\n]*Private video/i,
+      /ERROR:[^\n]*Video unavailable/i,
+      /ERROR:[^\n]*video is unavailable/i,
+      /ERROR:[^\n]*may be deleted or geo-restricted/i,
+      /ERROR:[^\n]*not available from your location/i,
+    ],
+    retryable: false,
+    message: '视频不可访问（可能已删除、设为私享或受地区限制）',
+  },
+  {
+    code: 'NO_FORMATS',
+    patterns: [/ERROR:[^\n]*No video formats found/i],
+    retryable: false,
+    message: '没有可下载的视频格式',
+  },
+  {
+    code: 'SITE_UNAVAILABLE',
+    patterns: [
+      /ERROR:[^\n]*HTTP Error 5\d\d/i,
+      /ERROR:[^\n]*Internal Server Error/i,
+      /ERROR:[^\n]*Service Unavailable/i,
+      /ERROR:[^\n]*Bad Gateway/i,
+      /ERROR:[^\n]*Gateway Time-?out/i,
+      /ERROR:[^\n]*rate-limited by YouTube/i,
+    ],
+    retryable: true,
+    message: '网站暂时不可用，请稍后重试',
+  },
   {
     code: 'UNSUPPORTED_SITE',
     patterns: [
@@ -130,7 +197,7 @@ export const UNKNOWN_RULE: ErrorRule = {
   message: '未知错误，详见错误报告',
 };
 
-/** Metadata for ALL 17 codes, used by `fromCode()` (no patterns needed). */
+/** Metadata for ALL codes, used by `fromCode()` (no patterns needed). */
 export const CODE_META: Readonly<Record<ErrorCode, { message: string; retryable: boolean }>> = {
   INVALID_URL: { message: '请输入合法的 http(s) 链接', retryable: false },
   UNSUPPORTED_SITE: { message: '不支持的链接或站点', retryable: false },
@@ -154,4 +221,11 @@ export const CODE_META: Readonly<Record<ErrorCode, { message: string; retryable:
   AUTH_PROFILE_MISSING: { message: '任务绑定的账号已被删除，请重新导入凭据后重试', retryable: false },
   AUTH_CREDENTIAL_UNAVAILABLE: { message: '账号凭据不可用（已损坏、无法解密或无有效 Cookie）', retryable: false },
   AUTH_COOKIE_FILE_UNAVAILABLE: { message: '配置的 Cookie 文件不可用，已拒绝匿名下载', retryable: false },
+  // D-348 · append-only. Produced from the engine's own ERROR line, so they
+  // carry the same sentence as the rule above.
+  AUTH_REQUIRED: { message: '该网站要求登录，请重新登录账号后重试', retryable: false },
+  MEMBERSHIP_REQUIRED: { message: '当前账号无法取得该资源（需要会员或单独购买）', retryable: false },
+  CONTENT_UNAVAILABLE: { message: '视频不可访问（可能已删除、设为私享或受地区限制）', retryable: false },
+  NO_FORMATS: { message: '没有可下载的视频格式', retryable: false },
+  SITE_UNAVAILABLE: { message: '网站暂时不可用，请稍后重试', retryable: true },
 };

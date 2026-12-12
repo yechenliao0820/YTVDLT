@@ -240,3 +240,29 @@ export function filterByHost(
 ): readonly ParsedCookie[] {
   return cookies.filter((cookie) => cookieAppliesToHost(cookie, host));
 }
+
+/**
+ * D-348 · does this cookie belong to the SAME SITE as `host`?
+ *
+ * The working copy is a jar handed to yt-dlp, not a request we send ourselves:
+ * the jar applies RFC scoping per request, so a cookie only ever reaches its own
+ * domain. What the filter has to guarantee is therefore "no cookie of ANOTHER
+ * site travels with this task" — and a host-only cookie on the parent domain
+ * (`vimeo.com` for a `player.vimeo.com` link) or on a child host
+ * (`api.bilibili.com` for a `www.bilibili.com` link) is the same site, not
+ * another one. Both directions reuse the existing boundary rule, so
+ * `example.com` still never reaches `notexample.com`, and sibling hosts
+ * (`www` vs `api`) still do not borrow each other's host-only cookies.
+ */
+export function cookieBelongsToSite(cookie: ParsedCookie, host: string): boolean {
+  if (cookieAppliesToHost(cookie, host)) return true;
+  return domainAuthorizesHost(cookie.domain, host) || domainAuthorizesHost(host, cookie.domain);
+}
+
+/** D-348 · the per-task working copy carries this site's cookies, not only this host's. */
+export function filterBySite(
+  cookies: readonly ParsedCookie[],
+  host: string,
+): readonly ParsedCookie[] {
+  return cookies.filter((cookie) => cookieBelongsToSite(cookie, host));
+}

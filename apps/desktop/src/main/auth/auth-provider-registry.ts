@@ -1,5 +1,5 @@
 /**
- * A3 · Auth Provider Registry（D-346）——「这个站有没有**已经实现并验证过**的认证方式」。
+ * A3 · Auth Provider Registry（D-346 / D-348）——「这个站有没有**已经实现并验证过**的认证方式」。
  *
  * 与 yt-dlp 的 Extractor 列表**完全分离**：Extractor Catalog 回答「yt-dlp 能不能识别这个站」，
  * 本注册表回答「这个站能不能在应用内登录」。两者互不推导——注册表里没有的站点，
@@ -12,8 +12,9 @@
  *   2. 注册表在构造时**整条校验**，任何一条不合法直接抛错（fail-closed）：
  *      一个声明含糊的 Provider 比没有 Provider 危险得多。
  *
- * 本阶段（A3）**不登记任何真实网站**：逐站实测与官方条款核对尚未完成，
- * 业主也未确认首批站点。空注册表是如实的状态，不是待办占位。
+ * D-348 起登记三个真实网站。每一项来源都来自**当场实测**（Electron 45 隔离 Session
+ * 里真开登录页、记录 `will-navigate` / `will-redirect` / `will-frame-navigate` 与
+ * 子资源来源），不是从文档抄的；逐项依据见 `docs/DECISIONS.md` D-348。
  */
 import { AUTH_LIMITS } from './auth-constants.js';
 import { AuthError } from './auth-error.js';
@@ -236,10 +237,68 @@ export function partitionFor(providerId: string): string {
 }
 
 /**
- * A3 出厂注册表：**空**。
+ * D-348 出厂注册表：Vimeo / Bilibili / YouTube。
  *
- * 接入一个真实站点需要三件事同时成立——业主确认、逐站实测通过、官方条款允许
- * 嵌入式登录——本阶段三者都还没有发生。在那之前这里必须保持为空：
- * 「暂未接入任何网站」是诚实状态，登记一个未验证的站点才是虚报。
+ * 每一项都是实测结论（Electron 45.2.2，隔离 Session，无 preload）：
+ *   - `allowedNavigationOrigins` 只放登录页**真的会导航到**的来源。登录页里的
+ *     验证码 / 风控 iframe 也属于这一类：Vimeo 的 hCaptcha、Bilibili 的风控 iframe
+ *     不放行就会被 `will-frame-navigate` 拦掉，登录走不完。
+ *   - `cookieOrigins` 只放**引擎要读**的站点主机；身份提供商（accounts.google.com）
+ *     永不导出。
+ *   - `validationStrategy: 'none'`：三个站都没有「未登录必返 401/403、已登录返 2xx」
+ *     的普通页面（实测见 D-348），按状态码探测只会造出假的 `verified` / `expired`。
+ *     登录是否真的生效，由下载时引擎自己的报错如实反映。
+ *
+ * YouTube 的完整登录（密码 / 两步验证）只有用真实账号才能验证；若 Google 在后续
+ * 步骤拒绝嵌入式窗口，手动导入 Cookie 仍然可用，能力不因此被关掉。
  */
-export const AUTH_PROVIDERS: readonly AuthProvider[] = Object.freeze([]);
+export const AUTH_PROVIDERS: readonly AuthProvider[] = Object.freeze([
+  {
+    providerId: 'vimeo',
+    displayName: 'Vimeo',
+    loginMode: 'embedded-session',
+    loginUrl: 'https://vimeo.com/log_in',
+    allowedNavigationOrigins: ['https://vimeo.com', 'https://newassets.hcaptcha.com'],
+    cookieOrigins: ['https://vimeo.com', 'https://www.vimeo.com', 'https://player.vimeo.com'],
+    validationStrategy: 'none',
+    supportsEmbeddedLogin: true,
+  },
+  {
+    providerId: 'bilibili',
+    displayName: 'Bilibili',
+    loginMode: 'embedded-session',
+    loginUrl: 'https://passport.bilibili.com/login',
+    allowedNavigationOrigins: [
+      'https://passport.bilibili.com',
+      'https://www.bilibili.com',
+      'https://s1.hdslb.com',
+    ],
+    cookieOrigins: [
+      'https://bilibili.com',
+      'https://www.bilibili.com',
+      'https://passport.bilibili.com',
+      'https://api.bilibili.com',
+    ],
+    validationStrategy: 'none',
+    supportsEmbeddedLogin: true,
+  },
+  {
+    providerId: 'youtube',
+    displayName: 'YouTube',
+    loginMode: 'embedded-session',
+    loginUrl: 'https://www.youtube.com/signin',
+    allowedNavigationOrigins: [
+      'https://www.youtube.com',
+      'https://accounts.youtube.com',
+      'https://accounts.google.com',
+    ],
+    cookieOrigins: [
+      'https://youtube.com',
+      'https://www.youtube.com',
+      'https://m.youtube.com',
+      'https://music.youtube.com',
+    ],
+    validationStrategy: 'none',
+    supportsEmbeddedLogin: true,
+  },
+]);

@@ -26,7 +26,15 @@ export type ErrorCode =
   // existing 17 codes cannot express without lying about the cause.
   | 'AUTH_PROFILE_MISSING'
   | 'AUTH_CREDENTIAL_UNAVAILABLE'
-  | 'AUTH_COOKIE_FILE_UNAVAILABLE';
+  | 'AUTH_COOKIE_FILE_UNAVAILABLE'
+  // D-348 · append-only: what the engine itself said about a signed-in
+  // download. Each one is a distinct thing the user can act on, so none of
+  // them may collapse into "credentials unavailable" or "unknown".
+  | 'AUTH_REQUIRED'
+  | 'MEMBERSHIP_REQUIRED'
+  | 'CONTENT_UNAVAILABLE'
+  | 'NO_FORMATS'
+  | 'SITE_UNAVAILABLE';
 
 /** Runtime-missing codes: the "jump to self-check page" grouping (§6.7 / §12.4 铁律 3). */
 export const RUNTIME_MISSING_CODES: readonly ErrorCode[] = [
@@ -58,6 +66,11 @@ export const ALL_ERROR_CODES: readonly ErrorCode[] = [
   'AUTH_PROFILE_MISSING',
   'AUTH_CREDENTIAL_UNAVAILABLE',
   'AUTH_COOKIE_FILE_UNAVAILABLE',
+  'AUTH_REQUIRED',
+  'MEMBERSHIP_REQUIRED',
+  'CONTENT_UNAVAILABLE',
+  'NO_FORMATS',
+  'SITE_UNAVAILABLE',
 ] as const;
 
 /**

@@ -1,7 +1,7 @@
 /**
  * D-109 · stable error code → one plain-language failure bucket.
  *
- * The classification must be exhaustive over the FROZEN 17-code vocabulary and
+ * The classification must be exhaustive over the whole code vocabulary and
  * must never guess: `UNKNOWN`, unsupported sites, unavailable formats and local
  * component gaps all fall to `unknown`, which the UI renders as
  * 「下载失败，请查看详情」. Appending a code to `ALL_ERROR_CODES` without
@@ -28,6 +28,13 @@ const EXPECTED: Readonly<Record<ErrorCode, FailureKind>> = {
   AUTH_PROFILE_MISSING: 'auth',
   AUTH_CREDENTIAL_UNAVAILABLE: 'auth',
   AUTH_COOKIE_FILE_UNAVAILABLE: 'auth',
+  // D-348: the engine's own verdict about a signed-in download. None of these
+  // may land in `auth` — the stored credential is fine.
+  AUTH_REQUIRED: 'login',
+  MEMBERSHIP_REQUIRED: 'membership',
+  CONTENT_UNAVAILABLE: 'unavailable',
+  NO_FORMATS: 'formats',
+  SITE_UNAVAILABLE: 'service',
   INVALID_URL: 'unknown',
   UNSUPPORTED_SITE: 'unknown',
   FORMAT_UNAVAILABLE: 'unknown',
@@ -43,7 +50,7 @@ const EXPECTED: Readonly<Record<ErrorCode, FailureKind>> = {
 
 describe('D-109 · failure classifier over the frozen error vocabulary', () => {
   it('covers every code exactly once (no silent generic drift)', () => {
-    expect(ALL_ERROR_CODES).toHaveLength(20);
+    expect(ALL_ERROR_CODES).toHaveLength(25);
     expect(Object.keys(FAILURE_KIND_BY_CODE).sort()).toEqual([...ALL_ERROR_CODES].sort());
     expect(Object.keys(EXPECTED).sort()).toEqual([...ALL_ERROR_CODES].sort());
   });

@@ -114,6 +114,12 @@ export interface SubtitlePreviewCancelResult {
 export interface SubtitlePreviewConsumption {
   readonly media: MediaInfo;
   readonly tracks: readonly SubtitleTrackPreview[];
+  /**
+   * D-348: the account the probe ran under (`null` = anonymous). The enqueue
+   * path reuses `media` only when the task is bound to the SAME account;
+   * otherwise the queue probes again under its own lease.
+   */
+  readonly profileId: string | null;
 }
 
 export type SubtitlePreviewConsumeResult =

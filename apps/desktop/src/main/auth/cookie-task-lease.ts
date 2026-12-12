@@ -5,7 +5,7 @@
  * 原文：`read cookies from and dump cookie jar in`），结束时会把 cookie jar 回写。
  * 多个并发任务共用同一个可写文件，等于让彼此覆盖对方的会话。
  *
- * 生命周期：acquire（解密 → 按 host 过滤 → 物化）→ 使用 → release。应用崩溃后
+ * 生命周期：acquire（解密 → 按站点过滤 → 物化）→ 使用 → release。应用崩溃后
  * 启动阶段 `sweep()` 清理残留；**不进回收站**（D-341 的受控例外，回收站会延长
  * 明文凭据的可恢复时间）。
  *
@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import {
   AUTH_COOKIE_FILE_NAME, AUTH_ID_RE, AUTH_MAX_LEASE_REMOVALS, type AuthCode,
 } from './auth-constants.js';
-import { filterByHost, serializeNetscape, type ParsedCookie } from './cookie-parse.js';
+import { filterBySite, serializeNetscape, type ParsedCookie } from './cookie-parse.js';
 import { isCredentialUsable } from './validation.js';
 import type { AuthValidationStatus } from './auth-constants.js';
 
@@ -207,8 +207,9 @@ export function createCookieTaskLease(deps: {
       if (!isCredentialUsable(read.value.profile.validationStatus)) {
         return { ok: false, code: 'AUTH_CREDENTIAL_EXPIRED' };
       }
-      // 只带得着这个 host 的 Cookie：工作副本不是整份 Profile。
-      const cookies = filterByHost(read.value.cookies, input.host);
+      // D-348: the copy carries this SITE's cookies (parent / child hosts of the
+      // download URL included), never another site's — see `cookieBelongsToSite`.
+      const cookies = filterBySite(read.value.cookies, input.host);
       if (cookies.length === 0) return { ok: false, code: 'AUTH_NO_COOKIES_FOR_HOST' };
 
       const leaseId = deps.newId();

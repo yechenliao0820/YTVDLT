@@ -19,9 +19,9 @@ import type {
 } from '@ytvdlt/shared';
 
 describe('A-INF-01 shared contract · ErrorCode', () => {
-  it('exports the M1 17 codes plus the A2 append-only additions, no duplicates', () => {
-    expect(shared.ALL_ERROR_CODES).toHaveLength(20);
-    expect(new Set(shared.ALL_ERROR_CODES).size).toBe(20);
+  it('exports the M1 17 codes plus the append-only additions, no duplicates', () => {
+    expect(shared.ALL_ERROR_CODES).toHaveLength(25);
+    expect(new Set(shared.ALL_ERROR_CODES).size).toBe(25);
   });
 
   it('contains the exact §6.7 enumeration in frozen order, then the appended codes', () => {
@@ -33,6 +33,8 @@ describe('A-INF-01 shared contract · ErrorCode', () => {
       'EJS_FAILED', 'ARTIFACT_INCOMPLETE', 'CUSTOM_COMMAND_REJECTED', 'UNKNOWN',
       // A2 (D-343) · append-only: the first 17 keep their order and their ids.
       'AUTH_PROFILE_MISSING', 'AUTH_CREDENTIAL_UNAVAILABLE', 'AUTH_COOKIE_FILE_UNAVAILABLE',
+      // D-348 · append-only: the engine's own verdict about a signed-in download.
+      'AUTH_REQUIRED', 'MEMBERSHIP_REQUIRED', 'CONTENT_UNAVAILABLE', 'NO_FORMATS', 'SITE_UNAVAILABLE',
     ]);
   });
 

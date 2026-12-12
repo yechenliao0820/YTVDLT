@@ -5,7 +5,8 @@
  *   - 注册表与 yt-dlp Extractor 列表完全分离（这里没有任何 Extractor 概念）；
  *   - `allowedNavigationOrigins`（登录过程可跳转）≠ `cookieOrigins`（可导出 Cookie），
  *     身份提供商域名出现在前者里，绝不意味着它出现在后者里；
- *   - 出厂注册表为空——本阶段没有接入任何真实网站。
+ *   - 出厂注册表（D-348 起）恰好是实测过的三个站，且身份提供商 / 验证码域名
+ *     永不进入 `cookieOrigins`。
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -49,13 +50,42 @@ function invalid(provider: unknown): void {
   throw new Error('expected the registry to refuse this provider');
 }
 
-describe('auth provider registry · 出厂状态', () => {
-  it('ships NO real website — an unverified site must never be claimed', () => {
-    expect(AUTH_PROVIDERS).toHaveLength(0);
+describe('auth provider registry · 出厂状态（D-348）', () => {
+  it('ships exactly the three sites whose login page was opened and recorded', () => {
     const registry = createAuthProviderRegistry(AUTH_PROVIDERS);
-    expect(registry.list()).toEqual([]);
-    expect(registry.listEmbeddable()).toEqual([]);
-    expect(registry.get('youtube')).toBeNull();
+    expect(registry.list().map((provider) => provider.providerId).sort())
+      .toEqual(['bilibili', 'vimeo', 'youtube']);
+    expect(registry.listEmbeddable().map((provider) => provider.providerId).sort())
+      .toEqual(['bilibili', 'vimeo', 'youtube']);
+    // An unregistered site is still refused, however famous it is.
+    expect(registry.get('example')).toBeNull();
+  });
+
+  it('never lets an identity provider or a captcha host become a cookie origin', () => {
+    const registry = createAuthProviderRegistry(AUTH_PROVIDERS);
+    const youtube = registry.get('youtube');
+    expect(youtube?.allowedNavigationOrigins).toContain('https://accounts.google.com');
+    expect(youtube?.cookieOrigins).not.toContain('https://accounts.google.com');
+    expect(youtube?.cookieOrigins).not.toContain('https://accounts.youtube.com');
+    const vimeo = registry.get('vimeo');
+    expect(vimeo?.allowedNavigationOrigins).toContain('https://newassets.hcaptcha.com');
+    expect(vimeo?.cookieOrigins).not.toContain('https://newassets.hcaptcha.com');
+    const bilibili = registry.get('bilibili');
+    expect(bilibili?.allowedNavigationOrigins).toContain('https://s1.hdslb.com');
+    expect(bilibili?.cookieOrigins).not.toContain('https://s1.hdslb.com');
+  });
+
+  it('opens each site at the entry that was verified, and claims no verified account', () => {
+    const registry = createAuthProviderRegistry(AUTH_PROVIDERS);
+    expect(registry.get('vimeo')?.loginUrl).toBe('https://vimeo.com/log_in');
+    expect(registry.get('bilibili')?.loginUrl).toBe('https://passport.bilibili.com/login');
+    expect(registry.get('youtube')?.loginUrl).toBe('https://www.youtube.com/signin');
+    // None of the three has an authenticated-only endpoint that answers
+    // 401/403 when logged out, so a status probe could only invent a verdict.
+    for (const provider of registry.list()) {
+      expect(provider.validationStrategy).toBe('none');
+      expect(provider.validationUrl).toBeUndefined();
+    }
   });
 });
 

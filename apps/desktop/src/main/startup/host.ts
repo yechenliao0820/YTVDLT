@@ -69,7 +69,8 @@ import { createAuthService } from '../auth/auth-service.js';
 import { createCookieResolver } from '../auth/cookie-resolver.js';
 import { createCookieTaskLease } from '../auth/cookie-task-lease.js';
 import {
-  createIntakeAuth, createPrecheckAuth, createQueueAuthLease,
+  createIntakeAuth, createPrecheckAuth, createQueueAuthLease, runWithPrecheckAuth,
+  type PrecheckAuthPort,
 } from '../auth/auth-runtime.js';
 import { createAuthWorkIo } from '../adapters/auth-work-io.js';
 import { createElectronAuthSessionPort } from '../adapters/electron-auth-session.js';
@@ -261,12 +262,22 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
      * contract stays five methods) and keeps the resulting `MediaInfo` in the
      * ticket cache, which is what lets the enqueue path skip the queue's own
      * probe later.
+     *
+     * D-348: the probe runs under the account this URL resolves to — the same
+     * resolver the pre-check and the download use — so a members-only video's
+     * format list is the account's, not an anonymous one. The auth runtime is
+     * assembled further down (it needs the vault), so a holder breaks the
+     * cycle, exactly like the updaters below; a preview can only be requested
+     * after assembly, so the holder is always filled by then.
      */
+    let precheckAuth: PrecheckAuthPort | undefined;
     const subtitlePreview = createSubtitlePreviewService({
-      probe: (url: string) => engine.probe(url, {
+      probe: (url: string, cookiesFile?: string) => engine.probe(url, {
         jsRuntimePath: join(runtimeDir, 'node.exe'),
         noPlaylist: true,
+        ...(cookiesFile === undefined ? {} : { cookiesFile }),
       }),
+      withAuth: (url, run) => runWithPrecheckAuth(precheckAuth, url, run),
       clock: ports.clock,
       newId: () => randomUUID(),
       logger,
@@ -414,10 +425,9 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       newId: () => randomUUID(),
     };
 
-    // A3 (D-346): in-app sign-in. The registry ships EMPTY — no site has a
-    // verified embedded login yet — so this wiring exists but can never open a
-    // window until a provider is registered. Both Electron adapters are created
-    // HERE, keeping every `auth/` module free of `import 'electron'`.
+    // A3 (D-346): in-app sign-in. The registry (D-348) ships Vimeo / Bilibili /
+    // YouTube, so this wiring can really open a window. Both Electron adapters
+    // are created HERE, keeping every `auth/` module free of `import 'electron'`.
     const authLogin = createAuthLoginService({
       registry: createAuthProviderRegistry(AUTH_PROVIDERS),
       auth: authService,
@@ -426,6 +436,10 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       nowIso: () => ports.clock.nowIso(),
       nowEpochSec: () => Math.floor(ports.clock.nowEpochMs() / 1000),
     });
+    // D-348: ONE pre-check auth port for the pre-check gate AND both preview
+    // probes — "which account" is answered by the same resolver everywhere.
+    const precheckAuthPort = createPrecheckAuth(authRuntime);
+    precheckAuth = precheckAuthPort;
 
     const host = await createM5Host({
       ports,
@@ -509,7 +523,7 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       // A2 (D-343): the three credential seams, all over the same resolver + lease.
       authLease: createQueueAuthLease(authRuntime),
       resolveAuth: createIntakeAuth(authRuntime),
-      precheckAuth: createPrecheckAuth(authRuntime),
+      precheckAuth: precheckAuthPort,
     });
     refs.hostRef = host;
     refs.configRef = host.m4.task.config;

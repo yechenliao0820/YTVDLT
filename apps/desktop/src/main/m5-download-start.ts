@@ -197,8 +197,12 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
           ? { audioFormat: rawAudioFormat as AudioFormatChoice } : {}),
         ...(subtitlePatch === undefined ? {} : { subtitlePatch }),
         // Requirement 13 (phase 2): the already-probed MediaInfo travels with the
-        // enqueue, so TaskQueue does NOT probe a second time.
-        ...(consumption === null ? {} : { mediaInfo: consumption.media }),
+        // enqueue, so TaskQueue does NOT probe a second time — but only when the
+        // account it was probed under is still the one this task binds to (D-348).
+        ...(consumption === null ? {} : {
+          mediaInfo: consumption.media,
+          mediaInfoProfileId: consumption.profileId,
+        }),
       });
     } catch (error) {
       // D-279: both root-expansion refusals answer in the same stable shape —
