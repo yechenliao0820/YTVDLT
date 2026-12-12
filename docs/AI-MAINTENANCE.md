@@ -650,6 +650,8 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 63. **Electron 的 Cookie 与导航事件都有「看起来一样、语义不同」的坑**（D-346）：① `Cookie.domain` 文档写明「会归一化成前置点」，所以**有没有前导点不能用来区分 host-only 与 domain Cookie**——只认 `hostOnly` 字段；该字段缺席时按 host-only 处理（收窄导出范围，fail-closed）。② `CookiesGetFilter.domain` 的语义是「匹配该域名**或其子域**」，用它做导出过滤会把子域 Cookie 一起捞出来；导出过滤一律用 `cookieAppliesToHost`（域边界 + 两标签下限）。③ `will-navigate` / `will-redirect` / `will-frame-navigate` 在 Electron 45 的**第一个参数就是带 `url` 的事件对象**（`Event<…EventParams>`），位置参数已 `@deprecated`——照抄主窗口的旧写法会拿到过期签名。④ 探测这类**手工带 `Cookie` 头**的请求绝不能跟随重定向：`fetchFollowingRedirects` 每一跳都会重发 `init.headers`，只有把 `policy.allow` 钉在**那一个 URL** 上，Cookie 才到不了第二个来源。
 
+64. **「yt-dlp 有 Extractor」不等于「可以接入登录」**（D-347）：Extractor 目录只回答「引擎能不能识别这个站」，**能不能在应用内登录是站点条款问题**。评估候选站点先查官方条款——自动化访问、下载、绕过安全 / DRM / 访问限制、账号凭据不得共享、不得在第三方应用复用密码——任何一条成立就**不接入**，不找技术绕法。Google 的 OAuth 2.0 政策明确不允许嵌入式 User-Agent（`disallowed_useragent`），所以「用 Google 账号登录」类站点在结构上就不该做嵌入式登录。逐站结论与所依据的条款原文写进 `DECISIONS.md`，不要只留在对话里；注册表保持为空时，UI 必须如实显示「还没有任何网站通过核对」。
+
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 
 ---
@@ -687,6 +689,7 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 | **任务实际使用的凭据来源仍未在队列展示**（A2 只落数据层）：设置页「账号与认证」已显示**每个账号**的来源（手动导入 / 应用内登录，D-346），但队列卡片与详情页仍不显示**这条任务**用的是哪个 Profile 或 Legacy | `packages/shared/src/task.ts::TaskRecord.auth`、`apps/desktop/src/main/m5-contracts.ts`（DTO 投影）、`packages/ui/src/pages/queue/`；口径见 D-343「未覆盖」⑤ |
 | **A3 未接入任何真实网站**：出厂 `AUTH_PROVIDERS` 为空，登录窗口 / 独立分区 / 验证探测整条链路只有 mock 与单测覆盖；Vimeo / YouTube / Bilibili 仍只是候选，不得声称支持应用内登录 | `apps/desktop/src/main/auth/auth-provider-registry.ts`、`adapters/electron-auth-session.ts`、`adapters/auth-validation-probe.ts`；口径见 D-346「未覆盖」① |
 | **A3 未做真机验证**（铁律 9）：登录窗口、`persist:` 分区、`clearStorageData` / `clearCache` / `flushStore`、探测请求都没有在打包版跑过一次；探测走 Node 栈、不走系统代理，需要代理的站点会得到 `site-unavailable` | 同上；口径见 D-346「未覆盖」②⑤ |
+| **A4 候选站点均未接入**（D-347）：Vimeo / YouTube / Bilibili 逐站核对**官方条款**后均不启用应用内登录（YouTube ToS 禁止自动化访问、下载与绕过安全功能，且 Google OAuth 政策禁止嵌入式 User-Agent；Vimeo ToS §5.4 禁止自动化访问与绕过安全 / DRM / 访问限制、§3 禁止共享凭据；哔哩哔哩协议 1.3「唯一合法方式」、4.3.15 禁止未经书面许可的自动化获取、6.5 禁止私自转载与提供观看服务）。**手动导入对某站是否有效未实测**（需要真实账号，本轮不使用） | `apps/desktop/src/main/auth/auth-provider-registry.ts`（`AUTH_PROVIDERS` 仍为空）；条款原文与逐站结论见 D-347 |
 
 > 这张表会随开发推进变短。**完成一项就删一行**，不要留着写「已做」——那是本手册最容易腐烂的地方。
 >
