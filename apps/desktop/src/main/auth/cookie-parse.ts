@@ -7,6 +7,7 @@
  * 畸形数据整批拒绝，不做「尽力解析」——一个坏字段足以让后续的域名授权判断失真。
  */
 import { AUTH_LIMITS, type AuthCode } from './auth-constants.js';
+import { isPublicSuffix } from '@ytvdlt/core';
 
 export interface ParsedCookie {
   /** 归一化域名：小写、无前导点。 */
@@ -209,14 +210,21 @@ export function serializeNetscape(cookies: readonly ParsedCookie[]): string {
  * substring test: `example.com` must not match `notexample.com`.
  *
  * Both sides must already be normalized (lower-case, no leading / trailing
- * dot). The subdomain branch additionally requires the domain to have at
- * least two labels — a single-label domain such as `com` would otherwise
- * authorize EVERY site under it, which is exactly the "one site's cookies
- * reach every site" failure the whole feature exists to prevent. (A cookie
- * file may legitimately carry `.com`; it simply never authorizes anything.)
+ * dot). Two floor rules keep one site's cookies from reaching another's:
+ *
+ *   1. **single-label domains never authorize anything** — `com` would
+ *      otherwise cover EVERY site under it. (A cookie file may legitimately
+ *      carry `.com`; it simply never authorizes anything.)
+ *   2. **public suffixes never authorize anything** (D-349) — `co.uk`,
+ *      `com.cn` and `github.io` all have two or more labels, so rule 1 never
+ *      caught them, yet parties register independently beneath them. The list
+ *      itself lives in `@ytvdlt/core` (`isPublicSuffix`); this module is
+ *      user-supplied input's first consumer, and the resolver + task lease both
+ *      funnel through here, so the three boundaries share one predicate.
  */
 export function domainAuthorizesHost(domain: string, host: string): boolean {
   if (domain === '' || host === '') return false;
+  if (isPublicSuffix(domain)) return false;
   if (host === domain) return true;
   return domain.includes('.') && host.endsWith(`.${domain}`);
 }
@@ -226,9 +234,12 @@ export function domainAuthorizesHost(domain: string, host: string): boolean {
  *
  * A host-only cookie (Netscape domain field WITHOUT a leading dot) only ever
  * applies to its exact host; a domain cookie also covers subdomains — subject
- * to the same two-label floor as `domainAuthorizesHost`.
+ * to the same floors as `domainAuthorizesHost`, including D-349's public-suffix
+ * rejection: a cookie whose domain IS a public suffix applies nowhere, not even
+ * to that literal name (nothing legitimate can be served from `co.uk` itself).
  */
 export function cookieAppliesToHost(cookie: ParsedCookie, host: string): boolean {
+  if (isPublicSuffix(cookie.domain)) return false;
   if (host === cookie.domain) return true;
   return !cookie.hostOnly && domainAuthorizesHost(cookie.domain, host);
 }

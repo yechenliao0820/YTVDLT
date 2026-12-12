@@ -60,3 +60,6 @@ export * from './star-prompt/index.js';
 // D-241 (append-only): the one "is this error just a missing file?" classifier
 // shared by every store that reads a file before overwriting it.
 export * from './fs-errors.js';
+// D-349 (append-only): the vendored Public Suffix List predicate. Pure, offline,
+// no `node:*` — the JSON snapshot is inlined by the bundler.
+export * from './net/public-suffix.js';

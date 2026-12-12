@@ -282,14 +282,20 @@ the engine and the site itself.
 **The limits, stated plainly.** The real-account sign-in path has **not** been exercised on
 a packaged build yet (that needs your own account, and this project does not test with
 someone else's credentials); if Google refuses embedded sign-in, use manual import for
-YouTube — the capability is not closed because of it. Per-site evidence, origin lists and
-what remains unverified are in `docs/DECISIONS.md` D-348.
+YouTube — the capability is not closed because of it. **"Cancel" means abandoning this
+sign-in**: closing the window also clears that site's session partition, so the next
+attempt starts from the password prompt (a profile already saved in the vault is untouched
+and keeps working).
+Per-site evidence, origin lists and what remains unverified are in `docs/DECISIONS.md` D-348.
 
 **How an account is used.** One profile per site. A download URL is resolved to a
 profile once, before it is queued, and the pre-check and the download then use that
 same account. So do the format-list, subtitle and playlist previews — a file list probed
 under one account is never reused by a download bound to another (a changed account means
-a fresh probe). Every task gets its **own** short-lived working copy of the cookies
+a fresh probe); **playlists are strictest: confirming a preview after switching accounts is
+refused as a whole batch and asks you to preview again**, rather than downloading the list
+you saw with somebody else's credentials. Every task gets its **own** short-lived working copy
+of the cookies
 under `<dataDir>/auth-work/`, carrying the cookies of the **site** being downloaded
 (parent and child hosts count as one site, so a `player.vimeo.com` link still gets the
 `vimeo.com` login cookie) and deleted when the task ends (direct unlink, never the
@@ -313,6 +319,12 @@ offers manual import and **no** workaround); and anything that would circumvent 
 paywalls, memberships, captchas, anti-bot defences, geo- or age restrictions, or generate
 something like a PO Token. When a site refuses a request, the app stops and reports it —
 no retry under another account, no silent fall back to anonymous, no technical workaround.
+
+**Cookies only ever apply to one site.** The rule is the registrable-domain boundary, not a
+substring test: `example.com` never reaches `notexample.com`, and **public suffixes** —
+`co.uk`, `com.cn`, `github.io`, names under which unrelated parties register — can never act
+as an account's authorized domain. A cookie file that carries one covers nothing at all,
+even if it is imported (D-349).
 
 **Failures are told apart.** Expired sign-in, an account without access to that resource,
 an unavailable video, no downloadable format, and a temporarily broken site are five

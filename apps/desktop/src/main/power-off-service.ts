@@ -19,6 +19,14 @@
  *      app — issues `shutdown /a`. `shutdown /a` is only ever sent for a
  *      countdown THIS process started (`issued`), so a pending shutdown the
  *      user scheduled elsewhere is never touched.
+ *   5. **D-350: "started" is not "scheduled".** `spawn()` succeeding only proves
+ *      `shutdown.exe` ran; the OS can still refuse the request — most commonly
+ *      exit 1190, "a system shutdown has already been scheduled", exactly when
+ *      the user (or another tool) already owns a pending shutdown. Ownership is
+ *      therefore claimed only after the child exits with code 0, and the
+ *      countdown is painted only then. A refused or unconfirmed `/s` leaves
+ *      `issued` false, so the later `/a` (disarm / new task / quit) is never
+ *      sent — otherwise this app would silently cancel somebody else's shutdown.
  *
  * Everything external is injected (spawn / clock / scheduler) so the unit
  * tests never call `shutdown.exe` at all.
@@ -63,6 +71,8 @@ export interface PowerOffQueue {
 /** The narrow child surface a spawn must return (fakes stay trivial). */
 export interface PowerOffChild {
   once?(event: 'error', listener: (error: unknown) => void): void;
+  /** D-350: `shutdown.exe`'s exit code is the only proof the OS accepted a request. */
+  once?(event: 'exit', listener: (code: number | null) => void): void;
   unref?(): void;
 }
 
@@ -117,6 +127,15 @@ function defaultSchedule(fn: () => void, delayMs: number): () => void {
   return () => { clearTimeout(handle); };
 }
 
+/**
+ * D-350: how long to wait for `shutdown.exe` to exit before giving up on
+ * claiming ownership. The real binary exits within milliseconds; a child that
+ * never reports is treated as "we cannot prove we scheduled it", which is the
+ * safe direction — the cost is that a shutdown we may have scheduled is not
+ * cancelled, never that somebody else's shutdown is.
+ */
+const SCHEDULE_CONFIRM_TIMEOUT_MS = 2_000;
+
 export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffService {
   const queue = deps.queue;
   const now = deps.now ?? ((): number => Date.now());
@@ -140,6 +159,15 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
   let reason: PowerOffReason = '';
   let cancelTimer: (() => void) | null = null;
   let disposed = false;
+  /**
+   * D-350: a `/s` was spawned and we are waiting for the exit code. Until it
+   * says 0, this process does NOT own the pending shutdown.
+   */
+  let scheduling = false;
+  /** The user (or quit) asked to stand down while `scheduling` was in flight. */
+  let cancelWanted = false;
+  let cancelReason: PowerOffReason = 'user';
+  let settleTimer: (() => void) | null = null;
 
   function status(): PowerOffStatus {
     const secondsLeft = phase === 'counting'
@@ -173,11 +201,23 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
    * Spawn `shutdown.exe` directly. NEVER throws and never reports to the UI:
    * exit code 1116 ("no shutdown pending" for `/a`) and a missing binary are
    * both normal outcomes that must not turn into an IPC error.
+   *
+   * D-350: `true` only means "the process started". When `onExit` is given it
+   * receives the exit code (or `null` for a spawn error / unknown outcome), and
+   * that callback — not this return value — decides whether the OS accepted the
+   * request.
    */
-  function fire(args: readonly string[]): boolean {
+  function fire(args: readonly string[], onExit?: (code: number | null) => void): boolean {
     try {
       const child = spawn('shutdown', args, { windowsHide: true, stdio: 'ignore', detached: true });
-      child.once?.('error', () => undefined);
+      if (onExit !== undefined) {
+        // A child that could not start never produces an exit code; `spawn`
+        // reports it asynchronously, so the same callback closes both paths.
+        child.once?.('error', () => onExit(null));
+        child.once?.('exit', (code) => onExit(code));
+      } else {
+        child.once?.('error', () => undefined);
+      }
       child.unref?.();
       return true;
     } catch {
@@ -205,19 +245,21 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
   }
 
   function startCountdown(): void {
-    phase = 'counting';
+    // D-350: nothing is painted here. The countdown exists only after the OS
+    // confirms it accepted OUR `/s` (see `settleSchedule`).
+    phase = 'idle';
     reason = '';
-    deadline = now() + countdownSeconds * 1000;
-    const ok = fire([
-      '/s',
-      '/t',
-      String(countdownSeconds),
-      '/c',
-      shutdownComment(countdownSeconds),
-    ]);
-    if (!ok) {
-      // The OS refused to schedule anything: report honestly instead of
+    cancelWanted = false;
+    cancelReason = 'user';
+    scheduling = true;
+    const started = fire(
+      ['/s', '/t', String(countdownSeconds), '/c', shutdownComment(countdownSeconds)],
+      (code) => { settleSchedule(code); },
+    );
+    if (!started) {
+      // The OS refused to even run the command: report honestly instead of
       // painting a countdown that will never fire.
+      scheduling = false;
       phase = 'canceled';
       reason = 'unavailable';
       armed = false;
@@ -225,7 +267,48 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
       deps.logger?.warn('power-off', 'shutdown could not be spawned', {});
       return;
     }
+    // A child that never reports must not be mistaken for one that was accepted.
+    if (scheduling) {
+      settleTimer = schedule(() => { settleSchedule(null); }, SCHEDULE_CONFIRM_TIMEOUT_MS);
+    }
+  }
+
+  /**
+   * D-350: the OS's answer to our `/s`. Only `code === 0` means "this pending
+   * shutdown is ours"; anything else (1190 = one is already scheduled, 5 =
+   * access denied, `null` = unknown) means we must not claim it, and — the point
+   * of the whole gate — must never send `/a` later.
+   */
+  function settleSchedule(code: number | null): void {
+    if (!scheduling) return;
+    scheduling = false;
+    if (settleTimer !== null) {
+      settleTimer();
+      settleTimer = null;
+    }
+    if (code !== 0) {
+      issued = false;
+      armed = false;
+      phase = 'canceled';
+      reason = 'unavailable';
+      deps.logger?.warn('power-off', 'shutdown was not scheduled', { code: code ?? 'unknown' });
+      return;
+    }
     issued = true;
+    if (cancelWanted) {
+      // The user gave up while we were confirming: now that we own it, cancel
+      // OUR shutdown (and only ours).
+      fire(['/a']);
+      issued = false;
+      armed = false;
+      phase = 'canceled';
+      reason = cancelReason;
+      return;
+    }
+    phase = 'counting';
+    // The OS starts its timer when it accepts the request, so the deadline is
+    // measured from here — not from the (unconfirmed) moment we spawned.
+    deadline = now() + countdownSeconds * 1000;
     cancelTimer = schedule(tick, 1000);
     deps.logger?.info('power-off', 'countdown started', { seconds: countdownSeconds });
   }
@@ -250,6 +333,16 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
    */
   function evaluate(): void {
     if (disposed || !armed) return;
+    if (scheduling) {
+      // D-350: the `/s` is not confirmed yet. A task arriving now means the
+      // queue is busy again — record the cancellation so `settleSchedule`
+      // aborts our own shutdown the moment the OS confirms it.
+      if (!queueIdle()) {
+        cancelWanted = true;
+        cancelReason = 'new-task';
+      }
+      return;
+    }
     if (phase === 'counting') {
       // A new task arriving during the countdown cancels the pending
       // shutdown: the user asked for "when the queue finishes", and it no
@@ -287,6 +380,12 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
   function abortOnQuit(): void {
     disposed = true;
     stopTimer();
+    // D-350: a `/s` still being confirmed cannot be aborted yet — remember the
+    // intent, and `settleSchedule` sends `/a` the moment the OS accepts it.
+    if (scheduling) {
+      cancelWanted = true;
+      cancelReason = 'quit';
+    }
     // The user is closing the app; leaving a pending `shutdown /s` behind
     // would power the machine off minutes after the window disappeared.
     if (issued) {
@@ -327,6 +426,15 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
     },
 
     disarm(): PowerOffStatus {
+      if (scheduling) {
+        // D-350: ownership is undecided. Stand down now and let the confirmation
+        // decide whether an `/a` has to follow (only if it turns out to be ours).
+        armed = false;
+        reason = 'user';
+        cancelWanted = true;
+        cancelReason = 'user';
+        return status();
+      }
       if (phase === 'counting' || issued) {
         cancelCountdown('user');
       } else {

@@ -41,7 +41,9 @@ function info(count: number, options: {
 }
 
 function entry(playlist: PlaylistInfo, id = 'preview-ticket-0001'): PlaylistPreviewEntry {
-  return { id, urlKey: URL_A, playlist, createdAtMs: 1_000, expiresAtMs: 301_000 };
+  return {
+    id, urlKey: URL_A, playlist, profileId: null, createdAtMs: 1_000, expiresAtMs: 301_000,
+  };
 }
 
 function svc(options: {
@@ -49,6 +51,7 @@ function svc(options: {
   now?: () => number;
   id?: () => string;
   maxItems?: number;
+  profileOf?: (url: string) => Promise<{ ok: true; profileId: string | null } | { ok: false }>;
 } = {}) {
   let seq = 0;
   const probes: string[] = [];
@@ -57,6 +60,7 @@ function svc(options: {
     clock: { nowEpochMs: options.now ?? (() => 1_000) },
     newId: options.id ?? (() => `preview-ticket-${String(++seq).padStart(4, '0')}`),
     ...(options.maxItems === undefined ? {} : { maxItems: options.maxItems }),
+    ...(options.profileOf === undefined ? {} : { profileOf: options.profileOf }),
   });
   return { service, probes };
 }
@@ -168,11 +172,41 @@ describe('PlaylistPreviewService · errors and ticket lifecycle', () => {
     });
     const a = service.preview(URL_A);
     const b = service.preview(URL_A);
+    // D-349: the in-flight key now includes the account, so it is computed after
+    // one microtask; the probe itself is still started only once.
+    await new Promise((resolve) => { setImmediate(resolve); });
     expect(calls).toBe(1);
     resolvers[0]?.(info(3));
     const [ra, rb] = await Promise.all([a, b]);
     expect(ra.ok).toBe(true);
     expect(rb.ok).toBe(true);
+  });
+
+  it('D-349: one URL previewed under TWO accounts never shares a probe', async () => {
+    const resolvers: Array<(value: PlaylistInfo) => void> = [];
+    let calls = 0;
+    let currentProfile: string | null = 'profile-a';
+    const { service } = svc({
+      probe: () => {
+        calls += 1;
+        return new Promise<PlaylistInfo>((resolve) => { resolvers.push(resolve); });
+      },
+      profileOf: async () => ({ ok: true, profileId: currentProfile }),
+    });
+
+    const underA = service.preview(URL_A);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    currentProfile = 'profile-b';
+    const underB = service.preview(URL_A);
+    await new Promise((resolve) => { setImmediate(resolve); });
+
+    // Two accounts = two probes; the second caller must not be handed A's list.
+    expect(calls).toBe(2);
+    resolvers[0]?.(info(3));
+    resolvers[1]?.(info(5));
+    const [first, second] = await Promise.all([underA, underB]);
+    expect(first.ok && first.fetchedCount).toBe(3);
+    expect(second.ok && second.fetchedCount).toBe(5);
   });
 
   it('consume is URL-bound, single-use and does not burn on mismatch', async () => {

@@ -74,9 +74,46 @@ function makeSpawn() {
   const calls: { command: string; args: readonly string[]; options: Record<string, unknown> }[] = [];
   const spawn = (command: string, args: readonly string[], options: Record<string, unknown>): PowerOffChild => {
     calls.push({ command, args: [...args], options });
-    return { once: () => undefined, unref: () => undefined };
+    return {
+      // D-350: the OS answers within milliseconds, so the double answers
+      // synchronously (code 0 = "accepted"). Until that confirmation arrives no
+      // countdown exists, which is exactly what the production path relies on.
+      once(event: string, listener: (value: never) => void) {
+        if (event === 'exit') (listener as unknown as (code: number) => void)(0);
+      },
+      unref: () => undefined,
+    };
   };
   return { calls, spawn };
+}
+
+/**
+ * D-350 · a spawn whose exit code the test decides. `exit()` must be called for
+ * any `/s` the test wants acknowledged; not calling it models a child that
+ * never reports.
+ */
+function makeDeferredSpawn() {
+  const calls: { command: string; args: readonly string[]; options: Record<string, unknown> }[] = [];
+  let pending: ((code: number | null) => void) | null = null;
+  const spawn = (command: string, args: readonly string[], options: Record<string, unknown>): PowerOffChild => {
+    calls.push({ command, args: [...args], options });
+    return {
+      once(event: string, listener: (value: never) => void) {
+        if (event === 'exit') pending = listener as unknown as (code: number | null) => void;
+      },
+      unref: () => undefined,
+    };
+  };
+  return {
+    calls,
+    spawn,
+    exit(code: number | null): void {
+      const listener = pending;
+      pending = null;
+      listener?.(code);
+    },
+    pendingExit: (): boolean => pending !== null,
+  };
 }
 
 function boot(options: {
@@ -97,8 +134,28 @@ function boot(options: {
   return { queue, clock, spawns: spawner.calls, service };
 }
 
+/** Same wiring, but the OS answer is driven by the test (D-350). */
+function bootDeferred(options: {
+  records?: readonly { id: string; state: string }[];
+} = {}) {
+  const queue = makeQueue(options.records ?? []);
+  const clock = makeClock();
+  const spawner = makeDeferredSpawn();
+  const service = createPowerOffService({
+    supported: true,
+    queue: queue as unknown as PowerOffQueue,
+    spawn: spawner.spawn,
+    now: clock.now,
+    schedule: clock.schedule,
+  });
+  return { queue, clock, spawns: spawner.calls, service, exit: spawner.exit };
+}
+
 const shutdownCalls = (calls: readonly { command: string }[]): number =>
   calls.filter((call) => call.command === 'shutdown').length;
+
+const aborts = (calls: readonly { args: readonly string[] }[]): number =>
+  calls.filter((call) => call.args[0] === '/a').length;
 
 describe('D-324 · power-off service · arming rules', () => {
   it('空队列勾选后等到天亮也不关机（必须见过至少一个活跃任务）', () => {
@@ -240,5 +297,88 @@ describe('D-324 · power-off service · cancel rules', () => {
     queue.add('t2');
     queue.move('t2', 'Running', 'Completed');
     expect(shutdownCalls(spawns)).toBe(2);
+  });
+});
+
+/**
+ * D-350 · `spawn` 成功 ≠ OS 已排定关机。
+ *
+ * Windows 在「已经有一次关机在排队」时会让 `shutdown /s` 以 **1190** 退出，
+ * 而进程本身照样被拉起来——只看 spawn 是否成功，就会把别人的关机计划当成自己的：
+ * 界面画着倒计时，用户取消/退出时那条 `shutdown /a` 取消的却是**他自己**排的那次。
+ * 这组用例钉住「先确认、后认领」：exit 0 才算我们的，其余一律不认领、不发 /a。
+ */
+describe('D-350 · 关机所有权以 exit code 为准，不以 spawn 成功为准', () => {
+  it('OS 拒绝（例如已有另一个关机计划）→ 不画倒计时，且之后永不发 /a', () => {
+    const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    // 命令发出去了，但还没有确认：此时不该有倒计时。
+    expect(spawns).toHaveLength(1);
+    expect(service.status()).toMatchObject({ phase: 'idle', armed: true, secondsLeft: 0 });
+
+    exit(1190);
+    expect(service.status()).toMatchObject({ phase: 'canceled', armed: false, reason: 'unavailable' });
+
+    // 关键断言：用户随后取消 / 退出，都不得发出 /a——那是别人的关机计划。
+    service.disarm();
+    service.abortOnQuit();
+    expect(aborts(spawns)).toBe(0);
+    expect(shutdownCalls(spawns)).toBe(1);
+  });
+
+  it('子进程始终不回话 → 按「未排定」处理，同样不发 /a', () => {
+    const { service, queue, clock, spawns } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    clock.advance(2_000);
+    expect(service.status()).toMatchObject({ phase: 'canceled', reason: 'unavailable' });
+    service.abortOnQuit();
+    expect(aborts(spawns)).toBe(0);
+  });
+
+  it('确认成功后才开始倒计时，倒计时长度从确认时刻起算', () => {
+    const { service, queue, clock, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm(120);
+    queue.move('t1', 'Running', 'Completed');
+    expect(service.status().phase).toBe('idle');
+    // 1 s into the confirmation window (well inside the 2 s safety timeout).
+    clock.advance(1_000);
+    exit(0);
+    // The OS starts its own timer when it accepts, so the deadline runs from
+    // here — not from the moment the (unconfirmed) command was spawned.
+    expect(service.status()).toMatchObject({ phase: 'counting', secondsLeft: 120 });
+    clock.advance(60_000);
+    expect(service.status().secondsLeft).toBe(60);
+    expect(shutdownCalls(spawns)).toBe(1);
+  });
+
+  it('确认期间用户取消：确认成功后立刻 /a（此时它确实是我们的）', () => {
+    const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    expect(service.disarm().armed).toBe(false);
+    exit(0);
+    expect(aborts(spawns)).toBe(1);
+    expect(service.status()).toMatchObject({ phase: 'canceled', reason: 'user' });
+  });
+
+  it('确认期间有新任务加入：确认成功后 /a，理由是新任务', () => {
+    const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    queue.add('t2');
+    exit(0);
+    expect(aborts(spawns)).toBe(1);
+    expect(service.status()).toMatchObject({ phase: 'canceled', reason: 'new-task' });
+  });
+
+  it('确认期间退出应用：确认成功后 /a，不把关机留给用户', () => {
+    const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    service.abortOnQuit();
+    exit(0);
+    expect(aborts(spawns)).toBe(1);
   });
 });

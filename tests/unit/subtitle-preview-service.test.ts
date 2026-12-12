@@ -195,6 +195,9 @@ describe('subtitle preview service · one probe per URL', () => {
 
     const first = service.preview(WATCH);
     const second = service.preview(WATCH);
+    // D-349: the in-flight key includes the account, so the probe is started one
+    // microtask later; it is still started exactly once.
+    await new Promise((resolve) => { setImmediate(resolve); });
     expect(service.pendingProbes).toBe(1);
     expect(probe).toHaveBeenCalledTimes(1);
 

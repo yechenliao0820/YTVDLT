@@ -261,7 +261,7 @@ export const M3_TEST_FILE_MAP = {
   // D-324 · 命令模板就地编辑 + Windows 队列完成后自动关机。三个新测试文件
   // 各挂同一条真断言（状态仍由 findTestCount 对 vitest 结果计数，任一文件
   // 失败或被跳过，A-D324 就会红）。
-  'power-off-service.test.ts': ['A-D324'],
+  'power-off-service.test.ts': ['A-D324', 'A-D350'],
   'power-off-ipc.test.ts': ['A-D324'],
   'ui-power-off.test.ts': ['A-D324'],
   // D-327 · download-control panel. Two new files: the backend DTO/validation
@@ -290,6 +290,8 @@ export const M3_TEST_FILE_MAP = {
   'auth-login-adapters.test.ts': ['A-D346'],
   // D-348 · 三站接入（Vimeo / Bilibili / YouTube）与认证下载链路。
   'auth-provider-sites.test.ts': ['A-D348'],
+  // D-349 · 公共后缀边界、播放列表票据账号、取消登录清理。
+  'auth-cookie-public-suffix.test.ts': ['A-D349'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */

@@ -9,7 +9,7 @@
  *   start    → 查注册表 → 独立 Session Partition + 受控窗口 → 打开已核对的登录地址
  *   complete → 读该 Partition 的 Cookie → 按 `cookieOrigins` 导出 → 验证策略
  *              → 写 Vault（先密文后元数据）→ 关窗口、**保留 Session**
- *   cancel   → 关窗口，不动凭据
+ *   cancel   → 关窗口 + 清该 Partition（取消 = 放弃这次登录，见 D-349）
  *   logout   → 删凭据 + 清该 Provider 的 Session（退出登录后不留站点会话）
  *
  * 三条硬规则：
@@ -264,6 +264,15 @@ export function createAuthLoginService(deps: {
         return { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' };
       }
       await deps.session.close(active.partition).catch(() => undefined);
+      // D-349: "cancel" means the user ABANDONED this sign-in, so the partition
+      // must not outlive it. The partition is `persist:`, so closing the window
+      // alone leaves the site's (and any identity provider's) cookies on disk
+      // with no profile owning them — on a shared machine the next person who
+      // opens this window would silently continue as the previous user, and a
+      // later `complete` would export somebody else's session as their own.
+      // Clearing keeps "cancel" honest; the vault is untouched (nothing was
+      // saved yet), so an existing profile for this provider still works.
+      await deps.session.clear(active.partition).catch(() => undefined);
       active = null;
       return { ok: true, value: null };
     },

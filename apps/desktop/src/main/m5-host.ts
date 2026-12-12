@@ -313,6 +313,9 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     }),
     ...(precheckAuth === undefined ? {} : {
       withAuth: (url, run) => runWithPrecheckAuth(precheckAuth, url, run),
+      // D-349: account-keyed in-flight de-duplication. Lease-free by design —
+      // this runs on every preview click just to pick a map key.
+      profileOf: (url: string) => precheckAuth.profileIdFor(url),
     }),
     clock: options.ports.clock,
     newId: () => randomUUID(),

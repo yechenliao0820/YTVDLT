@@ -23,6 +23,7 @@ import type {
   PlaylistPreviewEntry, PlaylistPreviewLookup,
 } from '@ytvdlt/core';
 import { normalizePreviewUrl } from './subtitle-preview-service.js';
+import type { ProfileIdLookup } from './auth/auth-runtime.js';
 
 const MAX_TITLE_LENGTH = 200;
 const MAX_ENTRY_TITLE_LENGTH = 200;
@@ -43,6 +44,14 @@ export interface PlaylistPreviewServiceOptions {
     url: string,
     run: (cookiesFile: string | null) => Promise<T>,
   ) => Promise<{ readonly value: T; readonly profileId: string | null }>;
+  /**
+   * D-349: the account this URL resolves to, WITHOUT taking a lease. Used only
+   * to key the in-flight map, so account A's probe is never handed to account
+   * B's request. The authoritative id still comes from `withAuth` (which is
+   * what the ticket records); a disagreement between the two can only happen
+   * if the account changes inside one click, and the later of the two wins.
+   */
+  readonly profileOf?: (url: string) => Promise<ProfileIdLookup>;
   readonly clock: Pick<ClockPort, 'nowEpochMs'>;
   /** Opaque id source; production passes `crypto.randomUUID`. */
   readonly newId: () => string;
@@ -57,6 +66,11 @@ export interface PlaylistPreviewConsumeResult {
   /** Present ONLY on success. Never returned to the renderer. */
   readonly playlist?: PlaylistInfo;
   readonly urlKey?: string;
+  /**
+   * D-349: the account the listing was produced under (`null` = anonymous).
+   * The enqueue refuses when the tasks are about to bind to a different one.
+   */
+  readonly profileId?: string | null;
 }
 
 export interface PlaylistPreviewPortLike {
@@ -150,11 +164,21 @@ export function mapPlaylistProbeError(error: unknown, urlLooksLikePlaylist: bool
   return 'PROBE_FAILED';
 }
 
+/** One probe result plus the account it ran under (D-348 / D-349). */
+interface ProbedPlaylist {
+  readonly value: PlaylistInfo;
+  readonly profileId: string | null;
+}
+
 export class PlaylistPreviewService implements PlaylistPreviewPortLike {
   private readonly cache: PlaylistPreviewCache;
   private readonly options: PlaylistPreviewServiceOptions;
-  /** Two rapid clicks on one URL share a single live probe. */
-  private readonly inflight = new Map<string, Promise<PlaylistInfo>>();
+  /**
+   * Two rapid clicks on one URL share a single live probe — keyed by ACCOUNT as
+   * well as URL since D-349: sharing across accounts would hand account A's
+   * listing to account B.
+   */
+  private readonly inflight = new Map<string, Promise<ProbedPlaylist>>();
 
   constructor(options: PlaylistPreviewServiceOptions) {
     this.options = options;
@@ -172,7 +196,8 @@ export class PlaylistPreviewService implements PlaylistPreviewPortLike {
     const url = normalizePreviewUrl(rawUrl);
     if (url === null) return failedPlaylistPreview('INVALID_URL');
 
-    let probe = this.inflight.get(url);
+    const key = await this.inflightKey(url);
+    let probe = this.inflight.get(key);
     if (probe === undefined) {
       const withAuth = this.options.withAuth;
       probe = (withAuth === undefined
@@ -180,20 +205,33 @@ export class PlaylistPreviewService implements PlaylistPreviewPortLike {
         : withAuth(url, (cookiesFile) => (
           cookiesFile === null ? this.options.probe(url) : this.options.probe(url, cookiesFile)
         )))
-        .then((result) => result.value)
-        .finally(() => { this.inflight.delete(url); });
-      this.inflight.set(url, probe);
+        .finally(() => { this.inflight.delete(key); });
+      this.inflight.set(key, probe);
     }
-    let playlist: PlaylistInfo;
+    let probed: ProbedPlaylist;
     try {
-      playlist = await probe;
+      probed = await probe;
     } catch (error) {
       return failedPlaylistPreview(mapPlaylistProbeError(error, looksLikePlaylistUrl(url)));
     }
-    if (playlist.entries.length === 0) return failedPlaylistPreview('EMPTY_PLAYLIST');
+    if (probed.value.entries.length === 0) return failedPlaylistPreview('EMPTY_PLAYLIST');
 
-    const entry = this.cache.put({ id: this.options.newId(), urlKey: url, playlist });
+    const entry = this.cache.put({
+      id: this.options.newId(),
+      urlKey: url,
+      playlist: probed.value,
+      profileId: probed.profileId,
+    });
     return toPlaylistPreviewDto(entry, this.options.maxItems ?? MAX_PLAYLIST_ITEMS);
+  }
+
+  /** URL + account, so an anonymous probe and an account's probe never collide. */
+  private async inflightKey(url: string): Promise<string> {
+    const profileOf = this.options.profileOf;
+    if (profileOf === undefined) return `anon\u0000${url}`;
+    const resolved = await profileOf(url);
+    if (!resolved.ok) return `unresolved\u0000${url}`;
+    return `profile:${resolved.profileId ?? ''}\u0000${url}`;
   }
 
   async cancel(previewId: string): Promise<boolean> {
@@ -206,7 +244,13 @@ export class PlaylistPreviewService implements PlaylistPreviewPortLike {
     if (url === null) return { ok: false, code: 'INVALID_URL' };
     const found = this.cache.consume(previewId, url);
     if (!found.ok) return { ok: false, code: found.code };
-    return { ok: true, code: '', playlist: found.entry.playlist, urlKey: found.entry.urlKey };
+    return {
+      ok: true,
+      code: '',
+      playlist: found.entry.playlist,
+      urlKey: found.entry.urlKey,
+      profileId: found.entry.profileId,
+    };
   }
 
   /** Diagnostics / shutdown. */
