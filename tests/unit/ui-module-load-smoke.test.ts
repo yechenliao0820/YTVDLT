@@ -85,6 +85,9 @@ const MODULES: string[] = [
   // D-342: the auth panel (账号与认证) loads after the download panel and before
   // the page — same order as index.html; same shared registry. Live-only, so it
   // creates no DOM at load time.
+  // D-346: the in-app sign-in view loads immediately BEFORE the auth panel,
+  // which reads its factory off the shared registry when it installs.
+  'pages/settings/panels/auth-login-view.js',
   'pages/settings/panels/auth-panel.js',
   'pages/settings/settings.js',
   'pages/task-detail/task-detail.js',
@@ -116,6 +119,9 @@ const SETTINGS_PANEL_MODULES: Record<string, string> = {
   'pages/settings/panels/download-panel.js': 'download',
   // D-342: the seventh panel (auth profiles).
   'pages/settings/panels/auth-panel.js': 'auth',
+  // D-346: the auth panel's sign-in view (registry entry, never installed by
+  // settings.js — the panel owns it).
+  'pages/settings/panels/auth-login-view.js': 'authLoginView',
 };
 
 beforeAll(async () => {

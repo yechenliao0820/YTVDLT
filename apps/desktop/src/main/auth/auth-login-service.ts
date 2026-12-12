@@ -1,0 +1,274 @@
+/**
+ * A3 · 应用内登录编排（D-346）。
+ *
+ * 零 `electron` import：窗口 / Session / 探测全部经端口注入（实现分别在
+ * `adapters/electron-auth-session.ts` 与 `adapters/auth-validation-probe.ts`），
+ * 所以整条登录链路可以离线单测。
+ *
+ * 流程（Renderer 只提交 `providerId`）：
+ *   start    → 查注册表 → 独立 Session Partition + 受控窗口 → 打开已核对的登录地址
+ *   complete → 读该 Partition 的 Cookie → 按 `cookieOrigins` 导出 → 验证策略
+ *              → 写 Vault（先密文后元数据）→ 关窗口、**保留 Session**
+ *   cancel   → 关窗口，不动凭据
+ *   logout   → 删凭据 + 清该 Provider 的 Session（退出登录后不留站点会话）
+ *
+ * 三条硬规则：
+ *   1. **导出只认 `cookieOrigins`**：登录过程跳转过的身份提供商域名不会被导出。
+ *   2. **「Cookie 数量 > 0」不是登录成功**：只有验证策略给出肯定结论才写 `verified`。
+ *   3. **凭据永远不进 Renderer**：这里返回的只有非敏感 DTO 与稳定错误码。
+ */
+import { AUTH_ID_RE, type AuthCode } from './auth-constants.js';
+import { partitionFor, type AuthProvider, type AuthProviderRegistry } from './auth-provider-registry.js';
+import { buildCookieHeader, exportSessionCookies, type SessionCookie } from './cookie-export.js';
+import { classifyValidation, type AuthProbeOutcome } from './validation.js';
+import type { AuthProfileDto, AuthResult, AuthService } from './auth-service.js';
+
+export interface AuthLoginWindowSpec {
+  readonly partition: string;
+  readonly loginUrl: string;
+  readonly allowedNavigationOrigins: readonly string[];
+  readonly title: string;
+}
+
+/** The isolated Electron session + login window. Implemented in `adapters/`. */
+export interface AuthLoginSessionPort {
+  open(spec: AuthLoginWindowSpec): Promise<AuthResult<null>>;
+  isOpen(partition: string): boolean;
+  close(partition: string): Promise<void>;
+  readCookies(partition: string): Promise<AuthResult<readonly SessionCookie[]>>;
+  /** Persist the partition's cookie store so a later run can reuse the session. */
+  flush(partition: string): Promise<void>;
+  /** Drop every cookie + storage item of that partition (logout). */
+  clear(partition: string): Promise<AuthResult<null>>;
+}
+
+/** One authenticated-only request; never returns a body, a URL or a cookie value. */
+export interface AuthValidationProbePort {
+  probe(input: { readonly url: string; readonly cookieHeader: string }): Promise<AuthProbeOutcome>;
+}
+
+/** What the renderer may know about a provider — no URLs, no origins, no secrets. */
+export interface AuthProviderDto {
+  readonly providerId: string;
+  readonly displayName: string;
+  readonly loginMode: AuthProvider['loginMode'];
+  readonly supportsEmbeddedLogin: boolean;
+}
+
+export interface AuthLoginCompleted {
+  readonly profile: AuthProfileDto;
+  readonly replaced: boolean;
+  readonly validationStatus: AuthProfileDto['validationStatus'];
+  readonly exported: number;
+  readonly dropped: {
+    readonly expired: number;
+    readonly malformed: number;
+    readonly outsideOrigins: number;
+    readonly duplicates: number;
+  };
+}
+
+/**
+ * Removal outcome. `profileRemoved` tells the two failures apart: the
+ * credentials are already gone when only the session cleanup failed, and the
+ * UI must say so instead of pretending nothing happened.
+ */
+export type AuthRemovalResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: AuthCode; readonly profileRemoved: boolean };
+
+export interface AuthLoginService {
+  listProviders(): readonly AuthProviderDto[];
+  start(providerId: string): Promise<AuthResult<AuthProviderDto>>;
+  complete(providerId: string): Promise<AuthResult<AuthLoginCompleted>>;
+  cancel(providerId: string): Promise<AuthResult<null>>;
+  /** Sign out: only for accounts that came from an embedded login. */
+  logout(profileId: string): Promise<AuthRemovalResult>;
+  /** Delete any account; an embedded-login one also loses its site session. */
+  deleteAccount(profileId: string): Promise<AuthRemovalResult>;
+}
+
+function toDto(provider: AuthProvider): AuthProviderDto {
+  return {
+    providerId: provider.providerId,
+    displayName: provider.displayName,
+    loginMode: provider.loginMode,
+    supportsEmbeddedLogin: provider.supportsEmbeddedLogin,
+  };
+}
+
+export function createAuthLoginService(deps: {
+  readonly registry: AuthProviderRegistry;
+  readonly auth: AuthService;
+  readonly session: AuthLoginSessionPort;
+  readonly probe?: AuthValidationProbePort;
+  readonly nowIso: () => string;
+  readonly nowEpochSec: () => number;
+}): AuthLoginService {
+  let active: { readonly providerId: string; readonly partition: string } | null = null;
+
+  const embeddable = (
+    providerId: string,
+  ): { readonly ok: true; readonly value: AuthProvider } | { readonly ok: false; readonly code: AuthCode } => {
+    const provider = deps.registry.get(providerId);
+    if (provider === null) return { ok: false, code: 'AUTH_PROVIDER_UNKNOWN' };
+    // `manual-only` and `supportsEmbeddedLogin: false` are the same refusal:
+    // this build has no verified embedded login for that site.
+    if (!provider.supportsEmbeddedLogin || provider.loginMode !== 'embedded-session') {
+      return { ok: false, code: 'AUTH_LOGIN_NOT_SUPPORTED' };
+    }
+    return { ok: true, value: provider };
+  };
+
+  const removeProfile = async (profileId: string, requireEmbedded: boolean): Promise<AuthRemovalResult> => {
+    if (!AUTH_ID_RE.test(profileId)) {
+      return { ok: false, code: 'AUTH_PROFILE_NOT_FOUND', profileRemoved: false };
+    }
+    const listed = await deps.auth.list();
+    if (!listed.ok) return { ok: false, code: listed.code, profileRemoved: false };
+    const profile = listed.value.find((entry) => entry.profileId === profileId);
+    if (profile === undefined) {
+      return { ok: false, code: 'AUTH_PROFILE_NOT_FOUND', profileRemoved: false };
+    }
+    if (requireEmbedded && profile.source !== 'embedded-login') {
+      return { ok: false, code: 'AUTH_LOGOUT_UNSUPPORTED', profileRemoved: false };
+    }
+
+    // Credentials first: once they are gone the app can no longer act as the
+    // user, which matters more than the session residue.
+    const removed = await deps.auth.deleteProfile(profileId);
+    if (!removed.ok) return { ok: false, code: removed.code, profileRemoved: false };
+    if (profile.source !== 'embedded-login') return { ok: true };
+
+    // A signed-out account must not leave its site session behind in the app.
+    try {
+      const partition = partitionFor(profile.providerId);
+      if (active !== null && active.partition === partition) {
+        await deps.session.close(partition).catch(() => undefined);
+        active = null;
+      }
+      const cleared = await deps.session.clear(partition);
+      if (!cleared.ok) return { ok: false, code: cleared.code, profileRemoved: true };
+    } catch {
+      return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED', profileRemoved: true };
+    }
+    return { ok: true };
+  };
+
+  return {
+    listProviders: () => deps.registry.list().map(toDto),
+
+    async start(providerId) {
+      const found = embeddable(providerId);
+      if (!found.ok) return found;
+      const provider = found.value;
+      const partition = partitionFor(provider.providerId);
+
+      if (active !== null) {
+        // One login window at a time: a second window could only confuse which
+        // session the "finish" button refers to.
+        if (deps.session.isOpen(active.partition)) return { ok: false, code: 'AUTH_LOGIN_ACTIVE' };
+        active = null;
+      }
+
+      const opened = await deps.session.open({
+        partition,
+        loginUrl: provider.loginUrl,
+        allowedNavigationOrigins: provider.allowedNavigationOrigins,
+        title: provider.displayName,
+      });
+      if (!opened.ok) return opened;
+      active = { providerId: provider.providerId, partition };
+      return { ok: true, value: toDto(provider) };
+    },
+
+    async complete(providerId) {
+      const found = embeddable(providerId);
+      if (!found.ok) return found;
+      const provider = found.value;
+      if (active === null
+        || active.providerId !== provider.providerId
+        || !deps.session.isOpen(active.partition)) {
+        return { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' };
+      }
+      const partition = active.partition;
+
+      const read = await deps.session.readCookies(partition);
+      if (!read.ok) return read;
+      const exported = exportSessionCookies({
+        cookies: read.value,
+        cookieOrigins: provider.cookieOrigins,
+        nowEpochSec: deps.nowEpochSec(),
+      });
+      // Nothing exportable: the window stays open so the user can finish the
+      // login and press the button again.
+      if (!exported.ok) return exported;
+
+      let probe: AuthProbeOutcome | undefined;
+      const validationUrl = provider.validationUrl;
+      if (provider.validationStrategy === 'cookie-presence-plus-probe'
+        && deps.probe !== undefined
+        && validationUrl !== undefined) {
+        try {
+          probe = await deps.probe.probe({
+            url: validationUrl,
+            cookieHeader: buildCookieHeader(exported.cookies, validationUrl),
+          });
+        } catch {
+          probe = { kind: 'unavailable' };
+        }
+      }
+      const validationStatus = classifyValidation({
+        strategy: provider.validationStrategy,
+        cookieCount: exported.cookies.length,
+        ...(probe === undefined ? {} : { probe }),
+      });
+
+      const saved = await deps.auth.saveLoginProfile({
+        providerId: provider.providerId,
+        displayName: provider.displayName,
+        cookies: exported.cookies,
+        validationStatus,
+        lastValidatedAt: probe === undefined ? null : deps.nowIso(),
+        expiredDropped: exported.stats.expiredDropped,
+      });
+      if (!saved.ok) return saved;
+
+      // The window is done; the SESSION stays so a later re-login can reuse it.
+      await deps.session.close(partition).catch(() => undefined);
+      active = null;
+      // Flushing the partition only decides whether the session survives a
+      // restart — the vault copy is the credential, so a failed flush must not
+      // turn a saved login into a failed one.
+      await deps.session.flush(partition).catch(() => undefined);
+
+      const value: AuthLoginCompleted = {
+        profile: saved.value.profile,
+        replaced: saved.value.replaced,
+        validationStatus,
+        exported: exported.stats.exported,
+        dropped: {
+          expired: exported.stats.expiredDropped,
+          malformed: exported.stats.malformedDropped,
+          outsideOrigins: exported.stats.outsideOriginsDropped,
+          duplicates: exported.stats.duplicatesDropped,
+        },
+      };
+      return { ok: true, value };
+    },
+
+    async cancel(providerId) {
+      const found = embeddable(providerId);
+      if (!found.ok) return found;
+      if (active === null || active.providerId !== found.value.providerId) {
+        return { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' };
+      }
+      await deps.session.close(active.partition).catch(() => undefined);
+      active = null;
+      return { ok: true, value: null };
+    },
+
+    logout: (profileId) => removeProfile(profileId, true),
+    deleteAccount: (profileId) => removeProfile(profileId, false),
+  };
+}

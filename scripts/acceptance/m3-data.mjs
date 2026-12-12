@@ -281,6 +281,13 @@ export const M3_TEST_FILE_MAP = {
   'site-support-auth.test.ts': ['A-D343'],
   'm4-intake-auth.test.ts': ['A-D343'],
   'auth-work-io.test.ts': ['A-D343'],
+  // D-346 · A3 应用内登录与 Auth Provider Registry。四个新测试文件各挂 A-D346
+  // （状态仍由 findTestCount 对真实 vitest 结果计数，任一文件失败或被跳过，
+  // A-D346 就会红）。
+  'auth-provider-registry.test.ts': ['A-D346'],
+  'auth-cookie-export.test.ts': ['A-D346'],
+  'auth-login-service.test.ts': ['A-D346'],
+  'auth-login-adapters.test.ts': ['A-D346'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */

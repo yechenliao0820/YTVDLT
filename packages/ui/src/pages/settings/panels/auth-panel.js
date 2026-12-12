@@ -1,8 +1,9 @@
 /**
- * auth-panel.js — settings page · 账号与认证 panel (D-342, A1).
+ * auth-panel.js — settings page · 账号与认证 panel (D-342 A1 / D-346 A3).
  *
- * 页面名「账号与认证」：查看已配置网站、导入 / 替换 / 删除 Cookie Profile，
- * 并预留「应用内登录」入口（A1 不启用，按钮保持 disabled，不误导）。
+ * 页面名「账号与认证」：查看已配置网站、导入 / 替换 / 删除 Cookie Profile。
+ * 应用内登录（网站列表 / 登录中 / 完成 / 取消 / 退出登录）在
+ * `auth-login-view.js` 里——同一 section 的两块 UI 由各自的文件负责。
  *
  * Load-time contract (P2, D-297)：加载期零 DOM、零 bridge，只在
  * `YTVDLTSettingsPanels` 上注册工厂。
@@ -13,8 +14,8 @@
  * 没有 preload bridge（`file://` 静态预览 / e2e）时只挂一句「当前构建不可用」，
  * 不给死控件——与其它面板一致。
  *
- * 面板只显示非敏感状态：名称、域名、状态、时间。Cookie 值、文件名、任何路径
- * 都不会出现在这里——主进程压根不回这些字段。
+ * 面板只显示非敏感状态：名称、域名、状态、时间、凭据来源。Cookie 值、文件名、
+ * 任何路径都不会出现在这里——主进程压根不回这些字段。
  */
 (function (global) {
   'use strict';
@@ -57,7 +58,13 @@
       imported: 'settings.auth.status.imported',
       verified: 'settings.auth.status.verified',
       expired: 'settings.auth.status.expired',
-      'validation-failed': 'settings.auth.status.validationFailed'
+      'validation-failed': 'settings.auth.status.validationFailed',
+      'site-unavailable': 'settings.auth.status.siteUnavailable'
+    };
+
+    var SOURCE_KEYS = {
+      'manual-import': 'settings.auth.source.manualImport',
+      'embedded-login': 'settings.auth.source.embeddedLogin'
     };
 
     var nodes = {
@@ -67,6 +74,8 @@
     var installed = false;
     var pendingTicket = null;
     var armedDeleteId = null;
+    /** D-346: the sign-in view (own file); absent = this build shows no login UI. */
+    var loginView = null;
     /** 当前票据的域名复选框；用引用而不是 DOM 查询，行为与渲染方式无关。 */
     var domainBoxes = [];
 
@@ -87,6 +96,10 @@
     function errorText(code) {
       var key = ERROR_KEYS[code];
       return t(key === undefined ? 'settings.auth.error.generic' : key);
+    }
+
+    function codeOf(result) {
+      return result && typeof result.code === 'string' ? result.code : 'AUTH_UNAVAILABLE';
     }
 
     /**
@@ -121,6 +134,16 @@
       list.id = 'settings-auth-list';
       section.appendChild(list);
 
+      var viewFactory = global.YTVDLTSettingsPanels.authLoginView;
+      if (typeof viewFactory === 'function') {
+        loginView = viewFactory({ doc: doc, t: t, call: call, report: note, refresh: refresh });
+      }
+      if (loginView !== null && typeof loginView.build === 'function') {
+        var loginNodes = loginView.build();
+        section.appendChild(loginNodes.providers);
+        section.appendChild(loginNodes.loginBox);
+      }
+
       var actions = doc.createElement('div');
       actions.className = 'row';
       var importButton = doc.createElement('button');
@@ -128,14 +151,6 @@
       importButton.id = 'settings-auth-import';
       importButton.textContent = t('settings.auth.import');
       actions.appendChild(importButton);
-      var login = doc.createElement('button');
-      login.type = 'button';
-      login.id = 'settings-auth-login';
-      login.textContent = t('settings.auth.login');
-      // A1 不实现登录：禁用而不是隐藏，入口留在原地但不误导。
-      login.disabled = true;
-      actions.appendChild(login);
-      actions.appendChild(text('span', 'note', t('settings.auth.loginDisabled')));
       section.appendChild(actions);
 
       var pending = doc.createElement('div');
@@ -203,8 +218,27 @@
       row.appendChild(text('span', 'label', profile.displayName));
       row.appendChild(text('span', 'note', profile.cookieDomains.join(', ')));
       row.appendChild(text('span', 'note', t(STATUS_KEYS[profile.validationStatus] || 'settings.auth.status.imported')));
-      row.appendChild(text('span', 'note', t('settings.auth.source.manualImport')));
+      row.appendChild(text('span', 'note', t(SOURCE_KEYS[profile.source] || 'settings.auth.source.manualImport')));
       row.appendChild(text('span', 'note', profile.createdAt));
+      if (profile.validationStatus === 'expired') {
+        row.appendChild(text('span', 'note', t('settings.auth.expiredHint')));
+      }
+      // 账号来自应用内登录、且登录视图在位时才有「重新登录 / 退出登录」——
+      // 手动导入的凭据没有任何站点会话可退，隐藏而不是给一个点了没用的按钮。
+      if (loginView !== null && profile.source === 'embedded-login') {
+        var relogin = doc.createElement('button');
+        relogin.type = 'button';
+        relogin.setAttribute('data-auth-relogin', profile.profileId);
+        relogin.textContent = t('settings.auth.relogin');
+        relogin.addEventListener('click', function () { loginView.start(profile.providerId); });
+        row.appendChild(relogin);
+        var logout = doc.createElement('button');
+        logout.type = 'button';
+        logout.setAttribute('data-auth-logout', profile.profileId);
+        logout.textContent = t('settings.auth.logout');
+        logout.addEventListener('click', function () { loginView.logout(profile.profileId); });
+        row.appendChild(logout);
+      }
       var remove = doc.createElement('button');
       remove.type = 'button';
       remove.setAttribute('data-auth-remove', profile.profileId);
@@ -212,6 +246,7 @@
         ? t('settings.auth.removeConfirm')
         : t('settings.auth.remove');
       remove.addEventListener('click', function () { onRemove(profile.profileId); });
+      // 删除按钮必须是这一行最后一个子节点（两步删除的既有约定）。
       row.appendChild(remove);
       return row;
     }
@@ -298,7 +333,7 @@
       Promise.resolve(pending).then(function (result) {
         if (nodes.importButton !== null) nodes.importButton.disabled = false;
         if (result === null || typeof result !== 'object' || result.ok !== true) {
-          note(errorText(result && typeof result.code === 'string' ? result.code : 'AUTH_UNAVAILABLE'), 'error');
+          note(errorText(codeOf(result)), 'error');
           return;
         }
         showPending(result);
@@ -324,7 +359,7 @@
         if (result === null || typeof result !== 'object' || result.ok !== true) {
           // 票据已被消费（单次），失败后必须重新导入。
           hidePending();
-          note(errorText(result && typeof result.code === 'string' ? result.code : 'AUTH_UNAVAILABLE'), 'error');
+          note(errorText(codeOf(result)), 'error');
           return;
         }
         hidePending();
@@ -354,7 +389,7 @@
       }
       Promise.resolve(pending).then(function (result) {
         if (result === null || typeof result !== 'object' || result.ok !== true) {
-          note(errorText(result && typeof result.code === 'string' ? result.code : 'AUTH_UNAVAILABLE'), 'error');
+          note(errorText(codeOf(result)), 'error');
           refresh();
           return;
         }
@@ -376,6 +411,7 @@
       if (nodes.importButton !== null) nodes.importButton.addEventListener('click', onImport);
       if (nodes.confirm !== null) nodes.confirm.addEventListener('click', onConfirm);
       if (nodes.cancel !== null) nodes.cancel.addEventListener('click', hidePending);
+      if (loginView !== null && typeof loginView.load === 'function') loginView.load();
       Promise.resolve(probe).then(function (result) {
         if (result === null || typeof result !== 'object' || result.available !== true) {
           paint([]);

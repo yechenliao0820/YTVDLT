@@ -21,6 +21,12 @@ export const AUTH_LIMITS = Object.freeze({
   maxDisplayNameChars: 80,
   /** 单个 Profile 允许登记的域名数上限。 */
   maxDomainsPerProfile: 64,
+  /** A3 · 单个 Provider 允许登记的来源数上限（导航来源与 Cookie 来源各算一份）。 */
+  maxProviderOrigins: 32,
+  /** A3 · Provider 标识长度上限（同时是 Session Partition 名的安全边界）。 */
+  maxProviderIdChars: 64,
+  /** A3 · 登录状态验证探测的超时上限。 */
+  validationProbeTimeoutMs: 10_000,
 });
 
 export const AUTH_SCHEMA_VERSION = 1;
@@ -47,12 +53,19 @@ export const AUTH_MAX_LEASE_REMOVALS = 200;
 export const AUTH_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** 认证状态机（A1 只写入 `imported`；验证策略在 A2/A3 落地）。 */
+/**
+ * 认证状态机（A1 只写入 `imported`；A2 无验证策略；A3 起由 Provider 的策略写入）。
+ *
+ * `site-unavailable` 是 A3 追加的**持久化**状态：凭据已保存，但验证请求没能得到
+ * 站点的答复（网络 / 5xx / 超时）。它不是「凭据无效」，因此仍可用于下载。
+ * 「登录失败」不是持久化状态——登录失败时根本不保存 Profile，由稳定错误码表达。
+ */
 export type AuthValidationStatus =
   | 'imported'
   | 'verified'
   | 'expired'
-  | 'validation-failed';
+  | 'validation-failed'
+  | 'site-unavailable';
 
 /** 稳定错误码：只回码，不回任何含 Cookie 值 / 路径的自由文本。 */
 export type AuthCode =
@@ -79,4 +92,15 @@ export type AuthCode =
   | 'AUTH_CREDENTIAL_EXPIRED'
   | 'AUTH_NO_COOKIES_FOR_HOST'
   | 'AUTH_LEASE_FAILED'
-  | 'AUTH_LEASE_CLEANUP_FAILED';
+  | 'AUTH_LEASE_CLEANUP_FAILED'
+  // A3 (D-346) · append-only. 应用内登录链路专用，同样只回码、不回 URL / 路径 / 值。
+  | 'AUTH_PROVIDER_UNKNOWN'
+  | 'AUTH_PROVIDER_INVALID'
+  | 'AUTH_LOGIN_NOT_SUPPORTED'
+  | 'AUTH_LOGIN_ACTIVE'
+  | 'AUTH_LOGIN_NOT_ACTIVE'
+  | 'AUTH_LOGIN_WINDOW_FAILED'
+  | 'AUTH_LOGIN_NO_CREDENTIALS'
+  | 'AUTH_SESSION_READ_FAILED'
+  | 'AUTH_LOGOUT_UNSUPPORTED'
+  | 'AUTH_SESSION_CLEAR_FAILED';

@@ -59,6 +59,16 @@ function readBool(field: string): boolean | null {
   return null;
 }
 
+/**
+ * The single domain-shape rule (normalized: lower-case, no leading dot).
+ *
+ * A3's cookie export must apply exactly the same shape as the importer,
+ * otherwise a value we wrote could fail to parse when the lease reads it back.
+ */
+export function isCookieDomainShape(bare: string): boolean {
+  return bare !== '' && bare.length <= 253 && DOMAIN_RE.test(bare);
+}
+
 /** 按 0x0A 切分原始字节；文件以换行结尾时不多算一条空行。 */
 function splitPhysicalLines(bytes: Uint8Array): Uint8Array[] {
   const lines: Uint8Array[] = [];
@@ -94,7 +104,7 @@ function parseLine(text: string): ParsedCookie | 'comment' | 'blank' | null {
   const domainField = fields[0] ?? '';
   const hostOnly = !domainField.startsWith('.');
   const bare = (hostOnly ? domainField : domainField.slice(1)).toLowerCase();
-  if (bare === '' || bare.length > 253 || !DOMAIN_RE.test(bare)) return null;
+  if (!isCookieDomainShape(bare)) return null;
 
   if (readBool(fields[1] ?? '') === null) return null;
 

@@ -165,6 +165,20 @@ export const IPC_CHANNELS = {
   AUTH_PROFILE_IMPORT: 'ytvdlt:auth:profile:import',
   AUTH_PROFILE_IMPORT_CONFIRM: 'ytvdlt:auth:profile:importConfirm',
   AUTH_PROFILE_DELETE: 'ytvdlt:auth:profile:delete',
+  // D-346 (append-only): in-app sign-in (A3). Every channel takes a
+  // `providerId` / `profileId` and NOTHING else — no URL, no origin, no cookie,
+  // no path. The login window, its session partition and the cookie export all
+  // live in the main process; the renderer only ever learns non-sensitive state.
+  //   PROVIDER_LIST -> which sites have a verified embedded login (none today).
+  //   LOGIN_START   -> open the isolated, hardened login window.
+  //   LOGIN_COMPLETE-> export + validate + store; answers the stored profile.
+  //   LOGIN_CANCEL  -> close that window without touching any credential.
+  //   LOGOUT        -> delete the credentials AND the site session of one account.
+  AUTH_PROVIDER_LIST: 'ytvdlt:auth:provider:list',
+  AUTH_LOGIN_START: 'ytvdlt:auth:login:start',
+  AUTH_LOGIN_COMPLETE: 'ytvdlt:auth:login:complete',
+  AUTH_LOGIN_CANCEL: 'ytvdlt:auth:login:cancel',
+  AUTH_LOGOUT: 'ytvdlt:auth:logout',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

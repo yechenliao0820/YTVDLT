@@ -14,12 +14,20 @@ const CHANNELS = {
   import: 'ytvdlt:auth:profile:import',
   confirm: 'ytvdlt:auth:profile:importConfirm',
   remove: 'ytvdlt:auth:profile:delete',
+  providers: 'ytvdlt:auth:provider:list',
+  loginStart: 'ytvdlt:auth:login:start',
+  loginComplete: 'ytvdlt:auth:login:complete',
+  loginCancel: 'ytvdlt:auth:login:cancel',
+  logout: 'ytvdlt:auth:logout',
 };
 
 let factory: (ctx: unknown) => { install: () => boolean };
 
 beforeAll(async () => {
   const globals: UiGlobals = installUiGlobals({ bridge: null });
+  // D-346: the sign-in view must boot first — the panel reads its factory off
+  // the shared registry when it installs (same order as index.html).
+  await loadUiModule('pages/settings/panels/auth-login-view.js', globals);
   await loadUiModule('pages/settings/panels/auth-panel.js', globals);
   factory = (globals.window as unknown as {
     YTVDLTSettingsPanels: { auth: (ctx: unknown) => { install: () => boolean } };
@@ -417,5 +425,281 @@ describe('auth panel · 边界与兼容路径', () => {
     find(section, 'settings-auth-import').click();
     await flush();
     expect(findAll(section, 'data-auth-domain')).toHaveLength(2);
+  });
+});
+
+describe('auth panel · A3 应用内登录', () => {
+  const EMBEDDED_PROFILE = {
+    ...PROFILE,
+    providerId: 'demo-site',
+    source: 'embedded-login',
+    validationStatus: 'verified',
+  };
+  const EXPIRED_PROFILE = { ...EMBEDDED_PROFILE, validationStatus: 'expired' };
+  const PROVIDERS = [
+    { providerId: 'demo-site', displayName: 'Demo Site', loginMode: 'embedded-session', supportsEmbeddedLogin: true },
+    { providerId: 'manual-site', displayName: 'Manual Site', loginMode: 'manual-only', supportsEmbeddedLogin: false },
+  ];
+
+  it('says honestly that no site supports in-app sign-in yet', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: [] },
+    });
+    expect(textOf(find(section, 'settings-auth-providers'))).toContain('settings.auth.loginNone');
+    expect(findAll(section, 'data-auth-login')).toHaveLength(0);
+  });
+
+  it('offers a sign-in button only for a provider that allows embedded login', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+    });
+    const buttons = findAll(section, 'data-auth-login');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].getAttribute('data-auth-login')).toBe('demo-site');
+    expect(textOf(find(section, 'settings-auth-providers'))).toContain('settings.auth.manualOnly');
+  });
+
+  it('starts a login, shows the in-progress box, then finishes it', async () => {
+    const { section, calls } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      [CHANNELS.loginComplete]: {
+        ok: true, profile: EMBEDDED_PROFILE, replaced: false,
+        validationStatus: 'verified', exported: 2,
+        dropped: { expired: 0, malformed: 0, outsideOrigins: 1, duplicates: 0 },
+      },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    expect(calls.find((call) => call.channel === CHANNELS.loginStart)?.payload)
+      .toEqual({ providerId: 'demo-site' });
+    const box = find(section, 'settings-auth-login-box');
+    expect(box.getAttribute('hidden')).toBe('false');
+    expect(textOf(find(section, 'settings-auth-login-state'))).toContain('settings.auth.loginAwaiting');
+
+    find(section, 'settings-auth-login-finish').click();
+    await flush();
+    expect(calls.find((call) => call.channel === CHANNELS.loginComplete)?.payload)
+      .toEqual({ providerId: 'demo-site' });
+    expect(box.getAttribute('hidden')).toBe('true');
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.loginDone');
+  });
+
+  it('keeps the box open when the login is simply not finished yet', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      [CHANNELS.loginComplete]: { ok: false, code: 'AUTH_LOGIN_NO_CREDENTIALS' },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    find(section, 'settings-auth-login-finish').click();
+    await flush();
+    expect(find(section, 'settings-auth-login-box').getAttribute('hidden')).toBe('false');
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.noCredentials');
+  });
+
+  it('drops the box when the window is already gone', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      [CHANNELS.loginComplete]: { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    find(section, 'settings-auth-login-finish').click();
+    await flush();
+    expect(find(section, 'settings-auth-login-box').getAttribute('hidden')).toBe('true');
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.loginNotActive');
+  });
+
+  it('reports a refused start, and cancel does nothing without an open login', async () => {
+    const { section, calls } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: false, code: 'AUTH_LOGIN_ACTIVE' },
+      [CHANNELS.loginCancel]: { ok: true },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.loginActive');
+    expect(find(section, 'settings-auth-login-box').getAttribute('hidden')).toBe('true');
+    find(section, 'settings-auth-login-cancel').click();
+    await flush();
+    expect(calls.some((call) => call.channel === CHANNELS.loginCancel)).toBe(false);
+  });
+
+  it('cancels an open login through the main process', async () => {
+    const { section, calls } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      [CHANNELS.loginCancel]: { ok: true },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    find(section, 'settings-auth-login-cancel').click();
+    await flush();
+    expect(calls.find((call) => call.channel === CHANNELS.loginCancel)?.payload)
+      .toEqual({ providerId: 'demo-site' });
+    expect(find(section, 'settings-auth-login-box').getAttribute('hidden')).toBe('true');
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.loginCanceled');
+  });
+
+  it('shows the source, the expiry hint and the account actions of an embedded profile', async () => {
+    const { section, calls } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [EXPIRED_PROFILE] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.logout]: { ok: true },
+    });
+    const row = find(section, 'settings-auth-list').children[0];
+    const text = textOf(row);
+    expect(text).toContain('settings.auth.source.embeddedLogin');
+    expect(text).toContain('settings.auth.status.expired');
+    expect(text).toContain('settings.auth.expiredHint');
+    // 删除按钮仍然是这一行最后一个子节点（两步删除的既有约定）。
+    expect(row.children[row.children.length - 1].getAttribute('data-auth-remove'))
+      .toBe(EXPIRED_PROFILE.profileId);
+    expect(findAll(section, 'data-auth-relogin')).toHaveLength(1);
+
+    findAll(section, 'data-auth-logout')[0].click();
+    await flush();
+    expect(calls.find((call) => call.channel === CHANNELS.logout)?.payload)
+      .toEqual({ profileId: EXPIRED_PROFILE.profileId });
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.loggedOut');
+  });
+
+  it('never offers sign-out for a manually imported account', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [PROFILE] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+    });
+    expect(findAll(section, 'data-auth-logout')).toHaveLength(0);
+    expect(findAll(section, 'data-auth-relogin')).toHaveLength(0);
+  });
+
+  it('says so when the credentials are gone but the session could not be cleared', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [EMBEDDED_PROFILE] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.logout]: { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED', profileRemoved: true },
+    });
+    findAll(section, 'data-auth-logout')[0].click();
+    await flush();
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.logoutPartial');
+  });
+
+  it('re-logs in an embedded account with its provider id', async () => {
+    const { section, calls } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [EMBEDDED_PROFILE] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+    });
+    findAll(section, 'data-auth-relogin')[0].click();
+    await flush();
+    expect(calls.find((call) => call.channel === CHANNELS.loginStart)?.payload)
+      .toEqual({ providerId: 'demo-site' });
+  });
+});
+
+describe('auth panel · A3 降级与兜底路径', () => {
+  const EMBEDDED = {
+    ...PROFILE,
+    providerId: 'demo-site',
+    source: 'embedded-login',
+    validationStatus: 'verified',
+  };
+  const PROVIDERS = [
+    { providerId: 'demo-site', displayName: 'Demo Site', loginMode: 'embedded-session', supportsEmbeddedLogin: true },
+    { providerId: 'manual-site', displayName: 'Manual Site', loginMode: 'manual-only', supportsEmbeddedLogin: false },
+  ];
+
+  it('paints nothing when the provider channel is unavailable', async () => {
+    const { section } = await setup({ [CHANNELS.list]: { available: true, profiles: [] } });
+    // providers 通道没有应答 → call 返回 null → 不画任何东西，也不谎报「已接入」。
+    expect(find(section, 'settings-auth-providers').children).toHaveLength(0);
+  });
+
+  it('falls back to the provider id when the reply carries no display name', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    expect(textOf(find(section, 'settings-auth-login-state'))).toContain('demo-site');
+  });
+
+  it('reports a bridge that vanished before finish, cancel and logout', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [EMBEDDED] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      // loginComplete / loginCancel / logout 都没有应答 → call 返回 null。
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    find(section, 'settings-auth-login-finish').click();
+    await flush();
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.unavailable');
+    find(section, 'settings-auth-login-cancel').click();
+    await flush();
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.unavailable');
+    findAll(section, 'data-auth-logout')[0].click();
+    await flush();
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.unavailable');
+  });
+
+  it('ignores a finish click when no login is in progress', async () => {
+    const { section, calls } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginComplete]: { ok: true },
+    });
+    find(section, 'settings-auth-login-finish').click();
+    await flush();
+    expect(calls.some((call) => call.channel === CHANNELS.loginComplete)).toBe(false);
+  });
+
+  it('falls back to the generic sentence for an unknown login code', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      [CHANNELS.loginComplete]: { ok: false, code: 'AUTH_SOMETHING_NEW' },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    find(section, 'settings-auth-login-finish').click();
+    await flush();
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.generic');
+  });
+
+  it('reports a reply that carries no code at all', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      [CHANNELS.loginComplete]: { ok: false },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    find(section, 'settings-auth-login-finish').click();
+    await flush();
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.unavailable');
+  });
+
+  it('paints the provider list on a DOM without replaceChildren', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+    }, undefined, [], true);
+    expect(findAll(section, 'data-auth-provider')).toHaveLength(2);
   });
 });

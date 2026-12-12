@@ -122,9 +122,10 @@ describe('m5 ipc · channel inventory', () => {
   // + the two Windows power-off channels (D-324, append-only).
   // + the two download-control channels (D-327, append-only).
   // + the four auth-profile channels (D-342, append-only).
-  it('exposes exactly the forty-one M5 channels, all present in IPC_CHANNELS', () => {
+  // + the five in-app sign-in channels (D-346, append-only).
+  it('exposes exactly the forty-six M5 channels, all present in IPC_CHANNELS', () => {
     // D-321: COMPONENT_DOWNLOAD + COMPONENT_CANCEL (engine one-click download).
-    expect(M5_CHANNELS).toHaveLength(41);
+    expect(M5_CHANNELS).toHaveLength(46);
     const values = Object.values(IPC_CHANNELS);
     for (const channel of M5_CHANNELS) expect(values).toContain(channel);
     expect(new Set(M5_CHANNELS).size).toBe(M5_CHANNELS.length);

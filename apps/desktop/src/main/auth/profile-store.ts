@@ -12,6 +12,7 @@ import {
   AUTH_ID_RE, AUTH_SCHEMA_VERSION, PROFILES_FILE_NAME, type AuthValidationStatus,
 } from './auth-constants.js';
 import { AuthError } from './auth-error.js';
+import { AUTH_VALIDATION_STATUSES } from './validation.js';
 
 export interface CookieProfileStats {
   readonly cookieCount: number;
@@ -20,12 +21,15 @@ export interface CookieProfileStats {
   readonly httpOnlyCount: number;
 }
 
+/** A3 (D-346): `embedded-login` joins `manual-import` — the source is never widened silently. */
+export type CookieProfileSource = 'manual-import' | 'embedded-login';
+
 export interface CookieProfileMeta {
   readonly profileId: string;
   readonly providerId: string;
   readonly displayName: string;
   readonly cookieDomains: readonly string[];
-  readonly source: 'manual-import';
+  readonly source: CookieProfileSource;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly validationStatus: AuthValidationStatus;
@@ -38,9 +42,8 @@ export interface ProfileStore {
   save(profiles: readonly CookieProfileMeta[]): Promise<void>;
 }
 
-const STATUSES: readonly AuthValidationStatus[] = [
-  'imported', 'verified', 'expired', 'validation-failed',
-];
+const STATUSES = AUTH_VALIDATION_STATUSES;
+const SOURCES: readonly CookieProfileSource[] = ['manual-import', 'embedded-login'];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -57,6 +60,7 @@ function readProfile(value: unknown): CookieProfileMeta | null {
   const status = value['validationStatus'];
   const lastValidatedAt = value['lastValidatedAt'];
   const stats = value['stats'];
+  const source = value['source'];
   if (typeof profileId !== 'string' || !AUTH_ID_RE.test(profileId)) return null;
   if (typeof providerId !== 'string' || providerId === '') return null;
   if (typeof displayName !== 'string') return null;
@@ -72,13 +76,13 @@ function readProfile(value: unknown): CookieProfileMeta | null {
   if (![cookieCount, sessionCount, expiredDropped, httpOnlyCount].every(
     (entry) => typeof entry === 'number' && Number.isFinite(entry),
   )) return null;
-  if (value['source'] !== 'manual-import') return null;
+  if (typeof source !== 'string' || !SOURCES.includes(source as CookieProfileSource)) return null;
   return {
     profileId,
     providerId,
     displayName,
     cookieDomains: domains as string[],
-    source: 'manual-import',
+    source: source as CookieProfileSource,
     createdAt,
     updatedAt,
     validationStatus: status as AuthValidationStatus,

@@ -51,7 +51,7 @@ import { createSiteHandlers } from './m5-site-handlers.js';
 import { createTaskHandlers } from './m5-task-handlers.js';
 import { createPowerOffHandlers } from './m5-power-off-handlers.js';
 import { createDownloadControlHandlers } from './m5-download-control-handlers.js';
-import { createAuthHandlers, type AuthPortLike } from './m5-auth-handlers.js';
+import { createAuthHandlers, type AuthLoginPortLike, type AuthPortLike } from './m5-auth-handlers.js';
 import type { PowerOffService } from './power-off-service.js';
 export { readPaths } from './m5-settings-handlers.js';
 /**
@@ -417,6 +417,12 @@ export interface M5ChannelDeps {
    * renderer-side file access or a fabricated profile list.
    */
   readonly auth?: AuthPortLike;
+  /**
+   * D-346: in-app sign-in (A3) — registry lookup, the isolated login session
+   * and the cookie export. Absent = the five login channels answer
+   * `AUTH_UNAVAILABLE` and the four A1 channels keep their exact behaviour.
+   */
+  readonly authLogin?: AuthLoginPortLike;
 }
 
 /** D-114: what `APP_INFO` answers. `version` is `''` when it is unknown. */

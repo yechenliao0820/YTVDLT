@@ -72,6 +72,10 @@ import {
   createIntakeAuth, createPrecheckAuth, createQueueAuthLease,
 } from '../auth/auth-runtime.js';
 import { createAuthWorkIo } from '../adapters/auth-work-io.js';
+import { createElectronAuthSessionPort } from '../adapters/electron-auth-session.js';
+import { createAuthValidationProbe } from '../adapters/auth-validation-probe.js';
+import { createAuthLoginService } from '../auth/auth-login-service.js';
+import { AUTH_PROVIDERS, createAuthProviderRegistry } from '../auth/auth-provider-registry.js';
 import { createSubtitlePreviewService, type SubtitlePreviewService } from '../subtitle-preview-service.js';
 import type { AppUpdatePortLike } from '../m5-channels.js';
 
@@ -410,6 +414,19 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       newId: () => randomUUID(),
     };
 
+    // A3 (D-346): in-app sign-in. The registry ships EMPTY — no site has a
+    // verified embedded login yet — so this wiring exists but can never open a
+    // window until a provider is registered. Both Electron adapters are created
+    // HERE, keeping every `auth/` module free of `import 'electron'`.
+    const authLogin = createAuthLoginService({
+      registry: createAuthProviderRegistry(AUTH_PROVIDERS),
+      auth: authService,
+      session: createElectronAuthSessionPort(),
+      probe: createAuthValidationProbe(),
+      nowIso: () => ports.clock.nowIso(),
+      nowEpochSec: () => Math.floor(ports.clock.nowEpochMs() / 1000),
+    });
+
     const host = await createM5Host({
       ports,
       engine,
@@ -487,6 +504,8 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       openExternal: async (url: string) => { await shell.openExternal(url); },
       // D-342: Cookie Vault + import tickets (assembled above).
       auth: authService,
+      // A3 (D-346): in-app sign-in (assembled above).
+      authLogin,
       // A2 (D-343): the three credential seams, all over the same resolver + lease.
       authLease: createQueueAuthLease(authRuntime),
       resolveAuth: createIntakeAuth(authRuntime),

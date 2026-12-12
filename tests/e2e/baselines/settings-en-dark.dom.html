@@ -489,6 +489,9 @@ use, modify or replace those components under their own licenses.</pre>
 <script src="./panels/download-panel.js"></script>
 <!-- D-342: the auth panel (账号与认证). Live-only — without a bridge it mounts
      nothing, so the static screenshot baselines keep only this script line. -->
+<!-- D-346: the in-app sign-in view must load BEFORE the auth panel, which reads
+     its factory off the shared registry at install time. -->
+<script src="./panels/auth-login-view.js"></script>
 <script src="./panels/auth-panel.js"></script>
 <script src="./settings.js"></script>
 <script src="../../about/about.js"></script>

@@ -34,7 +34,7 @@ import { SiteSupportService, type SiteSupportAuthPort } from './site-support-ser
 import type { SiteSupportPortLike } from './m5-channels.js';
 import { createStarPromptService } from './star-prompt-service.js';
 import { createPowerOffService, type PowerOffService } from './power-off-service.js';
-import type { AuthPortLike } from './m5-auth-handlers.js';
+import type { AuthLoginPortLike, AuthPortLike } from './m5-auth-handlers.js';
 
 export interface M5HostOptions extends M4HostOptions {
   /** OS probe (nativeTheme + registry accent); injected so tests stay offline. */
@@ -124,6 +124,12 @@ export interface M5HostOptions extends M4HostOptions {
    * `AUTH_UNAVAILABLE`.
    */
   readonly auth?: AuthPortLike;
+  /**
+   * A3 (D-346): in-app sign-in. Assembled by `startup/host.ts` from the
+   * provider registry + the two Electron adapters. Absent = the five login
+   * channels answer `AUTH_UNAVAILABLE`.
+   */
+  readonly authLogin?: AuthLoginPortLike;
   /**
    * A2 (D-343): the credential seam of the URL pre-check. Absent = this build
    * has no auth service and the pre-check keeps its exact pre-A2 behaviour.
@@ -399,6 +405,9 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     // D-342: the auth-profile service. Absent = the four auth channels report
     // AUTH_UNAVAILABLE rather than pretending a profile list exists.
     ...(options.auth === undefined ? {} : { auth: options.auth }),
+    // D-346: the in-app sign-in service. D-344's lesson: a port that is not
+    // forwarded here simply does not exist for the panels.
+    ...(options.authLogin === undefined ? {} : { authLogin: options.authLogin }),
     // TXT import reuses the ENGINE's own URL whitelist (assertHttpUrl), the
     // same one `argv-builder-download.ts` calls before building argv. We do
     // not invent a site registry: whether yt-dlp supports a host is decided

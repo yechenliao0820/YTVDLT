@@ -12,7 +12,8 @@
 import { join } from 'node:path';
 import type { FileSystemPort } from '@ytvdlt/shared';
 import {
-  AUTH_DIR_NAME, AUTH_ID_RE, AUTH_LIMITS, AUTH_WORK_DIR_NAME, VAULT_DIR_NAME, type AuthCode,
+  AUTH_DIR_NAME, AUTH_ID_RE, AUTH_LIMITS, AUTH_WORK_DIR_NAME, VAULT_DIR_NAME,
+  type AuthCode, type AuthValidationStatus,
 } from './auth-constants.js';
 import { AuthError, isAuthError } from './auth-error.js';
 import {
@@ -20,7 +21,9 @@ import {
   type CookieParseStats, type ParsedCookie,
 } from './cookie-parse.js';
 import { createCookieVault, type CookieVault, type SafeStoragePort } from './cookie-vault.js';
-import { createProfileStore, type CookieProfileMeta, type ProfileStore } from './profile-store.js';
+import {
+  createProfileStore, type CookieProfileMeta, type CookieProfileSource, type ProfileStore,
+} from './profile-store.js';
 import { createImportTicketStore, type ImportTicketStore } from './import-ticket.js';
 
 export interface AuthFilePickerResult {
@@ -39,7 +42,7 @@ export interface AuthProfileDto {
   readonly providerId: string;
   readonly displayName: string;
   readonly cookieDomains: readonly string[];
-  readonly source: 'manual-import';
+  readonly source: CookieProfileSource;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly validationStatus: CookieProfileMeta['validationStatus'];
@@ -74,6 +77,12 @@ export interface AuthService {
   beginImport(senderId: number | null): Promise<AuthResult<AuthImportTicketDto>>;
   confirmImport(senderId: number | null, input: AuthConfirmInput): Promise<AuthResult<AuthConfirmValue>>;
   deleteProfile(profileId: string): Promise<AuthResult<null>>;
+  /**
+   * A3 · 保存一次应用内登录导出的凭据。**主进程内部专用，没有任何 IPC 通道
+   * 指向它**（与 `readProfileCookies` 同款）——Renderer 只能提交 `providerId`，
+   * 永远提交不了 Cookie。
+   */
+  saveLoginProfile(input: AuthSaveLoginInput): Promise<AuthResult<AuthConfirmValue>>;
   /** A2 租约取用口：主进程内部专用，不经 IPC。 */
   readProfileCookies(profileId: string): Promise<AuthResult<{
     readonly profile: CookieProfileMeta;
@@ -81,6 +90,15 @@ export interface AuthService {
   }>>;
   /** `<dataDir>/auth-work` 的绝对路径（A2 租约根；A1 只登记，不写文件）。 */
   readonly authWorkDir: string;
+}
+
+export interface AuthSaveLoginInput {
+  readonly providerId: string;
+  readonly displayName: string;
+  readonly cookies: readonly ParsedCookie[];
+  readonly validationStatus: AuthValidationStatus;
+  readonly lastValidatedAt: string | null;
+  readonly expiredDropped: number;
 }
 
 function toDto(profile: CookieProfileMeta): AuthProfileDto {
@@ -124,6 +142,61 @@ export function createAuthService(deps: {
   const requireSender = (senderId: number | null): number => {
     if (senderId === null) throw new AuthError('AUTH_SENDER_UNKNOWN');
     return senderId;
+  };
+
+  /**
+   * The one write path for a Profile: manual import (A1) and embedded login
+   * (A3) both go through it, so the ordering guarantees cannot drift apart.
+   *
+   * Same `providerId` = explicit replacement: the new ciphertext lands first,
+   * the metadata decides, and only then is the old ciphertext retired.
+   */
+  const persistProfile = async (input: {
+    readonly all: readonly CookieProfileMeta[];
+    readonly providerId: string;
+    readonly displayName: string;
+    readonly source: CookieProfileSource;
+    readonly cookies: readonly ParsedCookie[];
+    readonly validationStatus: AuthValidationStatus;
+    readonly lastValidatedAt: string | null;
+    readonly expiredDropped: number;
+  }): Promise<AuthConfirmValue> => {
+    const existing = input.all.find((entry) => entry.providerId === input.providerId);
+    const profileId = deps.newId();
+    if (!AUTH_ID_RE.test(profileId)) throw new AuthError('AUTH_WRITE_FAILED');
+
+    const now = deps.nowIso();
+    const profile: CookieProfileMeta = {
+      profileId,
+      providerId: input.providerId,
+      displayName: input.displayName,
+      cookieDomains: [...new Set(input.cookies.map((cookie) => cookie.domain))].sort(),
+      source: input.source,
+      createdAt: now,
+      updatedAt: now,
+      validationStatus: input.validationStatus,
+      lastValidatedAt: input.lastValidatedAt,
+      stats: {
+        cookieCount: input.cookies.length,
+        sessionCount: input.cookies.filter((cookie) => cookie.expiration === 0).length,
+        expiredDropped: input.expiredDropped,
+        httpOnlyCount: input.cookies.filter((cookie) => cookie.httpOnly).length,
+      },
+    };
+
+    // 先写密文，再写元数据：元数据写失败时把新密文删掉，旧 Profile 原封不动。
+    await vault.write(profileId, serializeNetscape(input.cookies));
+    const next = [...input.all.filter((entry) => entry.providerId !== input.providerId), profile];
+    try {
+      await profiles.save(next);
+    } catch (error) {
+      await vault.remove(profileId).catch(() => undefined);
+      throw error;
+    }
+    // 元数据已落盘，旧密文才允许清理；清理失败只留下不可见的孤儿密文。
+    if (existing !== undefined) await vault.remove(existing.profileId).catch(() => undefined);
+
+    return { profile: toDto(profile), replaced: existing !== undefined };
   };
 
   return {
@@ -199,43 +272,55 @@ export function createAuthService(deps: {
         const providerId = `manual:${domains[0] ?? ''}`;
         // 只读一次元数据：两次读之间若有并发导入，第二次会把第一次的结论覆盖掉。
         const all = await profiles.load();
-        const existing = all.find((entry) => entry.providerId === providerId);
-        const profileId = deps.newId();
-        if (!AUTH_ID_RE.test(profileId)) return { ok: false, code: 'AUTH_WRITE_FAILED' };
-
-        const now = deps.nowIso();
-        const profile: CookieProfileMeta = {
-          profileId,
-          providerId,
-          displayName: input.displayName === undefined ? (domains[0] ?? providerId) : input.displayName,
-          cookieDomains: domains,
-          source: 'manual-import',
-          createdAt: now,
-          updatedAt: now,
-          // 导入成功只代表「已配置」：文件存在不等于凭据有效，验证在 A2/A3。
-          validationStatus: 'imported',
-          lastValidatedAt: null,
-          stats: {
-            cookieCount: chosen.length,
-            sessionCount: chosen.filter((cookie) => cookie.expiration === 0).length,
+        return {
+          ok: true,
+          value: await persistProfile({
+            all,
+            providerId,
+            displayName: input.displayName === undefined ? (domains[0] ?? providerId) : input.displayName,
+            source: 'manual-import',
+            cookies: chosen,
+            // 导入成功只代表「已配置」：文件存在不等于凭据有效，验证在 A2/A3。
+            validationStatus: 'imported',
+            lastValidatedAt: null,
             expiredDropped: ticket.stats.expiredDropped,
-            httpOnlyCount: chosen.filter((cookie) => cookie.httpOnly).length,
-          },
+          }),
         };
+      } catch (error) {
+        return fail(error);
+      }
+    },
 
-        // 先写密文，再写元数据：元数据写失败时把新密文删掉，旧 Profile 原封不动。
-        await vault.write(profileId, serializeNetscape(chosen));
-        const next = [...all.filter((entry) => entry.providerId !== providerId), profile];
-        try {
-          await profiles.save(next);
-        } catch (error) {
-          await vault.remove(profileId).catch(() => undefined);
-          throw error;
+    async saveLoginProfile(input) {
+      try {
+        // A profile the store could not read back is worse than no profile at
+        // all (it would make the whole `profiles.json` look corrupt), so the
+        // shape is refused here, before anything is written.
+        if (typeof input.providerId !== 'string'
+          || input.providerId === ''
+          || input.providerId.length > AUTH_LIMITS.maxProviderIdChars) {
+          throw new AuthError('AUTH_PROVIDER_INVALID');
         }
-        // 元数据已落盘，旧密文才允许清理；清理失败只留下不可见的孤儿密文。
-        if (existing !== undefined) await vault.remove(existing.profileId).catch(() => undefined);
-
-        return { ok: true, value: { profile: toDto(profile), replaced: existing !== undefined } };
+        if (typeof input.displayName !== 'string'
+          || input.displayName.trim() === ''
+          || input.displayName.length > AUTH_LIMITS.maxDisplayNameChars) {
+          throw new AuthError('AUTH_PROVIDER_INVALID');
+        }
+        if (input.cookies.length === 0) return { ok: false, code: 'AUTH_LOGIN_NO_CREDENTIALS' };
+        const all = await profiles.load();
+        return {
+          ok: true,
+          value: await persistProfile({
+            all,
+            providerId: input.providerId,
+            displayName: input.displayName,
+            source: 'embedded-login',
+            cookies: input.cookies,
+            validationStatus: input.validationStatus,
+            lastValidatedAt: input.lastValidatedAt,
+            expiredDropped: input.expiredDropped,
+          }),
+        };
       } catch (error) {
         return fail(error);
       }

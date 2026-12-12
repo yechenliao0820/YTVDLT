@@ -160,6 +160,14 @@ const PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
   [IPC_CHANNELS.AUTH_PROFILE_IMPORT]: [],
   [IPC_CHANNELS.AUTH_PROFILE_IMPORT_CONFIRM]: ['importId', 'displayName', 'domains'],
   [IPC_CHANNELS.AUTH_PROFILE_DELETE]: ['profileId'],
+  // D-346 (append-only): the in-app sign-in surface. `providerId` is a registry
+  // id and `profileId` an opaque UUID — never a URL, an origin, a path or a
+  // cookie value, exactly like the four A1 channels above.
+  [IPC_CHANNELS.AUTH_PROVIDER_LIST]: [],
+  [IPC_CHANNELS.AUTH_LOGIN_START]: ['providerId'],
+  [IPC_CHANNELS.AUTH_LOGIN_COMPLETE]: ['providerId'],
+  [IPC_CHANNELS.AUTH_LOGIN_CANCEL]: ['providerId'],
+  [IPC_CHANNELS.AUTH_LOGOUT]: ['profileId'],
 };
 
 export function validateM5Payload(channel: string, payload: unknown): Record<string, unknown> {
@@ -440,6 +448,12 @@ export const M5_CHANNELS: readonly string[] = [
   IPC_CHANNELS.AUTH_PROFILE_IMPORT,
   IPC_CHANNELS.AUTH_PROFILE_IMPORT_CONFIRM,
   IPC_CHANNELS.AUTH_PROFILE_DELETE,
+  // D-346 (append-only): the in-app sign-in surface (A3).
+  IPC_CHANNELS.AUTH_PROVIDER_LIST,
+  IPC_CHANNELS.AUTH_LOGIN_START,
+  IPC_CHANNELS.AUTH_LOGIN_COMPLETE,
+  IPC_CHANNELS.AUTH_LOGIN_CANCEL,
+  IPC_CHANNELS.AUTH_LOGOUT,
 ];
 
 /** Longest URL the preview endpoint will look at (matches the service). */
