@@ -261,26 +261,39 @@ YTVDLT can use **your own** site credentials for downloads that need a signed-in
 session. Everything lives in *Settings → Accounts & authentication*, and the
 download engine is still yt-dlp — the app never re-implements a site's downloader.
 
-**Manual cookie import — the only source that works today.** Import a Netscape
+**Manual cookie import — always available.** Import a Netscape
 `cookies.txt` you exported yourself. The main process owns the native dialog and a
 bounded read (10 MiB, 100,000 lines, 50,000 cookies, 16 KiB per line — counted in
 bytes); the renderer never sees a path, a file name or a cookie value. You choose
 which domains of the file become the account, and importing the same site again
 explicitly replaces the previous credentials.
 
-**In-app sign-in — framework only, no site is enabled.** The machinery exists (each
-site would get its own isolated Electron session, a hardened window with no preload
-bridge, and a cookie export restricted to the origins that site declares), but the
-provider registry ships **empty**: no site has passed an "embedded sign-in allowed"
-check, so the panel says exactly that. Vimeo, YouTube and Bilibili were assessed as
-candidates and are **not** enabled; `docs/DECISIONS.md` D-347 records the official
-terms behind each verdict.
+**In-app sign-in — Vimeo, Bilibili and YouTube are registered and usable.** Each site
+gets its own isolated Electron session and a hardened window with no preload bridge;
+once you sign in, only the cookies of **that site's declared origins** are exported —
+identity providers such as `accounts.google.com` and the third-party tracking cookies a
+login page sets are never exported. The navigation allow-list is filled from **measurement**,
+not from documentation, and it includes each site's own captcha / risk-control frames
+(Vimeo's hCaptcha, Bilibili's risk-control iframe) — block those and sign-in cannot finish.
+All three use the "saved, unverified" strategy: the app never guesses from a status code
+whether a sign-in took effect; what you can download, and at what quality, is decided by
+the engine and the site itself.
+
+**The limits, stated plainly.** The real-account sign-in path has **not** been exercised on
+a packaged build yet (that needs your own account, and this project does not test with
+someone else's credentials); if Google refuses embedded sign-in, use manual import for
+YouTube — the capability is not closed because of it. Per-site evidence, origin lists and
+what remains unverified are in `docs/DECISIONS.md` D-348.
 
 **How an account is used.** One profile per site. A download URL is resolved to a
 profile once, before it is queued, and the pre-check and the download then use that
-same account. Every task gets its **own** short-lived working copy of the cookies
-under `<dataDir>/auth-work/`, filtered to the host being downloaded and deleted when
-the task ends (direct unlink, never the recycle bin). A profile that was deleted,
+same account. So do the format-list, subtitle and playlist previews — a file list probed
+under one account is never reused by a download bound to another (a changed account means
+a fresh probe). Every task gets its **own** short-lived working copy of the cookies
+under `<dataDir>/auth-work/`, carrying the cookies of the **site** being downloaded
+(parent and child hosts count as one site, so a `player.vimeo.com` link still gets the
+`vimeo.com` login cookie) and deleted when the task ends (direct unlink, never the
+recycle bin). A profile that was deleted,
 has expired or cannot be decrypted is an **explicit error** — the app never quietly
 falls back to another account, to a legacy `network.cookiesFile`, or to an anonymous
 download.
@@ -294,11 +307,17 @@ renderer, the logs, crash or error reports, the ordinary config export, or the t
 snapshot.
 
 **Not supported, on purpose.** Reading Chrome/Edge profiles or any other browser
-credential store (`--cookies-from-browser` is blocked in three places); embedded
-OAuth — Google's OAuth 2.0 policies disallow embedded user agents and the app has
-no workaround for it; any site whose terms forbid automated access; and anything
-that would circumvent DRM, paywalls, memberships, geo- or age restrictions, or
-generate a PO Token. If a site needs one of those, the app stays out of it.
+credential store (`--cookies-from-browser` is blocked in three places); working around
+Google's embedded-OAuth policy (when the policy disallows embedded user agents, the app
+offers manual import and **no** workaround); and anything that would circumvent DRM,
+paywalls, memberships, captchas, anti-bot defences, geo- or age restrictions, or generate
+something like a PO Token. When a site refuses a request, the app stops and reports it —
+no retry under another account, no silent fall back to anonymous, no technical workaround.
+
+**Failures are told apart.** Expired sign-in, an account without access to that resource,
+an unavailable video, no downloadable format, and a temporarily broken site are five
+different sentences, each taken from the engine's own `ERROR:` line; a login hint the
+engine prints on a `WARNING` line never becomes the reason a download is reported failed.
 
 **Known limits.** A cookie file that exists is *not* proof that the credentials
 work: an imported account shows as "configured, not verified" until a validation
@@ -344,10 +363,11 @@ Stated plainly rather than glossed over:
   (D-333); use the installed build for engine updates.
 - No real-device, all-sites coverage is claimed; the verification numbers in
   *Engineering and verification* are automated test results, not a field trial.
-- The authentication stack (cookie vault, per-task credential working copies, the
-  sign-in framework) is covered by automated tests only — it has not been
-  exercised on a packaged build, and no site is enabled for in-app sign-in
-  (D-346 / D-347).
+- The authentication stack (cookie vault, per-task credential working copies, in-app
+  sign-in for three sites) is covered by automated tests plus one isolated-session
+  probe; **a real-account sign-in has not been completed on a packaged build**. What
+  is registered are the measured login entry points and origins — not a proof that
+  signing in succeeds (D-348).
 
 Full list: [`docs/AI-MAINTENANCE.md`](docs/AI-MAINTENANCE.md) §10.
 

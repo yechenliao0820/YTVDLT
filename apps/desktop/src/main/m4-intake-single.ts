@@ -44,6 +44,11 @@ export function createSingleIntake(
     // record exists. The run never resolves again, so the pre-check's account
     // and the download's account cannot diverge.
     const binding = await resolveBindingFor(ctx.resolveAuth, input.url);
+    // D-348: a preview probed under one account must never become another
+    // account's (or an anonymous task's) media info. On a mismatch the queue
+    // simply probes again, under its own lease.
+    const reusePreview = input.mediaInfo !== undefined
+      && (input.mediaInfoProfileId ?? null) === (binding === null ? null : binding.profileId);
     // D-303: `++singleSeq` became `ctx.nextSharedSeq()` — the same shared
     // per-host sequence, pre-incremented, one accessor for single + TXT.
     const taskId = `single-${now.replace(/[^0-9]/g, '')}-${ctx.nextSharedSeq()}`;
@@ -68,7 +73,7 @@ export function createSingleIntake(
       createdAt: now,
       updatedAt: now,
       // Stage 3: a consumed preview fills this and the queue skips its probe.
-      mediaInfo: input.mediaInfo ?? null,
+      mediaInfo: reusePreview ? (input.mediaInfo ?? null) : null,
       request,
       artifacts: [],
       lastPercent: null,

@@ -146,7 +146,10 @@
 
   /** D-109: mirror of core's `FailureKind` — guards the i18n key lookup so an
    *  unknown bucket can never print a raw `queue.failure.x` key on a card. */
-  var FAILURE_KINDS = ['network', 'service', 'forbidden', 'save', 'auth', 'unknown'];
+  var FAILURE_KINDS = [
+    'network', 'service', 'forbidden', 'save', 'auth',
+    'login', 'membership', 'unavailable', 'formats', 'unknown'
+  ];
 
   /**
    * D-115: mirror of shared `EngineStage`. An unknown value is treated as "no

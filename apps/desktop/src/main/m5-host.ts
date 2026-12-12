@@ -30,6 +30,7 @@ import { createTxtImportService } from './txt-import-service.js';
 import type { TxtImportFilePort } from './txt-import-service.js';
 import { randomUUID } from 'node:crypto';
 import { PlaylistPreviewService } from './playlist-preview-service.js';
+import { runWithPrecheckAuth } from './auth/auth-runtime.js';
 import { SiteSupportService, type SiteSupportAuthPort } from './site-support-service.js';
 import type { SiteSupportPortLike } from './m5-channels.js';
 import { createStarPromptService } from './star-prompt-service.js';
@@ -300,11 +301,18 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
 
   // Live playlist probe: the real yt-dlp engine, an opaque UUID ticket and the
   // same 5-minute / single-use / URL-bound cache contract as subtitle preview.
+  // D-348: the listing runs under the account this URL resolves to, so a
+  // private or members-only playlist can be listed at all.
+  const precheckAuth = options.precheckAuth;
   const playlistPreview = new PlaylistPreviewService({
-    probe: (url: string) => options.engine.probePlaylist(url, {
+    probe: (url: string, cookiesFile?: string) => options.engine.probePlaylist(url, {
       jsRuntimePath: options.jsRuntimePath,
       noPlaylist: false,
       flatPlaylist: true,
+      ...(cookiesFile === undefined ? {} : { cookiesFile }),
+    }),
+    ...(precheckAuth === undefined ? {} : {
+      withAuth: (url, run) => runWithPrecheckAuth(precheckAuth, url, run),
     }),
     clock: options.ports.clock,
     newId: () => randomUUID(),

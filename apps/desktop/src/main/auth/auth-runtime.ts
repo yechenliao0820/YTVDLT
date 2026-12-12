@@ -133,3 +133,36 @@ export function createPrecheckAuth(deps: AuthRuntimeDeps): PrecheckAuthPort {
     },
   };
 }
+
+/**
+ * D-348 · run one metadata probe (format list / playlist listing) under the
+ * SAME account the pre-check and the download use.
+ *
+ * `null` from `lease()` means the credentials cannot be produced, and an
+ * unreadable store is a refusal: both throw here instead of quietly probing
+ * anonymously, which would hand the task a media list the bound account never
+ * saw. The returned `profileId` is what the probe actually ran under, so the
+ * caller can record it on the ticket it hands out.
+ */
+export async function runWithPrecheckAuth<T>(
+  auth: PrecheckAuthPort | undefined,
+  url: string,
+  run: (cookiesFile: string | null) => Promise<T>,
+): Promise<{ readonly value: T; readonly profileId: string | null }> {
+  if (auth === undefined) return { value: await run(null), profileId: null };
+  const resolved = await auth.profileIdFor(url);
+  if (!resolved.ok) throw authProbeError('AUTH_CREDENTIAL_UNAVAILABLE');
+  const leased = await auth.lease(url, resolved.profileId);
+  if (leased === null) throw authProbeError('AUTH_CREDENTIAL_UNAVAILABLE');
+  try {
+    return { value: await run(leased.cookiesFile), profileId: resolved.profileId };
+  } finally {
+    await leased.release().catch(() => undefined);
+  }
+}
+
+function authProbeError(code: ErrorCode): Error {
+  // A stable code only: the preview services log `error.code` and never the
+  // message, which could quote a URL.
+  return Object.assign(new Error(code), { code });
+}

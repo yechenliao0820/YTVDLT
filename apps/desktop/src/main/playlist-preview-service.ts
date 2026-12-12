@@ -28,8 +28,21 @@ const MAX_TITLE_LENGTH = 200;
 const MAX_ENTRY_TITLE_LENGTH = 200;
 
 export interface PlaylistPreviewServiceOptions {
-  /** Live probe, already bound to the bundled yt-dlp + JS runtime paths. */
-  readonly probe: (url: string) => Promise<PlaylistInfo>;
+  /**
+   * Live probe, already bound to the bundled yt-dlp + JS runtime paths.
+   *
+   * D-348: `cookiesFile` is the short-lived working copy for `--cookies`; it is
+   * absent for an anonymous probe.
+   */
+  readonly probe: (url: string, cookiesFile?: string) => Promise<PlaylistInfo>;
+  /**
+   * D-348: run the probe under the account this URL resolves to, so a private
+   * or members-only playlist can be listed at all. Absent = anonymous, as before.
+   */
+  readonly withAuth?: <T>(
+    url: string,
+    run: (cookiesFile: string | null) => Promise<T>,
+  ) => Promise<{ readonly value: T; readonly profileId: string | null }>;
   readonly clock: Pick<ClockPort, 'nowEpochMs'>;
   /** Opaque id source; production passes `crypto.randomUUID`. */
   readonly newId: () => string;
@@ -161,7 +174,14 @@ export class PlaylistPreviewService implements PlaylistPreviewPortLike {
 
     let probe = this.inflight.get(url);
     if (probe === undefined) {
-      probe = this.options.probe(url).finally(() => { this.inflight.delete(url); });
+      const withAuth = this.options.withAuth;
+      probe = (withAuth === undefined
+        ? this.options.probe(url).then((playlist) => ({ value: playlist, profileId: null }))
+        : withAuth(url, (cookiesFile) => (
+          cookiesFile === null ? this.options.probe(url) : this.options.probe(url, cookiesFile)
+        )))
+        .then((result) => result.value)
+        .finally(() => { this.inflight.delete(url); });
       this.inflight.set(url, probe);
     }
     let playlist: PlaylistInfo;

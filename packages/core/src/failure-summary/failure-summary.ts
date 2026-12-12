@@ -11,12 +11,12 @@
  *     (the UI owns the strings, so a language switch needs no re-fetch).
  *
  * Deliberate omissions (the vocabulary has no reliable signal for them):
- *   - 「视频不可用 / Video unavailable」: yt-dlp's `Video unavailable` /
- *     `Private video` strings have NO rule in `error-mapper/rules.ts`, so they
- *     arrive as `UNKNOWN`; `UNSUPPORTED_SITE` and `FORMAT_UNAVAILABLE` mean
- *     "this link / this format cannot be used", not "the video is gone".
- *     Mapping any of them onto that bucket would be a guess, so they fall to
- *     `unknown` and the user is pointed at the details.
+ *   - a failed verification, a rejected custom command, a missing local
+ *     component: the user cannot act on the card, so the brief stays generic
+ *     and points at the details.
+ *   - 「视频不可用 / Video unavailable」 used to fall here as well. Since
+ *     D-348 the engine's own `ERROR:` line is classified (`CONTENT_UNAVAILABLE`),
+ *     so only text the engine never produced in that form stays `unknown`.
  *
  * Pure data + pure function: no I/O, no `node:*`, no locale.
  */
@@ -26,16 +26,27 @@ import type { ErrorCode } from '@ytvdlt/shared';
  * The buckets a card may show. Stable identifiers — safe to persist or send
  * over IPC; the human sentence is resolved from `queue.failure.<kind>`.
  */
-export type FailureKind = 'network' | 'service' | 'forbidden' | 'save' | 'auth' | 'unknown';
+export type FailureKind =
+  | 'network'
+  | 'service'
+  | 'forbidden'
+  | 'save'
+  | 'auth'
+  | 'login'
+  | 'membership'
+  | 'unavailable'
+  | 'formats'
+  | 'unknown';
 
 /** Every kind, in display order (contract tests + i18n key coverage). */
 export const FAILURE_KINDS: readonly FailureKind[] = [
-  'network', 'service', 'forbidden', 'save', 'auth', 'unknown',
+  'network', 'service', 'forbidden', 'save', 'auth',
+  'login', 'membership', 'unavailable', 'formats', 'unknown',
 ] as const;
 
 /**
- * Code → kind. Exhaustive over the 17 frozen codes on purpose: appending a code
- * to `ALL_ERROR_CODES` without deciding its bucket breaks
+ * Code → kind. Exhaustive over every code on purpose: appending a code to
+ * `ALL_ERROR_CODES` without deciding its bucket breaks
  * `tests/unit/failure-summary.test.ts` instead of silently shipping `unknown`.
  *
  * Justification per bucket (no keyword guessing — the code IS the signal):
@@ -64,6 +75,14 @@ const KIND_BY_CODE: Readonly<Record<ErrorCode, FailureKind>> = {
   AUTH_PROFILE_MISSING: 'auth',
   AUTH_CREDENTIAL_UNAVAILABLE: 'auth',
   AUTH_COOKIE_FILE_UNAVAILABLE: 'auth',
+  // D-348: the engine's own verdict about a signed-in download. `auth` would
+  // be wrong for all four — the stored credential is fine, what is missing is
+  // a fresh sign-in, an entitlement, an accessible video or any format at all.
+  AUTH_REQUIRED: 'login',
+  MEMBERSHIP_REQUIRED: 'membership',
+  CONTENT_UNAVAILABLE: 'unavailable',
+  NO_FORMATS: 'formats',
+  SITE_UNAVAILABLE: 'service',
   INVALID_URL: 'unknown',
   UNSUPPORTED_SITE: 'unknown',
   FORMAT_UNAVAILABLE: 'unknown',

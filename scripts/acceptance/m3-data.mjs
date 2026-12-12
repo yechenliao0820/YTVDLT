@@ -288,6 +288,8 @@ export const M3_TEST_FILE_MAP = {
   'auth-cookie-export.test.ts': ['A-D346'],
   'auth-login-service.test.ts': ['A-D346'],
   'auth-login-adapters.test.ts': ['A-D346'],
+  // D-348 · 三站接入（Vimeo / Bilibili / YouTube）与认证下载链路。
+  'auth-provider-sites.test.ts': ['A-D348'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */

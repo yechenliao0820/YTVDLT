@@ -89,8 +89,8 @@ describe('A-4.5-03 ErrorMapper · unsupported site', () => {
   it('falls back to UNKNOWN for unrecognised stderr and has metadata for every code', () => {
     const mapper = new ErrorMapper();
     expect(mapper.map('some completely novel failure', ctx()).code).toBe('UNKNOWN');
-    // M1's 17 plus the A2 (D-343) append-only credential codes.
-    expect(Object.keys(CODE_META)).toHaveLength(20);
+    // M1's 17 plus the A2 (D-343) credential codes and the D-348 engine verdicts.
+    expect(Object.keys(CODE_META)).toHaveLength(25);
   });
 });
 

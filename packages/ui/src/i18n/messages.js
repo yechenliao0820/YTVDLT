@@ -234,6 +234,11 @@
       'queue.failure.forbidden': '无法访问该内容',
       'queue.failure.save': '保存文件失败',
       'queue.failure.auth': '账号凭据不可用，请查看详情',
+      // D-348：引擎自己给出的登录 / 会员 / 不可访问 / 无格式结论，各自一句。
+      'queue.failure.login': '该网站要求登录，请重新登录账号',
+      'queue.failure.membership': '当前账号无法取得该资源',
+      'queue.failure.unavailable': '视频不可访问',
+      'queue.failure.formats': '没有可下载的视频格式',
       'queue.failure.unknown': '下载失败，请查看详情',
       'queue.action.cancel': '取消',
       'queue.action.retry': '重试',
@@ -950,6 +955,12 @@
       'queue.failure.forbidden': 'Unable to access this content',
       'queue.failure.save': 'Unable to save the file',
       'queue.failure.auth': 'Account credentials unavailable. See details',
+      // D-348: the engine's own verdict — sign-in, entitlement, inaccessible
+      // video, no formats — each gets its own sentence.
+      'queue.failure.login': 'This site requires sign-in. Please sign in again',
+      'queue.failure.membership': 'This account cannot access the resource',
+      'queue.failure.unavailable': 'The video is not accessible',
+      'queue.failure.formats': 'No downloadable video formats',
       'queue.failure.unknown': 'Download failed. See details',
       'queue.action.cancel': 'Cancel',
       'queue.action.retry': 'Retry',

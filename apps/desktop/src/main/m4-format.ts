@@ -36,6 +36,12 @@ export interface SingleEnqueueInput {
    * skip its own probe (`task-queue.ts`: `if (record.mediaInfo === null)`).
    */
   readonly mediaInfo?: MediaInfo;
+  /**
+   * D-348: the account the consumed preview was probed under (`null` =
+   * anonymous). The intake reuses `mediaInfo` only when it matches the binding
+   * it resolves for this URL.
+   */
+  readonly mediaInfoProfileId?: string | null;
 }
 
 /**

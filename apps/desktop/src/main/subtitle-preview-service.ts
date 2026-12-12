@@ -43,8 +43,22 @@ export interface SubtitlePreviewLogger {
 }
 
 export interface SubtitlePreviewServiceOptions {
-  /** Live probe, already bound to the bundled yt-dlp + JS runtime paths. */
-  readonly probe: (url: string) => Promise<MediaInfo>;
+  /**
+   * Live probe, already bound to the bundled yt-dlp + JS runtime paths.
+   *
+   * D-348: `cookiesFile` is the short-lived working copy the caller must pass
+   * as `--cookies`; it is absent for an anonymous probe, so the one-argument
+   * call keeps meaning exactly what it meant before.
+   */
+  readonly probe: (url: string, cookiesFile?: string) => Promise<MediaInfo>;
+  /**
+   * D-348: run the probe under the account this URL resolves to. Absent = this
+   * build has no auth service and every preview is anonymous, as before.
+   */
+  readonly withAuth?: <T>(
+    url: string,
+    run: (cookiesFile: string | null) => Promise<T>,
+  ) => Promise<{ readonly value: T; readonly profileId: string | null }>;
   /** Injected clock (`CorePorts.clock`) so TTL is testable and timezone-free. */
   readonly clock: Pick<ClockPort, 'nowIso' | 'nowEpochMs'>;
   /** Opaque id source; production passes `crypto.randomUUID`. */
@@ -92,6 +106,12 @@ function toPreviewDto(entry: SubtitlePreviewEntry, tracks: readonly SubtitleTrac
   };
 }
 
+/** One probe result plus the account it ran under (D-348). */
+interface ProbedMedia {
+  readonly media: MediaInfo;
+  readonly profileId: string | null;
+}
+
 export class SubtitlePreviewService implements SubtitlePreviewPort {
   private readonly options: SubtitlePreviewServiceOptions;
   private readonly cache: SubtitlePreviewCache;
@@ -100,7 +120,7 @@ export class SubtitlePreviewService implements SubtitlePreviewPort {
    * yt-dlp process; each caller still receives its own ticket, because sharing
    * a single-use id would break the second caller for no reason.
    */
-  private readonly inflight = new Map<string, Promise<MediaInfo>>();
+  private readonly inflight = new Map<string, Promise<ProbedMedia>>();
 
   constructor(options: SubtitlePreviewServiceOptions) {
     this.options = options;
@@ -131,19 +151,20 @@ export class SubtitlePreviewService implements SubtitlePreviewPort {
     if (url === null) {
       return { ok: false, code: 'PREVIEW_INVALID_URL', message: '字幕预览需要合法的 http(s) 链接' };
     }
-    let media: MediaInfo;
+    let probed: ProbedMedia;
     try {
-      media = await this.probeOnce(url);
+      probed = await this.probeOnce(url);
     } catch (error) {
       this.reportFailure(error);
       return { ok: false, code: 'PREVIEW_FAILED', message: '字幕信息获取失败，请检查链接或网络后重试' };
     }
-    const tracks = collectSubtitleTracks(media);
+    const tracks = collectSubtitleTracks(probed.media);
     const entry = this.cache.put({
       id: this.options.newId(),
       urlKey: url,
-      media,
+      media: probed.media,
       tracks,
+      profileId: probed.profileId,
     });
     return { ok: true, preview: toPreviewDto(entry, tracks) };
   }
@@ -173,13 +194,20 @@ export class SubtitlePreviewService implements SubtitlePreviewPort {
     this.cache.clear();
   }
 
-  private probeOnce(url: string): Promise<MediaInfo> {
+  private probeOnce(url: string): Promise<ProbedMedia> {
     const existing = this.inflight.get(url);
     if (existing !== undefined) return existing;
-    let pending: Promise<MediaInfo> | null = null;
-    pending = (async (): Promise<MediaInfo> => {
+    let pending: Promise<ProbedMedia> | null = null;
+    pending = (async (): Promise<ProbedMedia> => {
       try {
-        return await this.options.probe(url);
+        const withAuth = this.options.withAuth;
+        if (withAuth === undefined) {
+          return { media: await this.options.probe(url), profileId: null };
+        }
+        const result = await withAuth(url, (cookiesFile) => (
+          cookiesFile === null ? this.options.probe(url) : this.options.probe(url, cookiesFile)
+        ));
+        return { media: result.value, profileId: result.profileId };
       } finally {
         if (this.inflight.get(url) === pending) this.inflight.delete(url);
       }
