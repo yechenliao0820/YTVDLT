@@ -258,3 +258,64 @@ describe('D-345 · manifest validation edge cases', () => {
     expect(state.mode).toBe('degraded');
   });
 });
+
+/**
+ * D-353 · a task total WITHOUT a manifest.
+ *
+ * `info.requested_downloads` is unreachable from the progress template in the
+ * bundled 2026.10.26 build (measured `[]` on `-f 100022+30216`), so `expected`
+ * is never available in production. Refusing to aggregate without it made every
+ * merged download end on the last stream's size — the 245 MB video that claimed
+ * "50.8 MB / 50.8 MB". Once every observed stream has finished and reported its
+ * own exact size, the denominator is known: nothing can still be missing.
+ */
+describe('D-353 · observed-set total when no manifest is available', () => {
+  it('aggregates two finished streams from their OWN sizes', () => {
+    const tracker = createStreamTracker();
+    tracker.update(progress({ kind: 'video', formatId: '100022', percent: 100, downloadedBytes: 300, totalBytes: 300 }));
+    const state = tracker.update(progress({ kind: 'audio', formatId: '30216', percent: 100, downloadedBytes: 50, totalBytes: 50 }));
+    expect(state.mode).toBe('exact');
+    expect(state.overallTotalBytes).toBe(350);
+    expect(state.overallDownloadedBytes).toBe(350);
+    expect(state.overallPercent).toBe(100);
+  });
+
+  it('stays `degraded` while any stream is still transferring', () => {
+    const tracker = createStreamTracker();
+    tracker.update(progress({ kind: 'video', formatId: '100022', percent: 100, downloadedBytes: 300, totalBytes: 300 }));
+    const state = tracker.update(progress({ kind: 'audio', formatId: '30216', percent: 40, downloadedBytes: 20, totalBytes: 50 }));
+    expect(state.mode).toBe('degraded');
+    expect(state.overallPercent).toBeNull();
+  });
+
+  it('a stream that appears AFTER an observed total keeps it frozen', () => {
+    const tracker = createStreamTracker();
+    tracker.update(progress({ kind: 'video', formatId: '100022', percent: 100, downloadedBytes: 300, totalBytes: 300 }));
+    tracker.update(progress({ kind: 'audio', formatId: '30216', percent: 100, downloadedBytes: 50, totalBytes: 50 }));
+    // A third transfer appears: the published 350 B was a total of what had
+    // finished, and the denominator growing must never shrink that bar.
+    const state = tracker.update(progress({ kind: 'audio', formatId: '30232', percent: 10, downloadedBytes: 5, totalBytes: 40 }));
+    expect(state.mode).toBe('degraded');
+    expect(state.overallTotalBytes).toBeNull();
+  });
+
+  it('reset() forgets the observed-total latch for the next run', () => {
+    const tracker = createStreamTracker();
+    tracker.update(progress({ kind: 'video', formatId: '100022', percent: 100, downloadedBytes: 300, totalBytes: 300 }));
+    tracker.update(progress({ kind: 'audio', formatId: '30216', percent: 100, downloadedBytes: 50, totalBytes: 50 }));
+    tracker.reset();
+    tracker.update(progress({ kind: 'video', formatId: '100022', percent: 100, downloadedBytes: 300, totalBytes: 300 }));
+    const state = tracker.update(progress({ kind: 'audio', formatId: '30216', percent: 100, downloadedBytes: 50, totalBytes: 50 }));
+    expect(state.mode).toBe('exact');
+    expect(state.overallTotalBytes).toBe(350);
+  });
+
+  it('an estimate is still not a size: both streams must report exact bytes', () => {
+    const tracker = createStreamTracker();
+    tracker.update(progress({ kind: 'video', formatId: '100022', percent: 100, downloadedBytes: 300, totalBytes: 300 }));
+    // The audio line only carries an estimate → its exact size stays unknown.
+    const state = tracker.update(progress({ kind: 'audio', formatId: '30216', percent: 100, downloadedBytes: 50, totalBytesEstimate: 50 }));
+    expect(state.mode).toBe('degraded');
+    expect(state.overallTotalBytes).toBeNull();
+  });
+});

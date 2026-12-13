@@ -703,3 +703,85 @@ describe('auth panel · A3 降级与兜底路径', () => {
     expect(findAll(section, 'data-auth-provider')).toHaveLength(2);
   });
 });
+
+/**
+ * D-352 · 「设置里永远显示登录」的回归防线。
+ *
+ * 业主真机反馈：不论有没有登录，网站那一行永远只有「登录」，看不出账号到底有没有
+ * 生效。网站列表来自注册表、登录状态来自 Profile 列表，两条异步链互不相识——
+ * 于是行文案恒为「登录」。这里钉住三件事：未登录行说未登录、已登录行说已登录
+ * 并把按钮改成「重新登录」、登录成功后同一行立刻变过来（不需要手动刷新页面）。
+ */
+describe('auth panel · D-352 每个网站的登录状态', () => {
+  const EMBEDDED = {
+    ...PROFILE,
+    providerId: 'demo-site',
+    displayName: 'Demo Site',
+    source: 'embedded-login',
+    validationStatus: 'verified',
+  };
+  const PROVIDERS = [
+    { providerId: 'demo-site', displayName: 'Demo Site', loginMode: 'embedded-session', supportsEmbeddedLogin: true },
+    { providerId: 'manual-site', displayName: 'Manual Site', loginMode: 'manual-only', supportsEmbeddedLogin: false },
+  ];
+
+  function providerRow(section: unknown, providerId: string) {
+    return findAll(section, 'data-auth-provider')
+      .find((node) => node.getAttribute('data-auth-provider') === providerId);
+  }
+
+  it('says "not signed in" and offers 登录 when the site has no profile', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+    });
+    const row = providerRow(section, 'demo-site');
+    expect(findAll(row, 'data-auth-state')[0]?.getAttribute('data-auth-state')).toBe('signed-out');
+    expect(textOf(row)).toContain('settings.auth.providerSignedOut');
+    expect(findAll(row, 'data-auth-login')[0]?.textContent).toBe('settings.auth.login');
+  });
+
+  it('says "signed in: <name>" and offers 重新登录 once a profile exists', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [EMBEDDED] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+    });
+    const row = providerRow(section, 'demo-site');
+    expect(findAll(row, 'data-auth-state')[0]?.getAttribute('data-auth-state')).toBe('signed-in');
+    expect(textOf(row)).toContain('settings.auth.providerSignedIn');
+    expect(textOf(row)).toContain('Demo Site');
+    expect(findAll(row, 'data-auth-login')[0]?.textContent).toBe('settings.auth.relogin');
+  });
+
+  it('flags an expired profile in the same line', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [{ ...EMBEDDED, validationStatus: 'expired' }] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+    });
+    expect(textOf(providerRow(section, 'demo-site'))).toContain('settings.auth.providerExpired');
+  });
+
+  it('flips the row to "signed in" right after a successful finish', async () => {
+    let signedIn = false;
+    const { section } = await setup({
+      // The panel refreshes after a completed login, so the second LIST call
+      // already sees the saved profile — the row must follow it without a
+      // page reload.
+      [CHANNELS.list]: () => ({ available: true, profiles: signedIn ? [EMBEDDED] : [] }),
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      [CHANNELS.loginComplete]: {
+        ok: true, profile: EMBEDDED, replaced: false, validationStatus: 'verified', exported: 2,
+        dropped: { expired: 0, malformed: 0, outsideOrigins: 0, duplicates: 0 },
+      },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    signedIn = true;
+    find(section, 'settings-auth-login-finish').click();
+    await flush();
+    const row = providerRow(section, 'demo-site');
+    expect(textOf(row)).toContain('settings.auth.providerSignedIn');
+    expect(findAll(row, 'data-auth-login')[0]?.textContent).toBe('settings.auth.relogin');
+  });
+});

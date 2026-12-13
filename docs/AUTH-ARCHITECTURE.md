@@ -328,6 +328,8 @@ interface AuthProvider {
 **关键区分**：`allowedNavigationOrigins`（登录过程可以跳转去的地方）≠ `cookieOrigins`（最终可以导出 Cookie 的地方）。
 **绝不能因为第三方登录页需要跳转，就把该第三方域名的全部 Cookie 自动导出。**
 
+**跨域回跳必须登记（D-351）**：扫码登录的最后一跳常常是站点自己的 SSO 中转域（Bilibili：`passport.bilibili.com` → `passport.biligame.com/x/passport-login/web/crossDomain?…&gourl=…` → `www.bilibili.com`）。名单逐 origin 列举，漏一个来源 `will-navigate` 就 `preventDefault`，页面停在「已登录，跳转中…」——而 Cookie 可能已经由轮询响应的 Set-Cookie 落进分区（所以「关掉窗口再点一次」看起来会成功）。登记回跳域**只影响导航**，`cookieOrigins` 不动；被拒的导航会写 `auth.session` / `navigation refused`（只记 origin+pathname，query 永不入日志）。
+
 ### 4.6 Electron Auth Session（`electron-auth-session.ts`，A3）
 
 见 §5.3 与 §8.6。**不使用默认 Session**，不与主窗口共享，不加载主应用 Preload Bridge。
@@ -570,6 +572,7 @@ interface AuthProvider {
   `domain` / `expirationDate` / `hostOnly` / `httpOnly` / `path` / `secure` / `session` 可选；
   `CookiesSetDetails` **没有** `hostOnly` / `session` 字段（session 由 `expirationDate` 缺省推导）。
 - `flushStore()`：Cookie 每 30 秒或 512 次操作才落盘——读取用 `get()` 不受影响，但**跨重启保留**要显式 flush。
+- **关闭窗口 ≠ 取消登录（D-351）**：`complete()` 只要求 `active` 指向该 provider，不要求窗口仍开着——扫码确认后关窗是正常动作，读分区导出不需要窗口。真正的放弃只有 `cancel()`（关窗 + 清分区 + `flushStore`，D-349）；`logout` 同样清站点会话。
 
 ---
 

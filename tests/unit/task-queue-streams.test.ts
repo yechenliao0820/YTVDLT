@@ -9,7 +9,7 @@
  *   - restart() clears the previous run's streams (D-107 parity).
  */
 import { describe, it, expect } from 'vitest';
-import { HistoryStore, TaskQueue } from '@ytvdlt/core';
+import { HistoryStore, TaskQueue, sumArtifactBytes } from '@ytvdlt/core';
 import type {
   DownloadEngine, DownloadRequest, EngineEvent, MediaInfo, TaskRecord,
 } from '@ytvdlt/shared';
@@ -224,5 +224,62 @@ describe('D-345 · queue publishes stream state', () => {
     expect(task?.overallPercent).toBe(100);
     expect(task?.streams?.every((stream) => stream.status === 'complete')).toBe(true);
     expect(history.keys()).toHaveLength(1);
+  });
+});
+
+/**
+ * D-353 · 完成态记录的是「产物多大」，不是「最后一条流多大」。
+ *
+ * 业主真机：一个 245 MB 的合并视频，卡片写「100.0% · 50.8 MB / 50.8 MB」——
+ * 那是音频流。分开下载再合并时，`lastTotalBytes` / `overallTotalBytes` 都是传输口径；
+ * 引擎交回产物时量到的 `sizeBytes` 才是用户能在文件夹里看到的那份文件。
+ */
+describe('D-353 · 完成时记录真实产物字节', () => {
+  it('stores the measured artifact size next to the transfer figures', async () => {
+    const { queue } = harness([
+      progressLine('137', 'video', 100, 900, 900),
+      progressLine('140', 'audio', 100, 100, 100),
+    ], 'complete');
+    await queue.enqueue(record('t1'));
+    await tick(80);
+    const task = queue.get('t1');
+    expect(task?.state).toBe('Completed');
+    // The scripted engine hands over ONE artifact measured at 1000 bytes.
+    expect(task?.artifactBytes).toBe(1000);
+    // The transfer numbers are untouched: the last stream was 100 B, and the
+    // observed-set total is 1000 B — both are kept, neither is renamed.
+    expect(task?.lastTotalBytes).toBe(100);
+    expect(task?.overallTotalBytes).toBe(1000);
+  });
+
+  it('a failed run carries no measured size at all', async () => {
+    const { queue } = harness([
+      progressLine('137', 'video', 40, 360, 900),
+    ], 'fail');
+    await queue.enqueue(record('t1'));
+    await tick(80);
+    const task = queue.get('t1');
+    expect(task?.state).toBe('Error');
+    // Nothing was handed over, so there is no product size to report — never 0,
+    // never the partial transfer bytes.
+    expect(task?.artifactBytes ?? null).toBeNull();
+  });
+});
+
+describe('D-353 · sumArtifactBytes', () => {
+  it('sums only measured files and never invents a size', () => {
+    const sizes = new Map<string, number | null>([
+      ['C:/out/a.mp4', 900], ['C:/out/b.mkv', 100], ['C:/out/c.srt', null], ['C:/out/d.jpg', 0],
+    ]);
+    expect(sumArtifactBytes(['C:/out/a.mp4', 'C:/out/b.mkv', 'C:/out/c.srt', 'C:/out/d.jpg'], sizes))
+      .toBe(1000);
+    expect(sumArtifactBytes(['C:/out/c.srt', 'C:/out/unknown.mp4'], sizes)).toBeNull();
+  });
+
+  it('a missing size does not turn a partial sum into a "total"', () => {
+    const sizes = new Map<string, number | null>([['C:/out/a.mp4', 900]]);
+    // The subtitle was not measured: its bytes are simply absent, the media
+    // size is still a real measurement.
+    expect(sumArtifactBytes(['C:/out/a.mp4', 'C:/out/a.en.srt'], sizes)).toBe(900);
   });
 });

@@ -253,6 +253,12 @@
 
     function paint(profiles) {
       if (nodes.list === null) return;
+      // D-352: the sign-in view paints the same accounts as per-SITE state. It
+      // gets the list from here instead of issuing a second IPC round trip, so
+      // the profile rows and the "已登录 / 未登录" line can never disagree.
+      if (loginView !== null && typeof loginView.setProfiles === 'function') {
+        loginView.setProfiles(profiles);
+      }
       clear(nodes.list);
       if (!profiles || profiles.length === 0) {
         nodes.list.appendChild(text('p', 'note', t('settings.auth.empty')));

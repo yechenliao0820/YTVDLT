@@ -49,6 +49,24 @@
     var nodes = { providers: null, loginBox: null, loginState: null };
     /** 正在进行的登录（providerId）；窗口本身在主进程，这里只记「谁」。 */
     var loginProviderId = null;
+    /**
+     * D-352: 最近一次拿到的两份数据，各自缓存。
+     *
+     * 登录状态来自 **Profile 列表**（主进程认证服务），网站列表来自
+     * **Provider 列表**（注册表）。这两份是两个通道、两条异步链，谁先回来不一定；
+     * 只缓存其中一份会让「已登录」在另一次重绘里被抹回「登录」。所以两边都存，
+     * 任何一边更新都整块重画。
+     */
+    var providers = [];
+    var profiles = [];
+    /**
+     * D-352: 「网站列表还没拿到」与「拿到了但是空的」是两件事。
+     *
+     * 面板装载时会先把 Profile 列表推过来（`setProfiles`），此时 provider 通道可能
+     * 还没应答；如果这时就按「空列表」重画，会多出一句「还没有任何网站通过核对」——
+     * 那是谎报。只有真的收到过一次 provider 应答，才允许画这一块。
+     */
+    var providersLoaded = false;
 
     function text(tag, className, content) {
       var element = doc.createElement(tag);
@@ -115,10 +133,42 @@
       return { providers: providers, loginBox: loginBox };
     }
 
-    function paintProviders(providers) {
-      if (nodes.providers === null) return;
+    /**
+     * D-352 · 这个网站当前用哪个 Profile。
+     *
+     * 一个站点可能同时有「应用内登录」和「手动导入」两份凭据（A1 与 A3 并存）。
+     * 显示优先级：应用内登录（它带着站点会话，能退出登录）→ 最近更新的那份。
+     * 只读 DTO 的非敏感字段，不涉及任何 Cookie 值。
+     */
+    function profileFor(providerId) {
+      var best = null;
+      for (var i = 0; i < profiles.length; i += 1) {
+        var entry = profiles[i];
+        if (entry === null || typeof entry !== 'object' || entry.providerId !== providerId) continue;
+        if (best === null) { best = entry; continue; }
+        if (best.source !== 'embedded-login' && entry.source === 'embedded-login') { best = entry; continue; }
+        if (best.source === entry.source
+          && String(entry.updatedAt || '') > String(best.updatedAt || '')) best = entry;
+      }
+      return best;
+    }
+
+    /** D-352: 一句话说明这个网站有没有凭据——这正是业主看不到的那一行。 */
+    function stateTextOf(profile) {
+      if (profile === null) return t('settings.auth.providerSignedOut');
+      var name = typeof profile.displayName === 'string' && profile.displayName !== ''
+        ? profile.displayName : profile.providerId;
+      if (profile.validationStatus === 'expired') {
+        return t('settings.auth.providerExpired', { name: name });
+      }
+      if (profile.source === 'embedded-login') return t('settings.auth.providerSignedIn', { name: name });
+      return t('settings.auth.providerConfigured', { name: name });
+    }
+
+    function renderProviders() {
+      if (nodes.providers === null || !providersLoaded) return;
       clear(nodes.providers);
-      if (!providers || providers.length === 0) {
+      if (providers.length === 0) {
         // 注册表为空是如实的状态：没有任何网站通过了「允许嵌入式登录」的核对。
         nodes.providers.appendChild(text('p', 'note', t('settings.auth.loginNone')));
         return;
@@ -128,18 +178,36 @@
         row.className = 'row';
         row.setAttribute('data-auth-provider', provider.providerId);
         row.appendChild(text('span', 'label', provider.displayName));
-        if (provider.supportsEmbeddedLogin === true) {
-          var login = doc.createElement('button');
-          login.type = 'button';
-          login.setAttribute('data-auth-login', provider.providerId);
-          login.textContent = t('settings.auth.login');
-          login.addEventListener('click', function () { start(provider.providerId); });
-          row.appendChild(login);
-        } else {
+        if (provider.supportsEmbeddedLogin !== true) {
           row.appendChild(text('span', 'note', t('settings.auth.manualOnly')));
+          nodes.providers.appendChild(row);
+          return;
         }
+        var profile = profileFor(provider.providerId);
+        var state = text('span', 'note', stateTextOf(profile));
+        state.setAttribute('data-auth-state', profile === null ? 'signed-out' : 'signed-in');
+        row.appendChild(state);
+        var login = doc.createElement('button');
+        login.type = 'button';
+        login.setAttribute('data-auth-login', provider.providerId);
+        // 已有凭据时这一行说的是「重新登录」——同一个动作，不同的含义。
+        login.textContent = t(profile === null ? 'settings.auth.login' : 'settings.auth.relogin');
+        login.addEventListener('click', function () { start(provider.providerId); });
+        row.appendChild(login);
         nodes.providers.appendChild(row);
       });
+    }
+
+    function paintProviders(list) {
+      providers = Array.isArray(list) ? list : [];
+      providersLoaded = true;
+      renderProviders();
+    }
+
+    /** D-352: 面板把 Profile 列表推过来（同一 section 内的两条链，不额外发 IPC）。 */
+    function setProfiles(list) {
+      profiles = Array.isArray(list) ? list : [];
+      renderProviders();
     }
 
     function load() {
@@ -254,6 +322,6 @@
       }).catch(function () { report(errorText('AUTH_UNAVAILABLE'), 'error'); });
     }
 
-    return { build: build, load: load, start: start, logout: logout };
+    return { build: build, load: load, start: start, logout: logout, setProfiles: setProfiles };
   };
 })(typeof window === 'undefined' ? this : window);

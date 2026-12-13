@@ -195,6 +195,8 @@
       // ETA are optional independently, so one monolithic template cannot fit.
       'queue.card.size': '{done} / {total}',
       'queue.card.eta': '剩余 {eta}',
+      // D-353: a finished task shows what is ON DISK, not a transfer number.
+      'queue.card.totalSize': '共 {size}',
       // D-345: task-level vs stream-level copy. `overall` is only used when the
       // byte-weighted denominator is exact; otherwise the bar says 当前流.
       'queue.card.overall': '总体 {percent}',
@@ -546,10 +548,14 @@
       'settings.auth.remove': '删除',
       'settings.auth.removeConfirm': '确认删除',
       'settings.auth.login': '登录',
+      'settings.auth.providerSignedOut': '未登录',
+      'settings.auth.providerSignedIn': '已登录：{name}',
+      'settings.auth.providerConfigured': '已配置（手动导入）：{name}',
+      'settings.auth.providerExpired': '已登录：{name}（凭据已失效）',
       'settings.auth.loginNone': '还没有任何网站通过「允许应用内登录」的核对，请继续使用手动导入。',
       'settings.auth.manualOnly': '该网站只支持手动导入 Cookie。',
       'settings.auth.loginStarting': '正在打开登录窗口…',
-      'settings.auth.loginAwaiting': '登录中：请在「{site}」的窗口里完成登录，然后点「完成登录」。',
+      'settings.auth.loginAwaiting': '登录中：在「{site}」窗口里扫码并确认（完成之后可以直接关掉窗口），然后点「完成登录」。',
       'settings.auth.loginFinish': '完成登录',
       'settings.auth.loginCancel': '取消登录',
       'settings.auth.loginDone': '登录成功，凭据已保存。',
@@ -920,6 +926,8 @@
       'queue.card.progress.plain': '{percent}%',
       'queue.card.size': '{done} / {total}',
       'queue.card.eta': '{eta} left',
+      // D-353: a finished task shows what is ON DISK, not a transfer number.
+      'queue.card.totalSize': 'Total {size}',
       // D-345: task-level vs stream-level copy (see the zh block).
       'queue.card.overall': 'Overall {percent}',
       'queue.card.currentStream': 'Current stream {percent}',
@@ -1266,10 +1274,14 @@
       'settings.auth.remove': 'Delete',
       'settings.auth.removeConfirm': 'Confirm delete',
       'settings.auth.login': 'Sign in',
+      'settings.auth.providerSignedOut': 'Not signed in',
+      'settings.auth.providerSignedIn': 'Signed in: {name}',
+      'settings.auth.providerConfigured': 'Configured (manual import): {name}',
+      'settings.auth.providerExpired': 'Signed in: {name} (credentials expired)',
       'settings.auth.loginNone': 'No site has passed the "in-app sign-in allowed" check yet — keep using manual import.',
       'settings.auth.manualOnly': 'This site only supports manual cookie import.',
       'settings.auth.loginStarting': 'Opening the sign-in window…',
-      'settings.auth.loginAwaiting': 'Signing in: finish in the "{site}" window, then press "Finish sign-in".',
+      'settings.auth.loginAwaiting': 'Signing in: scan and confirm in the "{site}" window (closing it afterwards is fine), then press "Finish sign-in".',
       'settings.auth.loginFinish': 'Finish sign-in',
       'settings.auth.loginCancel': 'Cancel sign-in',
       'settings.auth.loginDone': 'Signed in; the credentials are stored.',

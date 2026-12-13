@@ -32,7 +32,9 @@ const TASK_STATES: ReadonlySet<string> = new Set([
 /** The five `DownloadRequest` domains; a broken one makes the request unusable. */
 const REQUEST_DOMAINS: readonly string[] = ['format', 'subtitle', 'paths', 'network', 'advanced'];
 const NUMERIC_PROGRESS_KEYS: readonly string[] = [
-  'lastDownloadedBytes', 'lastTotalBytes', 'lastSpeedBps', 'lastEtaSec',
+  // D-353: `artifactBytes` is the same kind of display cache as the other four
+  // (a measured figure, `null` = unknown) and gets the same treatment.
+  'lastDownloadedBytes', 'lastTotalBytes', 'lastSpeedBps', 'lastEtaSec', 'artifactBytes',
 ];
 
 /** D-345: the four aggregate modes a snapshot may carry. */

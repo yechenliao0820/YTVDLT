@@ -220,6 +220,12 @@ export interface TaskListItemDto {
    *  `totalBytes` above stay the CURRENT stream's numbers. */
   readonly overallDownloadedBytes?: number | null;
   readonly overallTotalBytes?: number | null;
+  /**
+   * D-353: the REAL size of this run's output (verified artifacts, engine-
+   * measured). Present only once a run completed; `null` = never measured.
+   * The card uses it for a finished task instead of a per-stream transfer size.
+   */
+  readonly artifactBytes?: number | null;
   /** D-345: the current stream's speed/ETA. Task-level fields above go null
    *  when several streams are involved — a stream number must not pose as the
    *  task's speed. */
@@ -335,6 +341,9 @@ export function toTaskListItem(
     artifactCount: record.artifacts.length,
     downloadedBytes: record.lastDownloadedBytes ?? null,
     totalBytes: record.lastTotalBytes ?? null,
+    // D-353: the measured output size; `undefined` (not `null`) for records that
+    // predate it keeps old snapshots byte-identical.
+    ...(record.artifactBytes === undefined ? {} : { artifactBytes: record.artifactBytes }),
     // D-345: a multi-stream run must not present one stream's speed / ETA as the
     // task's. Those move to `streamSpeedBps` / `streamEtaSec` below; the
     // task-level fields stay `null` because the task's real throughput is not

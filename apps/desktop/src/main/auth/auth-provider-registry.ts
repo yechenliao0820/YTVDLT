@@ -269,6 +269,14 @@ export const AUTH_PROVIDERS: readonly AuthProvider[] = Object.freeze([
     loginMode: 'embedded-session',
     loginUrl: 'https://passport.bilibili.com/login',
     allowedNavigationOrigins: [
+      // D-351: the QR flow finishes with a cross-domain hop to
+      // `https://passport.biligame.com/x/passport-login/web/crossDomain?ticket=…&gourl=…`
+      // (the page reads it from the poll response's `data.url`). Without this
+      // origin `will-navigate` refused it and the page sat on "已登录,跳转中…"
+      // forever — while the cookies had already been set by the poll's
+      // Set-Cookie header, which is why REOPENING the window looked successful.
+      // Navigation only: `cookieOrigins` below deliberately does NOT include it.
+      'https://passport.biligame.com',
       'https://passport.bilibili.com',
       'https://www.bilibili.com',
       'https://s1.hdslb.com',

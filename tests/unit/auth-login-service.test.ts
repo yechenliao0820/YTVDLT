@@ -93,6 +93,8 @@ interface Harness {
   profiles: AuthProfileDto[];
   failSave: boolean;
   failClear: boolean;
+  /** D-351: the port itself, so a test can close the window the way a USER does. */
+  session: AuthLoginSessionPort;
 }
 
 function build(options: {
@@ -109,6 +111,7 @@ function build(options: {
     profiles: options.profiles ?? [],
     failSave: false,
     failClear: false,
+    session: null as never,
   };
   state.cookies.set('persist:ytvdlt-auth-v1-demo-site', options.cookies ?? [SITE_COOKIE, IDP_COOKIE]);
   state.cookies.set('persist:ytvdlt-auth-v1-probe-site', options.cookies ?? [SITE_COOKIE, IDP_COOKIE]);
@@ -134,6 +137,8 @@ function build(options: {
       return state.failClear ? { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' } : { ok: true, value: null };
     },
   };
+
+  state.session = session;
 
   const auth = {
     authWorkDir: 'C:/data/auth-work',
@@ -411,5 +416,43 @@ describe('auth login · Renderer 只拿非敏感信息', () => {
     for (const forbidden of ['https://', 'persist:', 'idp.example', 'demo.example']) {
       expect(serialized).not.toContain(forbidden);
     }
+  });
+});
+
+/**
+ * D-351 · 关掉登录窗口不等于放弃这次登录。
+ *
+ * 真机反馈：B 站扫码、手机确认之后，用户自然会**关掉那个窗口**再回到设置页点
+ * 「完成登录」。旧的 `complete()` 还要求窗口仍开着，于是这一步必然回
+ * `AUTH_LOGIN_NOT_ACTIVE`——用户看到的报告是「登录未进行」，尽管 Cookie 早就在
+ * 那个 `persist:` 分区里了。会话是持久的，读 Cookie 不需要窗口活着；
+ * 真正的「放弃」只有 `cancel()`（它同时清分区，D-349）。
+ */
+describe('auth login · D-351 窗口已关闭仍可完成', () => {
+  it('completes the export after the user closes the window', async () => {
+    const h = build();
+    await h.service.start('demo-site');
+    // The user closes the sign-in window (no cancel: the session must survive).
+    await h.session.close('persist:ytvdlt-auth-v1-demo-site');
+    expect(h.session.isOpen('persist:ytvdlt-auth-v1-demo-site')).toBe(false);
+
+    const done = await h.service.complete('demo-site');
+    expect(done.ok).toBe(true);
+    expect(h.saved).toHaveLength(1);
+    expect(h.saved[0]?.providerId).toBe('demo-site');
+  });
+
+  it('still refuses a provider that was never started', async () => {
+    const h = build();
+    expect(await h.service.complete('demo-site')).toEqual({ ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' });
+  });
+
+  it('a closed window with no cookies reports "nothing to export", not a fake success', async () => {
+    const h = build();
+    h.cookies.set('persist:ytvdlt-auth-v1-demo-site', []);
+    await h.service.start('demo-site');
+    await h.session.close('persist:ytvdlt-auth-v1-demo-site');
+    expect(await h.service.complete('demo-site')).toEqual({ ok: false, code: 'AUTH_LOGIN_NO_CREDENTIALS' });
+    expect(h.saved).toEqual([]);
   });
 });

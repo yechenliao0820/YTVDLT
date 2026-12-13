@@ -68,6 +68,14 @@ function formatIdOf(raw: string | undefined): string | null {
  *   - entries      — the streams this task will download, in download order
  * Malformed entries are dropped, never invented; duplicate ids are kept so the
  * aggregator can refuse to use an ambiguous set.
+ *
+ * D-353: an EMPTY list is not an answer either. Measured on the bundled
+ * 2026.10.26 build (`-f 100022+30216`, i.e. two streams): the rendered field is
+ * `[]` on every line, and `%(info.requested_downloads)j` / `.0.filesize` /
+ * `.:j` all render `NA` — the key is simply not reachable from the progress
+ * template. Treating that `[]` as "yt-dlp says one format" latched the run to
+ * `degraded` for every merged download, so the card could never show a task
+ * total. `[]` therefore means "no manifest", exactly like `NA`.
  */
 export function parseExpectedStreams(raw: string | undefined): ExpectedStream[] | undefined {
   const token = (raw ?? '').trim();
@@ -79,6 +87,7 @@ export function parseExpectedStreams(raw: string | undefined): ExpectedStream[] 
     return undefined;
   }
   if (!Array.isArray(parsed)) return undefined;
+  if (parsed.length === 0) return undefined;
   const streams: ExpectedStream[] = [];
   for (const entry of parsed) {
     if (typeof entry !== 'object' || entry === null) continue;

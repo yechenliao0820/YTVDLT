@@ -441,7 +441,11 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
     const authLogin = createAuthLoginService({
       registry: createAuthProviderRegistry(AUTH_PROVIDERS),
       auth: authService,
-      session: createElectronAuthSessionPort(),
+      session: createElectronAuthSessionPort({
+        // D-351: a refused navigation must leave a trace — it used to be the
+        // only evidence-free failure in the sign-in path.
+        warn: (event, payload) => { void logger.warn('auth.session', event, payload); },
+      }),
       probe: createAuthValidationProbe(),
       nowIso: () => ports.clock.nowIso(),
       nowEpochSec: () => Math.floor(ports.clock.nowEpochMs() / 1000),
