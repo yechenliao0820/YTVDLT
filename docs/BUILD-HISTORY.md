@@ -192,10 +192,11 @@
 | 项 | 内容 |
 |---|---|
 | 版本 | 0.3.6（根 `package.json` 与 `apps/desktop/package.json` 同步；十进制进位，无两位数段） |
-| 提交 | `2cfbe55`（提版 + 随包说明 + CHANGELOG + 中英 README + 截图 + 预算）。打包在提交前于工作树完成，**随包内容与该提交一致**（该提交只含文档 / 截图 / 预算 / `release-notes.js`，asar 内已逐条验到本轮文案） |
-| 命令 | `node scripts/build-desktop.mjs` → `node node_modules/electron-builder/cli.js --config apps/desktop/electron-builder.yml --config.directories.buildResources=apps/desktop/build --config.directories.output=dist-0.3.6 -c.extraMetadata.main=apps/desktop/dist/main/main.cjs -c.electronDist=node_modules/electron/dist --win nsis`。本机 PATH 有 node（v22.23.4），直接用系统 node 跑 cli.js（坑 153 的 WSL 垫片问题未出现）。**只打安装版**（铁律 9） |
-| 产物 | `dist-0.3.6/YTVDLT.Setup.0.3.6.exe` 229,416,660 B `sha256:78eb827693eac60b6fd54bb6c57fca65b0b0830bc9213870e74c95c01b52abf6`；`YTVDLT.Setup.0.3.6.exe.blockmap` 241,034 B；`latest.yml` 341 B。**同一轮首次打包（`--win nsis portable`）产出的 229,416,623 B / `sha256:f127dcaa…` 被作废**：那次打包后才发现 `release-notes.js` 里的覆盖率数字要改成最终值，重新 `build-desktop` 后重打了一遍，旧目录整个删除（不作交付，不上传） |
-| latest.yml | `version: 0.3.6`，`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.6.exe`（D-313），`size` 229,416,660，`releaseDate` 2026-12-13T02:31:12.273Z |
-| 校验 | 安装包与 `win-unpacked/YTVDLT.exe` 版本资源 = 0.3.6；256 档图标 DIB 载荷在 exe 内命中（坑 9）；`resources/runtime/` 三件套齐全（`yt-dlp.exe` 23,575,744 B、`node.exe`、`ffmpeg/`）；asar 2,132,983 B / 85 条，内含 `release-notes.js` 的 0.3.6 条目（`93.20 / 86.70`、`cross-domain relay`、`providerSignedIn` 三个串均在字节流里命中）；打包后就地还原被改写的根 `package.json`（坑 2），还原后 `git diff` 仅剩 `version` 一行 |
-| 发布 | **v0.3.6**，tag 指向 `dev` 的本轮提交（`target_commitish` = 该提交 SHA）。与 0.3.5 的差别：那次的 tag 必须落在 `main` 头（PR 已合并），本次 PR 尚未创建，故 tag 直接指向 `dev` 上的发版提交——`main` 合并后 tag 仍在同一提交上，不需要移动 |
-| 未做 | 未打便携版（本次首轮误带 `portable`，已作废重打）；**未做安装 / 升级 / 卸载真机验证**（0.3.6 的三条修复只有自动化与真机反馈两侧证据，升级路径未在真机上跑过） |
+| 提交 | 见下「发布」一行（tag 指向的提交）。asar 内已逐条验到本轮 `release-notes.js` 文案（「账号与认证（全新）」与 `Accounts & authentication (new)` 两个串在字节流里命中） |
+| 命令 | `node scripts/build-desktop.mjs` → `node node_modules/electron-builder/cli.js --config apps/desktop/electron-builder.yml --config.directories.buildResources=apps/desktop/build --config.directories.output=dist-0.3.6 -c.extraMetadata.main=apps/desktop/dist/main/main.cjs -c.electronDist=node_modules/electron/dist --win nsis`。系统 node v22.23.4 直接跑 `cli.js`。**只打安装版**（铁律 9） |
+| 产物 | `dist-0.3.6/YTVDLT.Setup.0.3.6.exe` **229,417,982 B** `sha256:251183278856ba54167df555543fd2f5c2d336f0f4425bdcdd01f376288536b8`；`YTVDLT.Setup.0.3.6.exe.blockmap` 241,041 B；`latest.yml` 341 B（`version: 0.3.6`，点号资产名，`size` 229,417,982） |
+| 被作废的两轮 | **① `229,416,623 B` `sha256:f127dcaa…`**：首轮命令误带 `portable`，且 `release-notes` 里覆盖率数字非最终值。**② `229,416,660 B` `sha256:78eb8276…2abf6` 曾真实发布过一次**——业主指出 0.3.6 的说明只写了最后三条修复，而 0.3.5 之后实际落了 D-338…D-353 整段（含整套账号与认证、多流进度、观感、关机）。该包与对应 Release / tag 已撤回，说明按完整变更集重写后重打为本行的产物。两轮旧目录改名留档（`dist-0.3.6-prev-*`），未再交付 |
+| 校验 | 安装包与 `win-unpacked/YTVDLT.exe` 版本资源 = 0.3.6；256 档图标 DIB 载荷在 exe 内命中（坑 9）；`resources/runtime/` 三件套齐全；asar 2,134,xxx B、内含本轮 `release-notes.js`；打包后就地还原被改写的根 `package.json`（坑 2），还原后 `git diff` 仅剩 `version` 一行 |
+| 发布 | **v0.3.6**，tag 指向 `dev` 上本轮最后一个提交（`target_commitish` = 该提交 SHA）。`main` 合并后 tag 仍在同一提交上，不需要移动 |
+| 未做 | 未打便携版（首轮误带后作废）；**未做安装 / 升级 / 卸载真机验证** |
+| 教训 | 发版说明必须覆盖 **上一版 tag → 本次提交** 的全部用户可见变更（`git log --oneline <prevTag>..HEAD` 逐条过），不能只写「这轮修的三个 bug」。0.3.6 的说明漏了 A0–A4 整套账号体系，业主一眼看出——这是流程缺口，不是笔误 |

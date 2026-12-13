@@ -24,38 +24,57 @@ dialog on first launch.
 | | |
 |---|---|
 | Released | 2026-12-13 |
-| Artifact | `YTVDLT.Setup.0.3.6.exe` — NSIS installer, Windows x64, 229,416,660 B |
-| SHA-256 | `78eb827693eac60b6fd54bb6c57fca65b0b0830bc9213870e74c95c01b52abf6` |
+| Artifact | `YTVDLT.Setup.0.3.6.exe` — NSIS installer, Windows x64, 229,417,982 B |
+| SHA-256 | `251183278856ba54167df555543fd2f5c2d336f0f4425bdcdd01f376288536b8` |
 | Tag / release baseline | `v0.3.6` |
 | Downloads | [Release 0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
 
-**What changed in 0.3.6** — three defects reported from a real machine, all of
-them in the "looks like it ran, but nothing happened" category (D-351…D-353).
+**What changed in 0.3.6** — the account system lands (D-338…D-353). 0.3.5 was
+released on 2026-12-09; four days of work later this release adds an authentication
+surface and a batch of correctness fixes, 78 files changed.
 
-**Bilibili sign-in no longer freezes.** Scanning the QR code and confirming on
-the phone used to stop the sign-in window on "confirm on your phone": the QR
-flow ends with a hop to the site's cross-domain relay, and the window's
-navigation allow-list did not declare that origin, so the page was held one
-frame before the redirect. It now reaches "signed in, redirecting". Two related
-honesty fixes came with it: **closing the sign-in window no longer means
-abandoning the sign-in** (only "cancel" clears that site's session), and a
-navigation the window refuses now leaves a log line (origin and path only —
-never the query string, which carries the session ticket).
+**Accounts & authentication — new.** *Settings → Accounts & authentication* manages
+your own site credentials two ways. **Manual import**: pick a Netscape `cookies.txt`
+you exported, choose which of its domains become the account, and the credentials are
+encrypted with the OS key store — the renderer never sees a path, a file name or a
+cookie value. **In-app sign-in**: Vimeo, Bilibili and YouTube are registered and
+usable; each gets an isolated Electron session and a hardened window with no preload
+bridge, and only the cookies of that site's declared origins are exported (identity
+providers such as `accounts.google.com` and third-party tracking cookies never leave
+the session). An account is resolved once, before a task is queued, and the pre-check,
+the format list, the subtitle and playlist previews and the download all use that same
+account — confirming a playlist preview after switching accounts is refused as a whole
+batch instead of downloading the list you saw with somebody else's credentials. Each
+task gets its own short-lived working copy of the cookies, deleted when the task ends.
+Public suffixes can never act as an account's authorized domain, and a missing,
+expired or undecryptable profile is an explicit error rather than a silent fall back.
 
-**Accounts & authentication finally shows its state.** Before, every site
-offered a "Sign in" button whether or not an account existed, so you could not
-tell whether the credentials had been stored at all. Each row now reads
-"Not signed in" or "Signed in: <site>", and the button becomes "Sign in again".
+**Progress and size.** While video and audio download separately the bar no longer
+jumps back to 0%: each stream is tracked on its own, the task percentage is
+byte-weighted rather than an average of percentages, and the card lists each stream's
+state. A finished merged download now reports the **measured size of the file you got**
+("Total 245.0 MB") instead of the last stream's bytes — the engine's expected-stream
+list turned out to be unreachable from its progress output, so the denominator is now
+summed from the streams' own completed byte counts. Transfer figures and product size
+stay two separate numbers.
 
-**A finished merged download reports the real file size.** Video and audio are
-downloaded separately and then merged, and the card ended on the *last stream's*
-size — a 245 MB video reported "50.8 MB / 50.8 MB". The engine's expected-stream
-list turns out not to be reachable from its progress output in this build, so the
-denominator was never available. Once every stream has finished with an exact
-byte count the total is now summed from those counts, and a completed task shows
-the measured size of the file in your folder ("100.0% · Total 245.0 MB").
-Transfer figures and product size are now two separate numbers that never pose as
-each other.
+**Three real-machine fixes** (the trigger for this release, D-351…D-353). Bilibili's
+QR sign-in no longer freezes on "confirm on your phone": the QR flow ends with a hop to
+the site's cross-domain relay, which was missing from the window's navigation
+allow-list, so the page was held one frame before the redirect. Closing the sign-in
+window no longer means abandoning the sign-in (only "cancel" clears that site's
+session), and a refused navigation now leaves a log line with the origin and path —
+never the query string. Every site row states its real status ("Not signed in" /
+"Signed in: <site>") instead of always offering the same "Sign in" button.
+
+**Appearance, settings, shutdown, errors.** Page switches no longer flash a white
+screen (the overlay is removed only when the page is ready, and pages get a small
+top-left zoom), and terminal progress bars are coloured by outcome — cancelled grey,
+failed red. The yt-dlp engine panel no longer sits on "checking…" forever. "Shut down
+when this queue finishes" now trusts the system's exit code, so it neither mistakes a
+spawned process for an accepted request nor aborts a shutdown you scheduled yourself.
+"Sign-in required", "this belongs to somebody else", "members-only" and "content
+unavailable" are four distinct reasons now.
 
 The installer is **not code-signed**; SmartScreen will warn once on first run.
 
@@ -440,7 +459,7 @@ mode and queue persistence mean exactly what they claim.
 | **0.3.4** | **2026-12-03** | Update-chain fixes and audit close-out: in-app install quits first and installs after; cancelling an update download no longer reports a cleanup failure; a new "delete the installer after updating" switch; playlist titles containing `%(` no longer break batch downloads; a failed quarantine reports the real path; over-long `-o` templates are truncated on token boundaries | D-284…D-318 | [v0.3.4](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.4) |
 | **0.3.5** | **2026-12-09** | Settings and update experience plus two online-audit rounds: a Download-control panel (speed limit, simultaneous downloads, fragment concurrency, IPv4-only); the engine update became a real surface — visible check, one-click download, progress, cancel; the portable build no longer offers in-app engine updates and says why; command templates edit in place; "shut down when this queue finishes"; an upgrade, a repair install or a portable restart no longer reports "runtime incomplete" on every launch; in-app install no longer kills its own installer; a probe killed by the 30 s limit reports a network timeout instead of "unknown error"; switching fullscreen no longer blanks the page | D-319…D-336 | [v0.3.5](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.5) |
 
-| **0.3.6** | **2026-12-13** | Three real-machine fixes, all in the "looked like it ran" category: Bilibili QR sign-in no longer freezes on "confirm on your phone" (the cross-domain hop back to the site was not in the window's navigation allow-list, and closing the window no longer cancels the sign-in); Accounts & authentication now states each site's real status instead of always offering "Sign in"; a finished merged download reports the measured product size (`Total 245.0 MB`) instead of the last stream's bytes — the engine's expected-stream list turned out to be unreachable from its progress output, so the denominator now falls back to the streams' own completed byte counts. README screenshots regenerated, including a new accounts shot. | D-351…D-353 | [v0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) |
+| **0.3.6** | **2026-12-13** | The account system, plus a batch of correctness fixes (D-338…D-353, 78 files): a new Accounts & authentication surface (manual `cookies.txt` import with encrypted storage, in-app sign-in for Vimeo / Bilibili / YouTube in isolated sessions that export only the site's declared origins, one account bound through pre-check, previews and download, a per-task working cookie copy, public suffixes never authorized); byte-weighted multi-stream progress instead of a bar that jumps back to 0%, and a finished merged download reporting the measured product size; page switches that no longer flash white and outcome-coloured bars; the engine panel fixed so it reaches a terminal state; shutdown ownership decided by the system exit code; ownership errors separated from membership. Three real-machine fixes close it: Bilibili QR sign-in no longer freezes (the cross-domain hop was missing from the navigation allow-list), closing the sign-in window no longer abandons the sign-in, and each site row states its real sign-in status. README screenshots regenerated with a new accounts shot. | D-338…D-353 | [v0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) |
 
 0.3.6 is published, and everything landed through D-353 is in it. Details live in
 [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
