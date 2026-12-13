@@ -24,8 +24,8 @@ dialog on first launch.
 | | |
 |---|---|
 | Released | 2026-12-13 |
-| Artifact | `YTVDLT.Setup.0.3.6.exe` — NSIS installer, Windows x64, 229,417,982 B |
-| SHA-256 | `251183278856ba54167df555543fd2f5c2d336f0f4425bdcdd01f376288536b8` |
+| Artifact | `YTVDLT.Setup.0.3.6.exe` — NSIS installer, Windows x64, 229,418,206 B |
+| SHA-256 | `fe714e7349a10f39e6d49ea587a0b58c65c5a50478d4323d96c61154a038773c` |
 | Tag / release baseline | `v0.3.6` |
 | Downloads | [Release 0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
 
@@ -474,8 +474,8 @@ state of the repository (per-release numbers live in
 | Gate | Result |
 |---|---|
 | `pnpm typecheck` | 5/5 workspace packages successful (per-package `tsc --noEmit`) |
-| Unit / contract / integration tests | **3,852 passed, 6 skipped (capability-gated), 0 failed across 219 files** |
-| Coverage | statements 93.20% / branches 86.70% / functions 94.15% / lines 93.20% (floor 70, not raised; the zero-dependency UI itself is covered too) |
+| Unit / contract / integration tests | **3,854 passed, 6 skipped (capability-gated), 0 failed across 219 files** |
+| Coverage | statements 93.21% / branches 86.71% / functions 94.15% / lines 93.21% (floor 70, not raised; the zero-dependency UI itself is covered too) |
 | Screenshot E2E | 31/31 cases + 5/5 deliberate negative checks; screenshot baselines untouched by the recent audit-repair rounds |
 | `check-layering` / `frozen-gate` / `request.ts` freeze | 0 violations / passed / byte-identical |
 | CI | GitHub Actions (`ci.yml`, `windows-latest`) runs typecheck, the full suite with coverage, layering and the frozen-file gate on every push to `main` and every PR; branch protection requires it to pass before merge, and all actions are pinned to commit SHAs |

@@ -22,8 +22,8 @@ aria2c 全部随包，不需要预装 Python / Node / FFmpeg，不用配 `PATH`�
 | | |
 |---|---|
 | 发布日期 | 2026-12-13 |
-| 安装包 | `YTVDLT.Setup.0.3.6.exe` —— NSIS 安装版，Windows x64，229,417,982 B |
-| SHA-256 | `251183278856ba54167df555543fd2f5c2d336f0f4425bdcdd01f376288536b8` |
+| 安装包 | `YTVDLT.Setup.0.3.6.exe` —— NSIS 安装版，Windows x64，229,418,206 B |
+| SHA-256 | `fe714e7349a10f39e6d49ea587a0b58c65c5a50478d4323d96c61154a038773c` |
 | 标签 / 发版基准 | `v0.3.6` |
 | 下载 | [Release 0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) · [全部版本](https://github.com/yechenliao0820/YTVDLT/releases) |
 
@@ -366,8 +366,8 @@ Cookie 文件导进来，它也一个网站都覆盖不到（D-349）。
 | 门禁 | 结果 |
 |---|---|
 | `pnpm typecheck` | 5/5 工作区包通过（逐包 `tsc --noEmit`） |
-| 单元 / 契约 / 集成测试 | **219 个文件 3852 项通过、6 项跳过（能力门）、0 失败** |
-| 覆盖率 | 语句 93.20% / 分支 86.70% / 函数 94.15% / 行 93.20%（门槛 70，未上调；零依赖 UI 渲染层同样纳入覆盖） |
+| 单元 / 契约 / 集成测试 | **219 个文件 3854 项通过、6 项跳过（能力门）、0 失败** |
+| 覆盖率 | 语句 93.21% / 分支 86.71% / 函数 94.15% / 行 93.21%（门槛 70，未上调；零依赖 UI 渲染层同样纳入覆盖） |
 | 截图 E2E | 31/31 用例 + 5/5 反例；近期审计修复轮未触碰任何截图基线 |
 | `check-layering` / `frozen-gate` / `request.ts` 冻结 | 0 违规 / 通过 / 逐字节一致 |
 | CI | GitHub Actions（`ci.yml`，`windows-latest`）在每次推送 `main` 与每个 PR 上跑类型检查、全量测试与覆盖率、分层守卫和冻结文件门；分支保护要求其通过才能合并，全部 action 钉在 commit SHA |

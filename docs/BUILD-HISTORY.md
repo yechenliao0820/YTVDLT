@@ -191,12 +191,13 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | 0.3.6（根 `package.json` 与 `apps/desktop/package.json` 同步；十进制进位，无两位数段） |
-| 提交 | 见下「发布」一行（tag 指向的提交）。asar 内已逐条验到本轮 `release-notes.js` 文案（「账号与认证（全新）」与 `Accounts & authentication (new)` 两个串在字节流里命中） |
+| 版本 | 0.3.6（根 `package.json` 与 `apps/desktop/package.json` 同步；十进制进位） |
+| 提交 | 见「发布」行（tag 指向的提交）。asar 内已逐条验到本轮 `release-notes.js`（含「账号与认证（全新）」与「本版更新内容面板」两段） |
 | 命令 | `node scripts/build-desktop.mjs` → `node node_modules/electron-builder/cli.js --config apps/desktop/electron-builder.yml --config.directories.buildResources=apps/desktop/build --config.directories.output=dist-0.3.6 -c.extraMetadata.main=apps/desktop/dist/main/main.cjs -c.electronDist=node_modules/electron/dist --win nsis`。系统 node v22.23.4 直接跑 `cli.js`。**只打安装版**（铁律 9） |
-| 产物 | `dist-0.3.6/YTVDLT.Setup.0.3.6.exe` **229,417,982 B** `sha256:251183278856ba54167df555543fd2f5c2d336f0f4425bdcdd01f376288536b8`；`YTVDLT.Setup.0.3.6.exe.blockmap` 241,041 B；`latest.yml` 341 B（`version: 0.3.6`，点号资产名，`size` 229,417,982） |
-| 被作废的两轮 | **① `229,416,623 B` `sha256:f127dcaa…`**：首轮命令误带 `portable`，且 `release-notes` 里覆盖率数字非最终值。**② `229,416,660 B` `sha256:78eb8276…2abf6` 曾真实发布过一次**——业主指出 0.3.6 的说明只写了最后三条修复，而 0.3.5 之后实际落了 D-338…D-353 整段（含整套账号与认证、多流进度、观感、关机）。该包与对应 Release / tag 已撤回，说明按完整变更集重写后重打为本行的产物。两轮旧目录改名留档（`dist-0.3.6-prev-*`），未再交付 |
-| 校验 | 安装包与 `win-unpacked/YTVDLT.exe` 版本资源 = 0.3.6；256 档图标 DIB 载荷在 exe 内命中（坑 9）；`resources/runtime/` 三件套齐全；asar 2,134,xxx B、内含本轮 `release-notes.js`；打包后就地还原被改写的根 `package.json`（坑 2），还原后 `git diff` 仅剩 `version` 一行 |
-| 发布 | **v0.3.6**，tag 指向 `dev` 上本轮最后一个提交（`target_commitish` = 该提交 SHA）。`main` 合并后 tag 仍在同一提交上，不需要移动 |
-| 未做 | 未打便携版（首轮误带后作废）；**未做安装 / 升级 / 卸载真机验证** |
-| 教训 | 发版说明必须覆盖 **上一版 tag → 本次提交** 的全部用户可见变更（`git log --oneline <prevTag>..HEAD` 逐条过），不能只写「这轮修的三个 bug」。0.3.6 的说明漏了 A0–A4 整套账号体系，业主一眼看出——这是流程缺口，不是笔误 |
+| 产物（最终） | `dist-0.3.6/YTVDLT.Setup.0.3.6.exe` **229,418,206 B** `sha256:fe714e7349a10f39e6d49ea587a0b58c65c5a50478d4323d96c61154a038773c`；`*.blockmap` 241,045 B；`latest.yml` 341 B（`version: 0.3.6`，点号资产名，`size` 229,418,206） |
+| 被作废的三轮 | ① `229,416,623 B / sha256:f127dcaa…`：首轮误带 `portable` 且 `release-notes` 数字非最终值。② `229,416,660 B / sha256:78eb8276…`：真实发布过一次，业主指出**说明只写了最后三条修复**（0.3.5 之后实际是 D-338…D-353），按完整变更集重写后重打。③ `229,417,982 B / sha256:25118327…`：**真实发布过一次且业主已安装**，`release-notes.js` 重写时漏了一个 `{`，浏览器把整段 `<script>` 判为语法错误、静默不执行 → 设置页「本版更新内容」永远显示「此版本没有附带更新说明」。修好括号、加门禁后重打为本行产物（同版本号原地替换资产，Release 对象与说明正文保留） |
+| 校验 | 安装包与 `win-unpacked/YTVDLT.exe` 版本资源 = 0.3.6；256 档图标 DIB 载荷在 exe 内命中（坑 9）；`resources/runtime/` 三件套齐全；asar 2,138,xxx B、内含最终 `release-notes.js`；**无头 Chromium 复跑设置页**：`hasBook:true`、`forVersion('0.3.6')` 命中、点击后标题 `0.3.6 · 2026-12-13`、正文为账号体系那段；打包后就地还原被改写的根 `package.json`（坑 2），`git diff` 仅剩 `version` 一行 |
+| 发布 | **v0.3.6**，tag 指向 `dev` 上本轮最后一个提交；资产以「删旧传新」原地替换（Release id 不变） |
+| 门禁新增 | `scripts/check-ui-syntax.mjs`：把 `packages/ui/src` 下每个 `.js` 用 `vm.Script` 当**经典脚本**编译一次（只编译不执行），语法错误即红；已接入 `local-gate.mjs` 的常规链与 final seal，`tests/unit/gate-hardening.test.ts` 里钉住「当前树 0 失败」。**这道闸是事故后补的**：此前行数预算只数行、`check-release` 只 grep 版本字符串、typecheck 不覆盖纯 `.js` |
+| 未做 | 未打便携版；**未做安装 / 升级 / 卸载真机验证**（本轮由业主在真机装第一个缺陷包复现，修好后可再次覆盖安装验证） |
+| 教训 | ① 发版说明必须覆盖 **上一版 tag → 本次提交** 的全部用户可见变更（`git log --oneline <prevTag>..HEAD` 逐条过）；② **改完随包的渲染层文件必须跑单测**——`tests/unit/settings-release-notes.test.ts` 一秒就能抓住这次语法错误，我却只跑了 `check-file-size` / `check-release` 两个「只数行、只比字符串」的门就打了包。**这两个缺口现在都有闸**：说明覆盖范围靠 BUILD-HISTORY 这条规矩，语法靠 `check-ui-syntax` |

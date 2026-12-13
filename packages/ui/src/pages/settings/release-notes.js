@@ -50,7 +50,10 @@
         '错误提示',
         '· 「需要登录」「这是别人的私有内容」「会员专属」「内容不可用」四类原因分开报，归属类不再被误归到「会员受限」。',
         '',
-        '验证：typecheck 5/5；单测 3852 过 / 6 跳过；覆盖率四维 93.20 / 86.70 / 94.15 / 93.20；E2E 31/31 + 反例 5/5（0 px，未重建基线）；分层 / 文件预算 / 覆盖率棘轮 / 发版检查 / 随包运行时校验全部通过。'
+        '本版更新内容面板',
+        '· 修 0.3.6 首个安装包上的「本版更新内容」显示为空：更新说明文件少了一处括号，浏览器判定整段脚本语法错误、静默不执行。已重发同名安装包，重装后即可看到这份说明。',
+        '',
+        '验证：typecheck 5/5；单测 3854 过 / 6 跳过；覆盖率四维 93.21 / 86.71 / 94.15 / 93.21；E2E 31/31 + 反例 5/5（0 px，未重建基线）；分层 / 文件预算 / 覆盖率棘轮 / 发版检查 / 随包运行时校验全部通过。'
       ].join('\n'),
       en: [
         'This release lands the account system — in-app sign-in and your own cookie import — plus a batch of progress, appearance, shutdown and error-reporting fixes (D-338…D-353).',
@@ -80,9 +83,13 @@
         'Error reporting',
         '· "Sign-in required", "this belongs to somebody else", "members-only" and "content unavailable" are now four distinct reasons; ownership errors are no longer filed under membership.',
         '',
-        'Verified: typecheck 5/5; 3852 tests passing with 6 skipped; coverage 93.20 / 86.70 / 94.15 / 93.20; E2E 31/31 plus 5/5 negative checks (0 px, no baseline rebuild); layering, file-size budgets, coverage ratchet, release check and bundled-runtime verification all green.'
+        'This panel',
+        '· Fixed "what is new in this version" showing nothing on the first 0.3.6 installer: the notes file was missing a brace, so the browser rejected the whole script as a syntax error and silently never ran it. A corrected installer was published under the same version — reinstall to see this text.',
+        '',
+        'Verified: typecheck 5/5; 3854 tests passing with 6 skipped; coverage 93.21 / 86.71 / 94.15 / 93.21; E2E 31/31 plus 5/5 negative checks (0 px, no baseline rebuild); layering, file-size budgets, coverage ratchet, release check and bundled-runtime verification all green.'
       ].join('\n'),
     },
+    {
       version: '0.3.5',
       date: '2026-12-09',
       zh: [

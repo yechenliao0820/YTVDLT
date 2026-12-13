@@ -168,6 +168,12 @@ const QUICK_STAGES = [
     run: commandStage('check-layering', ['scripts/check-layering.mjs'], '0 violations expected'),
   },
   {
+    // 2026-12-13: 渲染层是经典脚本，语法错误的表现是「整段静默不执行」——
+    // 0.3.6 的 release-notes.js 少一个 `{`，设置页更新说明整块失效而所有门禁全绿。
+    name: 'check-ui-syntax', command: 'node scripts/check-ui-syntax.mjs',
+    run: commandStage('check-ui-syntax', ['scripts/check-ui-syntax.mjs'], 'every renderer script parses as a classic script'),
+  },
+  {
     name: 'frozen-gate', command: 'node scripts/frozen-gate.mjs',
     run: commandStage('frozen-gate', ['scripts/frozen-gate.mjs'], 'request.ts byte-frozen; package.json / lockfile rules pass'),
   },
@@ -220,6 +226,11 @@ const FULL_EXTRA_STAGES = [
   {
     name: 'check-import-cycles-final', command: 'node scripts/check-import-cycles.mjs (final seal)',
     run: commandStage('check-import-cycles-final', ['scripts/check-import-cycles.mjs'], 'final seal: no new import cycles'),
+  },
+  {
+    // 最终章再验一次：测试/构建阶段可能写过树，语法错误必须仍为零。
+    name: 'check-ui-syntax-final', command: 'node scripts/check-ui-syntax.mjs (final seal)',
+    run: commandStage('check-ui-syntax-final', ['scripts/check-ui-syntax.mjs'], 'final seal: every renderer script still parses'),
   },
   {
     name: 'check-release-final', command: 'node scripts/check-release.mjs (final seal)',
