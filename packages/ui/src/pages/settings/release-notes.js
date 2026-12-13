@@ -20,6 +20,46 @@
 
   var NOTES = [
     {
+      version: '0.3.6',
+      date: '2026-12-13',
+      zh: [
+        '本版修三处真机反馈的缺陷，都发生在「看起来在跑、其实没生效」的位置。',
+        '',
+        '登录（Bilibili / Vimeo / YouTube）',
+        '· 修「扫码确认后登录窗口一直停在『请在手机上确认』」：B 站的扫码流程最后要跳到一个跨域中转域，登录窗口的导航白名单里漏了它，页面就停在跳转前那一帧。现在会正常显示「登录成功，正在跳转」。',
+        '· 扫码完成后可以直接关掉登录窗口，再回来点「完成登录」——关窗不再等于放弃这次登录（只有「取消登录」才清站点会话）。',
+        '· 「账号与认证」里每个网站现在会写明状态：「未登录」/「已登录：账号名」，已登录时按钮变成「重新登录」。以前不论有没有登录都只显示「登录」，看不出凭据到底存没存下来。',
+        '· 登录窗口拦下未登记的跳转时会写一条日志（只记域名与路径，不记参数），排查不用再靠猜。',
+        '',
+        '下载大小',
+        '· 修「视频 + 音频分别下载完，总大小只显示音频流」：合并下载的分母一直没拿到（引擎在进度输出里不给这份清单），于是完成卡片只能报最后一条流。现在所有流都下载完就按各自真实字节合计，完成后显示的是文件夹里那个文件的真实大小（例如「100.0% · 共 245.0 MB」）。',
+        '· 传输口径（下载了多少字节）与产物口径（文件多大）分开记录，互不冒充；重试会清掉上一次的产物大小。',
+        '',
+        '其他',
+        '· README 的界面截图重新生成，并新增「账号与认证」一图。',
+        '',
+        '验证：typecheck 5/5；单测 3852 过 / 6 跳过；覆盖率四维 93.20 / 86.70 / 94.15 / 93.20；E2E 31/31 + 反例 5/5（0 px，未重建基线）；分层 / 文件预算 / 覆盖率棘轮 / 发版检查 / 随包运行时校验全部通过。'
+      ].join('\n'),
+      en: [
+        'Three defects reported from a real machine, all of them in the "looks like it ran, but nothing happened" category.',
+        '',
+        'Sign-in (Bilibili / Vimeo / YouTube)',
+        '· Fixed the sign-in window freezing on "confirm on your phone": Bilibili\'s QR flow ends with a hop to a cross-domain relay which the navigation allow-list did not declare, so the page stopped one frame before the redirect. It now reaches "signed in, redirecting".',
+        '· After scanning you can simply close the sign-in window and press "Finish sign-in" — closing the window no longer means abandoning the sign-in (only "Cancel sign-in" clears the site session).',
+        '· Each site in Accounts & authentication now states its real status: "Not signed in" / "Signed in: <account>", and the button becomes "Sign in again". Before, it always read "Sign in", so you could not tell whether the credentials were stored at all.',
+        '· A navigation refused by the sign-in window now leaves a log line (origin and path only, never the query string), so triage stops being guesswork.',
+        '',
+        'Download size',
+        '· Fixed "video + audio downloaded separately and the total only shows the audio stream": the merged download never had a denominator (the engine does not expose that list in its progress output), so the finished card could only report the last stream. Once every stream finished, the sizes are now summed from their own exact byte counts, and a completed task shows the real size of the file in your folder (e.g. "100.0% · 245.0 MB total").',
+        '· Transfer figures (bytes downloaded) and product size (file size) are kept apart and never pose as each other; a retry clears the previous product size.',
+        '',
+        'Other',
+        '· README screenshots regenerated, including a new "Accounts & authentication" shot.',
+        '',
+        'Verified: typecheck 5/5; 3852 unit/integration tests passing with 6 skipped; coverage 93.20 / 86.70 / 94.15 / 93.20; E2E 31/31 plus 5/5 negative checks (0 px, no baseline rebuild); layering, file-size budgets, coverage ratchet, release check and bundled-runtime verification all green.'
+      ].join('\n'),
+    },
+    {
       version: '0.3.5',
       date: '2026-12-09',
       zh: [

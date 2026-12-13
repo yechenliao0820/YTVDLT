@@ -19,33 +19,43 @@ dialog on first launch.
 - Download engine: bundled `yt-dlp`, verified and replaceable at runtime
 - Maintainability: a one-way layering rule keeps all queue logic offline-testable
 
-## Latest release — 0.3.5
+## Latest release — 0.3.6
 
 | | |
 |---|---|
-| Released | 2026-12-09 |
-| Artifact | `YTVDLT.Setup.0.3.5.exe` — NSIS installer, Windows x64, 229,256,611 B |
-| SHA-256 | `d6281b582f121794425df0bd21114883cad3202c95b990a6b6c503d7f3a13b02` |
-| Tag / release baseline | `v0.3.5` |
-| Downloads | [Release 0.3.5](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.5) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
+| Released | 2026-12-13 |
+| Artifact | `YTVDLT.Setup.0.3.6.exe` — NSIS installer, Windows x64, 229,416,660 B |
+| SHA-256 | `78eb827693eac60b6fd54bb6c57fca65b0b0830bc9213870e74c95c01b52abf6` |
+| Tag / release baseline | `v0.3.6` |
+| Downloads | [Release 0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
 
-**What changed in 0.3.5** — settings and update experience, plus two online-audit
-rounds (D-319…D-336). A new **Download control** panel puts speed limit,
-simultaneous downloads, fragment concurrency and IPv4-only in the UI instead of
-the config file. The **yt-dlp engine update** became a real surface: a visible
-check, one-click download, live progress and cancel at any time. The **portable
-build no longer offers in-app engine updates** — it runs from a temp folder that
-is wiped on exit, so the result could not survive a restart — and the panel says
-so instead of pretending. **Command templates** can be edited in place. Windows
-gets **"shut down when this queue finishes"** (30 / 60 / 120 / 300 s): it fires
-only after the queue drains, cancels on a failed task, a new task during the
-countdown or a quit, and only ever aborts a shutdown this app started. An
-upgrade, a repair install or a portable restart no longer reports **"runtime
-incomplete"** on every launch — the files were fine all along. In-app install no
-longer kills its own installer, so "clicked OK and the installer vanished" is
-gone (0.3.4 → 0.3.5 is the first upgrade that gets this). A metadata probe killed
-by the 30 s limit now reports a retryable **network timeout** instead of
-"unknown error", and switching fullscreen no longer blanks the page for a second.
+**What changed in 0.3.6** — three defects reported from a real machine, all of
+them in the "looks like it ran, but nothing happened" category (D-351…D-353).
+
+**Bilibili sign-in no longer freezes.** Scanning the QR code and confirming on
+the phone used to stop the sign-in window on "confirm on your phone": the QR
+flow ends with a hop to the site's cross-domain relay, and the window's
+navigation allow-list did not declare that origin, so the page was held one
+frame before the redirect. It now reaches "signed in, redirecting". Two related
+honesty fixes came with it: **closing the sign-in window no longer means
+abandoning the sign-in** (only "cancel" clears that site's session), and a
+navigation the window refuses now leaves a log line (origin and path only —
+never the query string, which carries the session ticket).
+
+**Accounts & authentication finally shows its state.** Before, every site
+offered a "Sign in" button whether or not an account existed, so you could not
+tell whether the credentials had been stored at all. Each row now reads
+"Not signed in" or "Signed in: <site>", and the button becomes "Sign in again".
+
+**A finished merged download reports the real file size.** Video and audio are
+downloaded separately and then merged, and the card ended on the *last stream's*
+size — a 245 MB video reported "50.8 MB / 50.8 MB". The engine's expected-stream
+list turns out not to be reachable from its progress output in this build, so the
+denominator was never available. Once every stream has finished with an exact
+byte count the total is now summed from those counts, and a completed task shows
+the measured size of the file in your folder ("100.0% · Total 245.0 MB").
+Transfer figures and product size are now two separate numbers that never pose as
+each other.
 
 The installer is **not code-signed**; SmartScreen will warn once on first run.
 
@@ -55,9 +65,11 @@ All images below were regenerated from the **actual UI pages** in headless
 Chromium at 1280×800 (the task-detail shot is 1280×480). Task rows are
 representative sample data injected into the real renderer — the same mechanism
 the E2E suite uses — so the cards show several states at once: downloading,
-parsing, completed, cancelled, failed, plus two local file-state hints. (The
-supported-sites panel added later is injected in live mode only, so it does not
-appear in these static captures.)
+parsing, completed, cancelled, failed, plus two local file-state hints, and one
+merged download reporting its product size (`Total 308 MB`) rather than a single
+stream's bytes. The accounts shot is the state of a fresh install (all three
+sites "not signed in"); once a site is signed in, its row reads
+"Signed in: <site>" and the button becomes "Sign in again".
 
 | Download queue — light theme (Chinese), with file-state hints | Download queue — dark theme (English) |
 |---|---|
@@ -66,6 +78,10 @@ appear in these static captures.)
 | Settings — section list follows the scroll | Settings → About — licence table and full English text |
 |---|---|
 | ![Settings](docs/assets/settings.png) | ![Licences](docs/assets/settings-licence.png) |
+
+| Settings → Accounts & authentication — per-site sign-in state and manual cookie import |
+|---|
+| ![Accounts](docs/assets/settings-auth.png) |
 
 | Delete confirmation — files option is an explicit tick | Update dialog — release notes from GitHub |
 |---|---|
@@ -148,6 +164,12 @@ filesystem. `scripts/check-layering.mjs` enforces the boundary.
   transfer speed and remaining time — each shown only when the engine can
   report it. Unknown percent stays an honest indeterminate animation; a real
   `0` is still `0.0%`. (D-107, D-111, D-112)
+- **A finished task reports the size of the file you got.** A merged
+  `video+audio` download runs two transfers and then combines them, so the
+  transfer numbers are not the product: a 245 MB video used to end on its 50 MB
+  audio stream. Every stream is tracked separately, the task percentage is
+  byte-weighted (never an average of percentages), and once all streams have
+  finished the card shows the measured size of the file on disk. (D-345, D-353)
 - yt-dlp's native downloader is the default. The optional external aria2c
   downloader suppresses yt-dlp's progress template entirely — in an A/B test a
   17.6 MB clip produced **0** progress lines under aria2c vs **6** natively,
@@ -279,13 +301,23 @@ All three use the "saved, unverified" strategy: the app never guesses from a sta
 whether a sign-in took effect; what you can download, and at what quality, is decided by
 the engine and the site itself.
 
-**The limits, stated plainly.** The real-account sign-in path has **not** been exercised on
+**Each site states where you stand.** The site rows read "Not signed in" or
+"Signed in: <site>" — before, they always offered the same "Sign in" button, so an
+account that had been stored looked exactly like one that had not. A signed-in
+site offers "Sign in again" instead; signing out (in the account list) deletes the
+credentials *and* clears that site's session.
+
+**The limits, stated plainly.** The full real-account sign-in path has **not** been exercised on
 a packaged build yet (that needs your own account, and this project does not test with
 someone else's credentials); if Google refuses embedded sign-in, use manual import for
-YouTube — the capability is not closed because of it. **"Cancel" means abandoning this
-sign-in**: closing the window also clears that site's session partition, so the next
-attempt starts from the password prompt (a profile already saved in the vault is untouched
-and keeps working).
+YouTube — the capability is not closed because of it. **Closing the sign-in window does not
+abandon the sign-in** (D-351): the window is only where the site asks you to authenticate, so
+after scanning a QR code you can close it and press "Finish sign-in" — the site's cookies stay
+in that site's isolated session partition. **"Cancel" is the one that abandons** it: it clears
+that partition too, so the next attempt starts from the password prompt (a profile already
+saved in the vault is untouched and keeps working). If the window refuses a navigation the
+site needs, the app writes one log line with the origin and path — never the query string —
+so a stuck sign-in can be diagnosed from `logs/app-*.jsonl` instead of guessed at.
 Per-site evidence, origin lists and what remains unverified are in `docs/DECISIONS.md` D-348.
 
 **How an account is used.** One profile per site. A download URL is resolved to a
@@ -383,7 +415,7 @@ Stated plainly rather than glossed over:
 
 Full list: [`docs/AI-MAINTENANCE.md`](docs/AI-MAINTENANCE.md) §10.
 
-## Release history — 0.2.2 → 0.3.5
+## Release history — 0.2.2 → 0.3.6
 
 Fourteen releases in thirty-one days. The trajectory moved from UI polish, through
 download-core correctness, to edge cases that only appear after a file has been
@@ -408,7 +440,9 @@ mode and queue persistence mean exactly what they claim.
 | **0.3.4** | **2026-12-03** | Update-chain fixes and audit close-out: in-app install quits first and installs after; cancelling an update download no longer reports a cleanup failure; a new "delete the installer after updating" switch; playlist titles containing `%(` no longer break batch downloads; a failed quarantine reports the real path; over-long `-o` templates are truncated on token boundaries | D-284…D-318 | [v0.3.4](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.4) |
 | **0.3.5** | **2026-12-09** | Settings and update experience plus two online-audit rounds: a Download-control panel (speed limit, simultaneous downloads, fragment concurrency, IPv4-only); the engine update became a real surface — visible check, one-click download, progress, cancel; the portable build no longer offers in-app engine updates and says why; command templates edit in place; "shut down when this queue finishes"; an upgrade, a repair install or a portable restart no longer reports "runtime incomplete" on every launch; in-app install no longer kills its own installer; a probe killed by the 30 s limit reports a network timeout instead of "unknown error"; switching fullscreen no longer blanks the page | D-319…D-336 | [v0.3.5](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.5) |
 
-0.3.5 is published, and everything landed through D-336 is in it. Details live in
+| **0.3.6** | **2026-12-13** | Three real-machine fixes, all in the "looked like it ran" category: Bilibili QR sign-in no longer freezes on "confirm on your phone" (the cross-domain hop back to the site was not in the window's navigation allow-list, and closing the window no longer cancels the sign-in); Accounts & authentication now states each site's real status instead of always offering "Sign in"; a finished merged download reports the measured product size (`Total 245.0 MB`) instead of the last stream's bytes — the engine's expected-stream list turned out to be unreachable from its progress output, so the denominator now falls back to the streams' own completed byte counts. README screenshots regenerated, including a new accounts shot. | D-351…D-353 | [v0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) |
+
+0.3.6 is published, and everything landed through D-353 is in it. Details live in
 [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## Engineering and verification
@@ -421,8 +455,8 @@ state of the repository (per-release numbers live in
 | Gate | Result |
 |---|---|
 | `pnpm typecheck` | 5/5 workspace packages successful (per-package `tsc --noEmit`) |
-| Unit / contract / integration tests | **3,155 passed, 6 skipped (capability-gated), 0 failed across 176 files** |
-| Coverage | statements 92.55% / branches 86.68% / functions 93.42% / lines 92.55% (floor 70, not raised; the zero-dependency UI itself is covered too) |
+| Unit / contract / integration tests | **3,852 passed, 6 skipped (capability-gated), 0 failed across 219 files** |
+| Coverage | statements 93.20% / branches 86.70% / functions 94.15% / lines 93.20% (floor 70, not raised; the zero-dependency UI itself is covered too) |
 | Screenshot E2E | 31/31 cases + 5/5 deliberate negative checks; screenshot baselines untouched by the recent audit-repair rounds |
 | `check-layering` / `frozen-gate` / `request.ts` freeze | 0 violations / passed / byte-identical |
 | CI | GitHub Actions (`ci.yml`, `windows-latest`) runs typecheck, the full suite with coverage, layering and the frozen-file gate on every push to `main` and every PR; branch protection requires it to pass before merge, and all actions are pinned to commit SHAs |

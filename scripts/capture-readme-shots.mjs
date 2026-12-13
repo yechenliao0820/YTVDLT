@@ -52,7 +52,15 @@ function tasks(lang) {
       title: zh ? '深度学习入门讲座' : 'Deep learning — lecture 01',
       uploader: zh ? '公开课' : 'Open Course', duration: 2840,
       percent: 100, speedBps: 0, etaSec: 0,
+      // D-353: a finished merged task reports the PRODUCT size (artifactBytes),
+      // not the last stream's transfer total — the shot must show that shape.
       downloadedBytes: 318_767_104, totalBytes: 318_767_104,
+      artifactBytes: 322_961_408,
+      streamPercent: 100, streamMode: 'exact',
+      streams: [
+        { streamId: '137', kind: 'video', percent: 100, status: 'complete', downloadedBytes: 298_844_160, totalBytes: 298_844_160 },
+        { streamId: '140', kind: 'audio', percent: 100, status: 'complete', downloadedBytes: 19_922_944, totalBytes: 19_922_944 },
+      ],
       artifactCount: 2, thumbPath: null, errorCode: null, failureKind: null,
       stage: null, fileStatus: 'present', dirStatus: 'present',
     },
@@ -61,7 +69,7 @@ function tasks(lang) {
       title: zh ? '周末旅行记录（文件已移走）' : 'Weekend trip (file moved)',
       uploader: zh ? '个人频道' : 'Personal', duration: 734,
       percent: 100, speedBps: 0, etaSec: 0,
-      downloadedBytes: 216_006_656, totalBytes: 216_006_656,
+      downloadedBytes: 216_006_656, totalBytes: 216_006_656, artifactBytes: 218_795_212,
       artifactCount: 1, thumbPath: null, errorCode: null, failureKind: null,
       stage: null, fileStatus: 'missing', dirStatus: 'present',
     },
@@ -70,7 +78,7 @@ function tasks(lang) {
       title: zh ? '现场录音 · 外置磁盘' : 'Live session — external drive',
       uploader: zh ? '独立音乐' : 'Indie Music', duration: 412,
       percent: 100, speedBps: 0, etaSec: 0,
-      downloadedBytes: 48_234_496, totalBytes: 48_234_496,
+      downloadedBytes: 48_234_496, totalBytes: 48_234_496, artifactBytes: 48_891_392,
       artifactCount: 1, thumbPath: null, errorCode: null, failureKind: null,
       stage: null, fileStatus: 'inaccessible', dirStatus: 'present',
     },
@@ -106,7 +114,7 @@ window.ytvdltBridge = {
       return Promise.resolve({ ok: true, items: window.__YTVDLT_SHOT_TASKS__, tab: 'all', counts: {}, empty: false });
     }
     if (channel === 'ytvdlt:app:info') {
-      return Promise.resolve({ version: '0.2.8', name: 'YTVDLT', packaged: true });
+      return Promise.resolve({ version: '0.3.6', name: 'YTVDLT', packaged: true });
     }
     if (channel === 'ytvdlt:settings:get') {
       return Promise.resolve({ privateMode: false });
@@ -157,12 +165,12 @@ const SHOW_UPDATE_DIALOG = `
 if (window.YTVDLTUpdateDialog && typeof window.YTVDLTUpdateDialog.__apply === 'function') {
   window.YTVDLTUpdateDialog.__apply({
     phase: 'available',
-    currentVersion: '0.2.7',
+    currentVersion: '0.3.5',
     latest: {
-      version: '0.2.8',
-      notes: 'Fixed: task deletion is now idempotent when a local file is already gone.\\n' +
-             'Added: on-demand local file state detection on task cards.\\n' +
-             'Added: clear licence information in Settings > About.'
+      version: '0.3.6',
+      notes: 'Fixed: Bilibili QR sign-in no longer freezes on "confirm on your phone".\\n' +
+             'Fixed: each site now states whether it is signed in.\\n' +
+             'Fixed: a merged download reports the real file size, not the audio stream.'
     },
     downloadedBytes: 0,
     totalBytes: null,
@@ -172,17 +180,60 @@ if (window.YTVDLTUpdateDialog && typeof window.YTVDLTUpdateDialog.__apply === 'f
 }
 `;
 
+
+/**
+ * The settings page with ONLY the auth channels mocked: the shot needs the real
+ * panel (D-352 status line included), and the panel is IPC-driven. Everything
+ * else falls back to `{ ok: true }`, exactly like the queue shot's bridge.
+ *
+ * The account shown is sample data, like the task rows: one site signed in via
+ * the in-app window, two not.
+ */
+const AUTH_INIT = `
+window.ytvdltBridge = {
+  channels: [],
+  invoke: function (channel) {
+    if (channel === 'ytvdlt:auth:provider:list') {
+      return Promise.resolve({ available: true, providers: [
+        { providerId: 'bilibili', displayName: 'Bilibili', loginMode: 'embedded-session', supportsEmbeddedLogin: true },
+        { providerId: 'vimeo', displayName: 'Vimeo', loginMode: 'embedded-session', supportsEmbeddedLogin: true },
+        { providerId: 'youtube', displayName: 'YouTube', loginMode: 'embedded-session', supportsEmbeddedLogin: true }
+      ] });
+    }
+    if (channel === 'ytvdlt:auth:profile:list') {
+      return Promise.resolve({ available: true, profiles: [
+        /* no profile yet: the default state of a fresh install */
+      ] });
+    }
+    if (channel === 'ytvdlt:app:info') {
+      return Promise.resolve({ version: '0.3.6', name: 'YTVDLT', packaged: true });
+    }
+    if (channel === 'ytvdlt:settings:get') {
+      return Promise.resolve({ privateMode: false });
+    }
+    return Promise.resolve({ ok: true });
+  }
+};`;
+
+/** Scroll the section list to Accounts & authentication (same trick as the licence shot). */
+const SHOW_AUTH = `
+var scroll = document.getElementById('settings-scroll');
+var auth = document.getElementById('section-auth');
+if (scroll && auth) scroll.scrollTop = auth.offsetTop - 96;
+`;
+
 const SHOTS = [
-  { file: 'queue.png', page: 'pages/queue/index.html', query: 'v=0.2.8&motion=reduced', init: queueInit('zh') },
-  { file: 'queue-dark.png', page: 'pages/queue/index.html', query: 'v=0.2.8&motion=reduced&theme=dark&lang=en', init: queueInit('en') },
-  { file: 'settings.png', page: 'pages/settings/index.html', query: 'v=0.2.8&motion=reduced', setup: SHOW_REAL_PATHS },
-  { file: 'settings-licence.png', page: 'pages/settings/index.html', query: 'v=0.2.8&motion=reduced', setup: SHOW_REAL_PATHS + SHOW_LICENCE },
-  { file: 'delete-dialog.png', page: 'pages/queue/index.html', query: 'v=0.2.8&motion=reduced', init: queueInit('zh'), setup: SHOW_DELETE_DIALOG },
-  { file: 'task-detail.png', page: 'pages/task-detail/index.html', query: 'v=0.2.8&motion=reduced', init: detailInit,
+  { file: 'queue.png', page: 'pages/queue/index.html', query: 'v=0.3.6&motion=reduced', init: queueInit('zh') },
+  { file: 'queue-dark.png', page: 'pages/queue/index.html', query: 'v=0.3.6&motion=reduced&theme=dark&lang=en', init: queueInit('en') },
+  { file: 'settings.png', page: 'pages/settings/index.html', query: 'v=0.3.6&motion=reduced', setup: SHOW_REAL_PATHS },
+  { file: 'settings-licence.png', page: 'pages/settings/index.html', query: 'v=0.3.6&motion=reduced', setup: SHOW_REAL_PATHS + SHOW_LICENCE },
+  { file: 'delete-dialog.png', page: 'pages/queue/index.html', query: 'v=0.3.6&motion=reduced', init: queueInit('zh'), setup: SHOW_DELETE_DIALOG },
+  { file: 'task-detail.png', page: 'pages/task-detail/index.html', query: 'v=0.3.6&motion=reduced', init: detailInit,
     setup: "var out = document.getElementById('ytvdlt-output'); if (out) out.setAttribute('hidden', 'true');",
     width: 1280, height: 480 },
-  { file: 'update-dialog.png', page: 'pages/queue/index.html', query: 'v=0.2.8&motion=reduced', init: queueInit('zh'), setup: SHOW_UPDATE_DIALOG },
-  { file: 'social-preview.png', page: 'pages/queue/index.html', query: 'v=0.2.8&motion=reduced&theme=dark&lang=en', init: queueInit('en'), width: 1280, height: 640 },
+  { file: 'update-dialog.png', page: 'pages/queue/index.html', query: 'v=0.3.6&motion=reduced', init: queueInit('zh'), setup: SHOW_UPDATE_DIALOG },
+  { file: 'social-preview.png', page: 'pages/queue/index.html', query: 'v=0.3.6&motion=reduced&theme=dark&lang=en', init: queueInit('en'), width: 1280, height: 640 },
+  { file: 'settings-auth.png', page: 'pages/settings/index.html', query: 'v=0.3.6&motion=reduced', init: AUTH_INIT, setup: SHOW_AUTH, width: 1280, height: 388 },
 ];
 
 function pageUrl(shot) {
