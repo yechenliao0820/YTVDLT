@@ -113,6 +113,10 @@
       eta: typeof item.etaSec === 'number' ? item.etaSec : null,
       downloadedBytes: typeof item.downloadedBytes === 'number' ? item.downloadedBytes : null,
       totalBytes: typeof item.totalBytes === 'number' ? item.totalBytes : null,
+      // D-353: the measured size of what the run produced. `null` = not
+      // measured (running / old snapshot) — never `0`, which would print "0 B".
+      artifactBytes: typeof item.artifactBytes === 'number' && isFinite(item.artifactBytes)
+        ? item.artifactBytes : null,
       // 0.2.1 (D-96): a local, already-cached cover path — never a remote URL.
       thumbPath: typeof item.thumbPath === 'string' && item.thumbPath !== '' ? item.thumbPath : null,
       // D-115: the real phase of a running task. `null` = no reliable info;

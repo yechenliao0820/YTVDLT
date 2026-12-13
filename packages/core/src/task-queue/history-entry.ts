@@ -14,6 +14,30 @@ import {
   classifyArtifact, primaryMediaArtifact, subtitleArtifactsOf,
 } from '../artifact-classify/index.js';
 
+/**
+ * D-353 · the REAL size of a finished run: the sum of the verified artifacts.
+ *
+ * Only positive, finite engine measurements count. A file the engine could not
+ * stat contributes nothing and, when nothing at all was measured, the answer is
+ * `null` — an unknown size is never fabricated into `0` or a guessed number.
+ * Returns `null` (not a partial sum) for the same reason `buildHistoryEntry`
+ * keeps `0` as its "unknown" sentinel: a half-sum would look like a real size.
+ */
+export function sumArtifactBytes(
+  artifacts: readonly string[],
+  sizes: ReadonlyMap<string, number | null>,
+): number | null {
+  let total = 0;
+  let measured = 0;
+  for (const path of artifacts) {
+    const size = sizes.get(path);
+    if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) continue;
+    total += size;
+    measured += 1;
+  }
+  return measured === 0 ? null : total;
+}
+
 export function buildHistoryEntry(
   record: TaskRecord,
   artifacts: readonly string[],

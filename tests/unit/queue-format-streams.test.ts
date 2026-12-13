@@ -90,6 +90,30 @@ describe('D-345 · cardText modes', () => {
     expect(format.cardText(task({ percent: null, downloadedBytes: null, totalBytes: null, streams: [], streamMode: 'unknown' }), 'unknown'))
       .toContain('queue.card.connecting');
   });
+
+  it('D-353 · a finished task reports the size of what it produced', () => {
+    // Last stream (audio) reported 1 KB; the merged product measured 300 KB.
+    const text = format.cardText(task({
+      state: 'Completed', percent: 100,
+      downloadedBytes: 1000, totalBytes: 1000,
+      overallDownloadedBytes: null, overallTotalBytes: null, streamMode: 'degraded',
+      artifactBytes: 307_200,
+    }), 'complete');
+    expect(text).toContain('100.0%');
+    expect(text).toContain('queue.card.totalSize');
+    expect(text).toContain('300 KB');
+    // The per-stream transfer figure must not appear at all.
+    expect(text).not.toContain('1 KB / 1 KB');
+  });
+
+  it('D-353 · a cancelled/failed task keeps the transfer numbers (no product)', () => {
+    const parts = format.transferParts(task({
+      state: 'Canceled', streams: [stream()], streamMode: 'single',
+      downloadedBytes: 500, totalBytes: 1000, artifactBytes: null,
+    }));
+    expect(parts.some((part) => part.startsWith('queue.card.totalSize'))).toBe(false);
+    expect(parts.some((part) => part.startsWith('queue.card.size'))).toBe(true);
+  });
 });
 
 describe('D-345 · streamRows branches', () => {

@@ -64,6 +64,17 @@ export interface TaskRecord {
   overallDownloadedBytes?: number | null;
   overallTotalBytes?: number | null;
   /**
+   * D-353: the real size of what this run LEFT ON DISK — the sum of the verified
+   * artifact sizes (after subtitle cleanup), measured by the engine when it
+   * handed each file over. `null`/absent = never measured.
+   *
+   * This is not the same number as `overallTotalBytes`: streams are downloaded
+   * separately and then merged, so the stream sum is a transfer figure while
+   * this is the file the user actually gets. The card shows THIS at completion,
+   * which is why a 245 MB merged video no longer reports its 50 MB audio track.
+   */
+  artifactBytes?: number | null;
+  /**
    * D-115: the furthest real stage this run has reached, so a card that is
    * still `Running` can say "merging / finalizing" instead of pretending the
    * transfer is still going. Optional: an older `tasks.json` has no value and

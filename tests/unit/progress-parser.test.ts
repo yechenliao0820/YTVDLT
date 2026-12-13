@@ -152,7 +152,10 @@ describe('D-345 · stream identity & expected streams', () => {
   it('reads a video-only transfer (acodec=none) as `video`', () => {
     const event = parseProgressLine(line('100|200|NA|1|1|1|137|avc1.640028|none|[]'), 't1');
     expect(event?.stream).toEqual({ streamId: '137', kind: 'video', formatId: '137' });
-    expect(event?.expectedStreams).toEqual([]);
+    // D-353: an EMPTY list is not an answer. The bundled 2026.10.26 build emits
+    // `[]` on a two-stream run (`-f 100022+30216`), so `[]` means "no manifest",
+    // exactly like `NA` — treating it as "one format" degraded every merge.
+    expect(event?.expectedStreams).toBeUndefined();
   });
 
   it('reads an audio-only transfer (vcodec=none) as `audio`', () => {

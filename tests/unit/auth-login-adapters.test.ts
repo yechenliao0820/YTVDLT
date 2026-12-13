@@ -210,8 +210,32 @@ describe('electron auth session adapter · 窗口加固', () => {
     }
   });
 
-  it('opens the declared login url and reports a second window for the same partition', async () => {
-    const port = createElectronAuthSessionPort();
+  /**
+   * D-351 · a refused navigation must leave a trace, without leaking the URL.
+   *
+   * The Bilibili QR failure was invisible for exactly one reason: `preventDefault`
+   * was the only thing that happened. The log line names the origin + path; the
+   * query string (tickets, session material) never reaches the log file.
+   */
+  it('logs a refused navigation with the origin and path only', async () => {
+    const warn = vi.fn();
+    const port = createElectronAuthSessionPort({ warn });
+    await port.open(SPEC);
+    const [, guard] = windowOf().webContentsListeners.find(([event]) => event === 'will-navigate') as [
+      string, (details: { url: string; preventDefault(): void }) => void,
+    ];
+    guard({
+      url: 'https://passport.biligame.com/x/passport-login/web/crossDomain?ticket=SECRET&gourl=x',
+      preventDefault: vi.fn(),
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [event, payload] = warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(event).toBe('navigation refused');
+    expect(payload['target']).toBe('https://passport.biligame.com/x/passport-login/web/crossDomain');
+    expect(JSON.stringify(payload)).not.toContain('SECRET');
+  });
+
+  it('opens the declared login url and reports a second window for the same partition', async () => {    const port = createElectronAuthSessionPort();
     await port.open(SPEC);
     expect(windowOf().loaded).toBe(SPEC.loginUrl);
     expect(port.isOpen(SPEC.partition)).toBe(true);

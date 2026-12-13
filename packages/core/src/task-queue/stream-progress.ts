@@ -24,6 +24,11 @@
  *   - Byte watermarks are monotonic per stream: yt-dlp can re-report a lower
  *     offset after a fragment retry, and "bytes already on disk" must not
  *     oscillate. This is a lower bound of real bytes, not a smoothing trick.
+ *   - D-353: when NO manifest is usable (this build's `requested_downloads` is
+ *     unreachable — measured `[]` on a two-stream run) but every observed
+ *     stream has finished and reported its own exact size, the denominator IS
+ *     known: nothing can still be missing. That total is real, and it is the
+ *     only reason a merged download can show a task-level size at all.
  *
  * Pure state machine: no I/O, no timers, no node imports (core layering).
  */
@@ -89,25 +94,40 @@ export function createStreamTracker(): StreamTracker {
   /** Stream states in first-seen order. */
   const streams: StreamProgress[] = [];
   let activeId: string | null = null;
+  /**
+   * D-353: a task total has already been published from the OBSERVED set (no
+   * manifest was available). If another stream then shows up, the denominator
+   * would have to grow — the exact "bar shrinks" case D-345 forbids — so the
+   * rest of the run degrades instead of recomputing a smaller total.
+   */
+  let publishedObservedTotal = false;
+
+  /** D-353: every observed stream finished AND reported an exact size. */
+  function observedSetComplete(): boolean {
+    if (streams.length < 2) return false;
+    return streams.every((stream) => stream.status === 'complete' && positive(stream.totalBytes));
+  }
 
   function mode(): StreamAggregateMode {
-    if (expected === null) {
-      // No manifest at all: an identifiable single stream is still `single`
-      // (the card then shows exactly what it showed before D-345).
-      if (streams.length > 1) return 'degraded';
+    if (expected === null || expected.length <= 1) {
+      // D-353: no usable manifest (yt-dlp's `requested_downloads` is not
+      // reachable in this build, see `parseExpectedStreams`) or an explicit
+      // single-format answer. A second stream really showing up still means the
+      // manifest was not an answer — but once EVERY observed stream has
+      // finished and reported its own exact size, the denominator is known with
+      // certainty: nothing can still be missing. That is a real total, derived
+      // from yt-dlp's own numbers, not an invented one.
+      if (streams.length > 1) {
+        return !degraded && observedSetComplete() ? 'exact' : 'degraded';
+      }
       return streams.length === 0 ? 'unknown' : 'single';
-    }
-    if (expected.length <= 1) {
-      // yt-dlp said `[]` (single format) — but if a SECOND stream really shows
-      // up, the manifest was wrong: degrade, never invent a denominator.
-      return streams.length > 1 ? 'degraded' : 'single';
     }
     return exactDenominator(expected) && !degraded ? 'exact' : 'degraded';
   }
 
   function aggregate(): StreamAggregate {
     const current = mode();
-    if (current !== 'exact' || expected === null) {
+    if (current !== 'exact') {
       return {
         streams: streams.map((stream) => ({ ...stream })),
         mode: current,
@@ -116,26 +136,31 @@ export function createStreamTracker(): StreamTracker {
         overallTotalBytes: null,
       };
     }
-    const totals = new Map<string, number>();
-    for (const stream of expected) {
-      if (positive(stream.totalBytes)) totals.set(stream.streamId, stream.totalBytes);
+    const planned = new Map<string, number>();
+    if (expected !== null) {
+      for (const stream of expected) {
+        if (positive(stream.totalBytes)) planned.set(stream.streamId, stream.totalBytes);
+      }
     }
     let downloaded = 0;
     let total = 0;
     for (const stream of streams) {
-      const streamTotal = stream.totalBytes ?? totals.get(stream.streamId) ?? null;
-      if (!positive(streamTotal)) return { ...aggregateWithoutTotal(), mode: 'degraded' };
+      const streamTotal = stream.totalBytes ?? planned.get(stream.streamId) ?? null;
+      if (!positive(streamTotal)) return aggregateWithoutTotal();
       total += streamTotal;
       downloaded += stream.downloadedBytes ?? 0;
     }
-    // Streams that have not started yet still count in the denominator.
-    for (const stream of expected) {
-      if (streams.some((entry) => entry.streamId === stream.streamId)) continue;
-      const streamTotal = stream.totalBytes;
-      if (!positive(streamTotal)) return { ...aggregateWithoutTotal(), mode: 'degraded' };
-      total += streamTotal;
+    // Streams that have not started yet still count in the denominator — only
+    // possible when a manifest exists; the observed-set path has none.
+    if (expected !== null) {
+      for (const stream of expected) {
+        if (streams.some((entry) => entry.streamId === stream.streamId)) continue;
+        const streamTotal = stream.totalBytes;
+        if (!positive(streamTotal)) return aggregateWithoutTotal();
+        total += streamTotal;
+      }
     }
-    if (total <= 0) return { ...aggregateWithoutTotal(), mode: 'degraded' };
+    if (total <= 0) return aggregateWithoutTotal();
     return {
       streams: streams.map((stream) => ({ ...stream })),
       mode: 'exact',
@@ -196,6 +221,10 @@ export function createStreamTracker(): StreamTracker {
         && !expected.some((stream) => stream.streamId === streamId)) {
         degraded = true;
       }
+      // D-353: a total already published from the observed set must not be
+      // recomputed against a denominator that just grew — a stream appearing
+      // after the earlier ones reported complete is the "bar shrinks" case.
+      if (publishedObservedTotal && find(streamId) === undefined) degraded = true;
 
       const previous = find(streamId);
       if (streamId !== activeId) {
@@ -237,7 +266,13 @@ export function createStreamTracker(): StreamTracker {
         percent,
         status: complete ? 'complete' : 'downloading',
       });
-      return aggregate();
+      const next = aggregate();
+      // D-353: remember whether this total came from the observed set alone —
+      // only that path can be invalidated by a later stream.
+      if (next.mode === 'exact' && (expected === null || expected.length <= 1)) {
+        publishedObservedTotal = true;
+      }
+      return next;
     },
 
     snapshot(): StreamAggregate {
@@ -249,6 +284,7 @@ export function createStreamTracker(): StreamTracker {
       degraded = false;
       streams.length = 0;
       activeId = null;
+      publishedObservedTotal = false;
     },
   };
 }

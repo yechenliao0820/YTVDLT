@@ -67,6 +67,17 @@
     function transferParts(task) {
       var parts = [];
       var multi = MODEL.isMultiStream(task);
+      // D-353: a FINISHED task reports the size of what it produced. Streams are
+      // downloaded separately and then merged, so the per-stream numbers are
+      // transfer figures — showing the last one made a 245 MB video claim its
+      // 50 MB audio track. `artifactBytes` is the engine-measured sum of the
+      // verified artifacts, i.e. exactly what the user finds in the folder.
+      var produced = typeof task.artifactBytes === 'number' && isFinite(task.artifactBytes)
+        && task.artifactBytes > 0 ? task.artifactBytes : null;
+      if (task.state === 'Completed' && produced !== null) {
+        parts.push(t('queue.card.totalSize', { size: fmtBytes(produced) }));
+        return parts;
+      }
       // D-345: in `exact` mode the numbers are the TASK's (byte-weighted over
       // the expected streams); otherwise they stay the current stream's, which
       // is what the label then says.
@@ -162,12 +173,15 @@
       if (mode === 'complete') {
         // D-345: carry the multi-stream numbers through — otherwise a merged
         // 1 GB task ended on the SECOND stream's 31 MB as its "final size".
+        // D-353: `artifactBytes` wins when present, since it is the measured
+        // size of the merged output rather than any transfer's total.
         return progressText({
           percent: 100, downloadedBytes: task.downloadedBytes,
           totalBytes: task.totalBytes, state: 'Completed', speed: 0, eta: null,
           overallPercent: 100,
           overallDownloadedBytes: task.overallDownloadedBytes,
           overallTotalBytes: task.overallTotalBytes,
+          artifactBytes: task.artifactBytes,
           streamMode: task.streamMode, streamPercent: task.streamPercent,
           streams: task.streams
         });

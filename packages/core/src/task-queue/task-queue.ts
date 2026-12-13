@@ -33,7 +33,7 @@ import { normalizeConcurrency, DEFAULT_CONCURRENCY } from './concurrency.js';
 import {
   snapshotFingerprint, buildPersistProjection, persistableRecords,
 } from './snapshot-projection.js';
-import { buildHistoryEntry } from './history-entry.js';
+import { buildHistoryEntry, sumArtifactBytes } from './history-entry.js';
 import { toAppError } from './app-error.js';
 import { CODE_META } from '../error-mapper/rules.js';
 // D-345: per-stream tracking + byte-weighted task percent. The class below owns
@@ -773,6 +773,13 @@ export class TaskQueue implements ITaskQueue {
 
       // --- 4) history then Completed ---
       const entry = buildHistoryEntry(record, kept.artifacts, outcome.sizes, this.deps.ports);
+      // D-353: the size the user sees at completion is the size of what is on
+      // disk, not of the last transfer. Streams run separately and are merged,
+      // so `lastTotalBytes` / `overallTotalBytes` describe transfers; this sums
+      // the verified artifacts (media + surviving subtitles) as measured by the
+      // engine. A file the engine could not stat contributes nothing — an
+      // unknown size is never invented (same rule as `buildHistoryEntry`).
+      record.artifactBytes = sumArtifactBytes(kept.artifacts, outcome.sizes);
       const addResult = await this.deps.history.add(entry, { privateMode: record.privateMode });
       // D-209: the same "cancel wins" rule for the two writes above (subtitle
       // cleanup + history). A cancel that lands while either awaits must not
@@ -1268,6 +1275,9 @@ export class TaskQueue implements ITaskQueue {
     record.lastTotalBytes = null;
     record.lastSpeedBps = null;
     record.lastEtaSec = null;
+    // D-353: the last run's measured output size describes files this attempt
+    // has not produced yet (a retry may write a different, suffixed name).
+    record.artifactBytes = null;
     // D-345: the previous attempt's streams / overall percent must not survive
     // into the fresh run either (same reason as D-107 above).
     this.resetStreamProgress(record);

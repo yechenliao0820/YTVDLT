@@ -25,6 +25,30 @@ interface NavigationDetails {
   preventDefault(): void;
 }
 
+/**
+ * D-351 · diagnostic sink for refused navigations.
+ *
+ * A blocked navigation used to be completely silent: the login page simply
+ * stopped advancing and neither the log nor the UI said why. Bilibili's QR flow
+ * is exactly that failure (the post-confirm hop went to an origin that was not
+ * declared), and it cost a real support round-trip. Only the origin and the
+ * path are logged — the crossDomain hop carries `ticket` / session material in
+ * its query string, which must never reach a log file.
+ */
+export interface AuthSessionLog {
+  warn(event: string, payload: Record<string, unknown>): void;
+}
+
+/** `origin + pathname`, never the query / fragment. */
+function safeLocation(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return '<unparseable>';
+  }
+}
+
 const WINDOW_WIDTH = 1024;
 const WINDOW_HEIGHT = 768;
 
@@ -36,7 +60,7 @@ function failure(code: AuthCode): AuthResult<null> {
   return { ok: false, code };
 }
 
-export function createElectronAuthSessionPort(): AuthLoginSessionPort {
+export function createElectronAuthSessionPort(log?: AuthSessionLog): AuthLoginSessionPort {
   const windows = new Map<string, BrowserWindow>();
 
   const sessionOf = (partition: string): Session => electronSession.fromPartition(partition, { cache: false });
@@ -91,7 +115,14 @@ export function createElectronAuthSessionPort(): AuthLoginSessionPort {
       win.on('closed', () => { windows.delete(spec.partition); });
 
       const guard = (details: NavigationDetails): void => {
-        if (!isOriginAllowed(spec.allowedNavigationOrigins, details.url)) details.preventDefault();
+        if (isOriginAllowed(spec.allowedNavigationOrigins, details.url)) return;
+        details.preventDefault();
+        // D-351: speak up. A silently refused navigation is indistinguishable
+        // from a page that hung, and that is the whole of this bug's symptom.
+        log?.warn('navigation refused', {
+          provider: spec.partition,
+          target: safeLocation(details.url),
+        });
       };
       win.webContents.on('will-navigate', guard);
       win.webContents.on('will-redirect', guard);

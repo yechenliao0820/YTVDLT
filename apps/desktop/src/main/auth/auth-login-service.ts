@@ -186,9 +186,15 @@ export function createAuthLoginService(deps: {
       const found = embeddable(providerId);
       if (!found.ok) return found;
       const provider = found.value;
-      if (active === null
-        || active.providerId !== provider.providerId
-        || !deps.session.isOpen(active.partition)) {
+      // D-351: the WINDOW being gone is not the same as the LOGIN being
+      // abandoned. Closing the sign-in window is the natural "I'm done" gesture
+      // after scanning a QR code, and requiring a still-open window turned that
+      // gesture into `AUTH_LOGIN_NOT_ACTIVE` — the user saw "登录未进行" right
+      // after a successful scan. `cancel()` (which clears `active` and wipes the
+      // partition, D-349) remains the only way to abandon a sign-in; a closed
+      // window keeps its `persist:` cookies, so the export below still reads
+      // exactly what the site set.
+      if (active === null || active.providerId !== provider.providerId) {
         return { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' };
       }
       const partition = active.partition;

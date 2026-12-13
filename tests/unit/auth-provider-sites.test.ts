@@ -121,6 +121,32 @@ describe('D-348 · 出厂注册表与登录窗口', () => {
     expect(new Set(partitions).size).toBe(partitions.length);
     expect(partitionFor('vimeo')).toBe('persist:ytvdlt-auth-v1-vimeo');
   });
+
+  /**
+   * D-351 · the QR login's LAST hop is a cross-domain navigation.
+   *
+   * After the phone confirms, Bilibili's page navigates to
+   * `passport.biligame.com/x/passport-login/web/crossDomain?…&gourl=…` and only
+   * then lands on `www.bilibili.com`. A navigation allowlist that stops at
+   * `passport.bilibili.com` freezes the page on "已登录,跳转中…" forever.
+   * The origin is navigation-only: none of its cookies may be exported.
+   */
+  it('Bilibili: allows the cross-domain hop home, but never exports biligame cookies', () => {
+    const bilibili = registry.get('bilibili');
+    expect(bilibili).not.toBeNull();
+    expect(bilibili?.allowedNavigationOrigins).toContain('https://passport.biligame.com');
+    expect(bilibili?.cookieOrigins).not.toContain('https://passport.biligame.com');
+
+    // A cookie set by that hop is outside every declared cookie origin, so the
+    // export drops it instead of handing a biligame session to the engine.
+    const exported = exportFor('bilibili', [
+      ...BILIBILI_PARTITION,
+      sessionCookie('biligame_sso', 'bg', '.biligame.com', { httpOnly: true }),
+    ]);
+    expect(exported.ok).toBe(true);
+    if (!exported.ok) return;
+    expect(exported.cookies.map((cookie) => cookie.name)).not.toContain('biligame_sso');
+  });
 });
 
 describe('D-348 · Cookie 导出与域名过滤（每站真实形状）', () => {

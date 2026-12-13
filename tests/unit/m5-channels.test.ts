@@ -156,8 +156,19 @@ describe('m5 ipc · task list never leaks a URL', () => {
     expect(dto.percent).toBe(42);
   });
 
-  it('filters by tab and query, and reports counts', async () => {
-    const { handlers } = await harness();
+  /**
+   * D-353 · the measured output size travels as an OPTIONAL key.
+   *
+   * `undefined` (old snapshot / never measured) must not become `artifactBytes:
+   * null` in the DTO — an old `tasks.json` then projects byte-identically to
+   * what it projected before this decision.
+   */
+  it('carries the measured output size, and omits the key when there is none', () => {
+    expect(toTaskListItem({ ...record('t1'), artifactBytes: 1234 }).artifactBytes).toBe(1234);
+    expect(Object.keys(toTaskListItem(record('t1')))).not.toContain('artifactBytes');
+  });
+
+  it('filters by tab and query, and reports counts', async () => {    const { handlers } = await harness();
     const all = await handlers.get(IPC_CHANNELS.TASK_LIST)?.({}) as {
       counts: Record<string, number>; items: unknown[]; empty: unknown;
     };
