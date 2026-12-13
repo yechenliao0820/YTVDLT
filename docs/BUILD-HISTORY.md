@@ -186,3 +186,16 @@
 | 发布后校验 | ① `releases/latest` 返回 `v0.3.5`、`draft=false`，三个资产 `digest` 非空；② 本机 `sha256sum` 与资产 `digest` 逐字符相同；③ `git fetch --tags` 后 `git rev-list -n1 v0.3.5` == `06c67c9` == `main` 头 |
 | 上传方式 | §11 固定路径：`git credential fill` 取凭据 → `POST /releases`（**先 draft**，避免出现「已公开但零资产」的窗口）→ `POST uploads.github.com/.../assets?name=<点号名>`（顺序 latest.yml → blockmap → exe）→ `PATCH {"draft":false}` |
 | 未做 | **未做安装 / 升级 / 卸载真机验证**；未打便携版（铁律 9）；发布后仅追加本文档提交，**未移动 tag** |
+
+## 0.3.6 构建（2026-12-13）
+
+| 项 | 内容 |
+|---|---|
+| 版本 | 0.3.6（根 `package.json` 与 `apps/desktop/package.json` 同步；十进制进位，无两位数段） |
+| 提交 | `2cfbe55`（提版 + 随包说明 + CHANGELOG + 中英 README + 截图 + 预算）。打包在提交前于工作树完成，**随包内容与该提交一致**（该提交只含文档 / 截图 / 预算 / `release-notes.js`，asar 内已逐条验到本轮文案） |
+| 命令 | `node scripts/build-desktop.mjs` → `node node_modules/electron-builder/cli.js --config apps/desktop/electron-builder.yml --config.directories.buildResources=apps/desktop/build --config.directories.output=dist-0.3.6 -c.extraMetadata.main=apps/desktop/dist/main/main.cjs -c.electronDist=node_modules/electron/dist --win nsis`。本机 PATH 有 node（v22.23.4），直接用系统 node 跑 cli.js（坑 153 的 WSL 垫片问题未出现）。**只打安装版**（铁律 9） |
+| 产物 | `dist-0.3.6/YTVDLT.Setup.0.3.6.exe` 229,416,660 B `sha256:78eb827693eac60b6fd54bb6c57fca65b0b0830bc9213870e74c95c01b52abf6`；`YTVDLT.Setup.0.3.6.exe.blockmap` 241,034 B；`latest.yml` 341 B。**同一轮首次打包（`--win nsis portable`）产出的 229,416,623 B / `sha256:f127dcaa…` 被作废**：那次打包后才发现 `release-notes.js` 里的覆盖率数字要改成最终值，重新 `build-desktop` 后重打了一遍，旧目录整个删除（不作交付，不上传） |
+| latest.yml | `version: 0.3.6`，`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.6.exe`（D-313），`size` 229,416,660，`releaseDate` 2026-12-13T02:31:12.273Z |
+| 校验 | 安装包与 `win-unpacked/YTVDLT.exe` 版本资源 = 0.3.6；256 档图标 DIB 载荷在 exe 内命中（坑 9）；`resources/runtime/` 三件套齐全（`yt-dlp.exe` 23,575,744 B、`node.exe`、`ffmpeg/`）；asar 2,132,983 B / 85 条，内含 `release-notes.js` 的 0.3.6 条目（`93.20 / 86.70`、`cross-domain relay`、`providerSignedIn` 三个串均在字节流里命中）；打包后就地还原被改写的根 `package.json`（坑 2），还原后 `git diff` 仅剩 `version` 一行 |
+| 发布 | **v0.3.6**，tag 指向 `dev` 的本轮提交（`target_commitish` = 该提交 SHA）。与 0.3.5 的差别：那次的 tag 必须落在 `main` 头（PR 已合并），本次 PR 尚未创建，故 tag 直接指向 `dev` 上的发版提交——`main` 合并后 tag 仍在同一提交上，不需要移动 |
+| 未做 | 未打便携版（本次首轮误带 `portable`，已作废重打）；**未做安装 / 升级 / 卸载真机验证**（0.3.6 的三条修复只有自动化与真机反馈两侧证据，升级路径未在真机上跑过） |
