@@ -666,6 +666,8 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 73. **`info.requested_downloads` 在进度模板里取不到，`[]` 不等于「只有一条流」**（D-353，随包 2026.10.26 实测）：`-f 100022+30216` 的双流下载，`%(info.requested_downloads.:.{format_id,vcodec,acodec,filesize,filesize_approx})#j` 每一行都是 `[]`，而 `%(info.requested_downloads)j`、`.0.filesize`、`.:j` 全是 `NA`——该键在 progress 上下文里不可达。把 `[]` 当成「yt-dlp 说只有一条流」，会让**每一次**合并下载都锁在 `degraded`，卡片只能显示最后一条流（音频）的字节：245 MB 的视频写成「100.0% · 50.8 MB / 50.8 MB」。现行规则：`[]` 等同 `NA`（无信息）；没有分母时，**所有已观测流都结束且各自报出精确字节**即可算总体，且已发布的观测总量若遇到新流只锁降级、绝不重算变小（进度条不回缩）；完成态用引擎交回产物的 `sizeBytes` 求和（`record.artifactBytes` → 卡片「共 X」），传输口径与产物口径两个数都留着、互不冒充。要新的分母，别再去改模板字段——先读 `packages/core/src/task-queue/stream-progress.ts` 的头注释。
 
+74. **单独删远端 tag 会把已发布的 Release 打回 draft，并换成 `untagged-<sha>` 的占位 tag**（2026-12-13 实测，0.3.6 同版本重发）：想「只替换资产」时如果先 `git push origin :refs/tags/v<ver>`，GitHub 不会删掉 Release，而是把它变回 **draft** 并把 `tag_name` 改成 `untagged-<sha>`；此时 `/releases/latest` 返回的就是那个占位 tag，应用侧按 tag 解析版本会直接失效（**用户既看不到更新提示，也看不出哪里错**）。正确顺序：① **不要单独删 tag**——只替换资产时用 `DELETE /releases/assets/<id>` 再按同名重传，tag 一动不动；② 若确实要重建 tag（换了提交），先删 Release 再删 tag，重建后重新发布；③ 万一已经把 Release 打回 draft：资产可以正常删换，正文可以 PATCH，但**发布时必须同时给 `tag_name` 与 `target_commitish`**（`PATCH /releases/<id>` `{tag_name:"v<ver>", target_commitish:"<sha>", draft:false}`），否则占位 tag 会一直留着；④ 三条硬校验里要加一条「`/releases/latest` 的 `tag_name` 等于 `v<ver>`」，只比 byte digest 是查不出这个的。
+
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 
 ---

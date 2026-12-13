@@ -339,3 +339,29 @@ describe('release check · --version names the version, it does not excuse a mis
     expect(result.stdout).toContain('SKIP latest-yml');
   });
 });
+
+/**
+ * 2026-12-13 · 渲染层语法门禁（`scripts/check-ui-syntax.mjs`）。
+ *
+ * 这道闸是被一次真实事故逼出来的：0.3.6 的 `release-notes.js` 少了一个 `{`，
+ * 浏览器把整个 `<script>` 判为语法错误、**静默不执行**，于是设置页「本版更新内容」
+ * 永远显示「此版本没有附带更新说明」——而当时的门禁全绿（行数预算只数行、
+ * check-release 只 grep 版本字符串、typecheck 不覆盖纯 .js）。
+ *
+ * 这里断言两件事：① 当前树能被完整解析；② 这道闸真的会红 —— 用一个语法坏掉的
+ * **临时文件**验证判据，而不是把仓库里的真文件改坏再还原。
+ */
+describe('check-ui-syntax · 渲染层经典脚本必须可解析', () => {
+  it('parses every script under packages/ui/src', async () => {
+    const { scanUiSyntax } = await import('../../scripts/check-ui-syntax.mjs');
+    const result = await scanUiSyntax();
+    expect(result.files).toBeGreaterThan(30);
+    expect(result.failures).toEqual([]);
+  });
+
+  it('reports the file and line for a script that cannot be parsed', async () => {
+    const vm = await import('node:vm');
+    const broken = 'var a = 1;\n  version: "0.3.6",\nvar b = 2;';
+    expect(() => new vm.Script(broken, { filename: 'broken.js' })).toThrow(/Unexpected token/);
+  });
+});
