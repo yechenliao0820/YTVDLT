@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { isNewerVersion } from '@ytvdlt/core';
+import { cleanupStagedInstaller, createStagedCleanupFs } from './app-update-staging.js';
 
 interface PendingUpdate {
   readonly fromVersion: string;
@@ -37,27 +38,17 @@ export function createUpdateCleanupFiles(hash: (path: string) => Promise<string>
 }
 
 /**
- * D-289: the REAL installer names this project ships under.
+ * D-289: the REAL installer names this project ships under. The old pattern
+ * `/^YTVDLT-Setup-[…]\.exe$/i` matched only the 0.2.x asset naming and
+ * silently rejected 0.3.x dotted names, so `validPending()` was false and the
+ * cleanup mechanism was dead in production (unit tests used a hyphen name).
  *
- * The old pattern was `/^YTVDLT-Setup-[…]\.exe$/i` — it matched the 0.2.x
- * asset naming (`YTVDLT-Setup-0.2.1.exe`) and silently rejected everything
- * from 0.3.x on (`YTVDLT.Setup.0.3.3.exe`): `safeFileName()` only strips
- * Windows-illegal characters, so the dots survive on disk. `validPending()`
- * therefore returned false, `rememberPendingUpdate()` returned before writing
- * the marker, and `cleanupCompletedUpdate()` never had anything to read. The
- * mechanism (and the D-286 switch on top of it) was dead in production; the
- * unit tests hid it by using a hyphenated fixture name.
- *
- * Accepts every shape that can actually reach the updates directory:
- *   YTVDLT.Setup.0.3.3.exe   (GitHub asset name, dots)
- *   YTVDLT Setup 0.3.3.exe   (local build name, spaces)
- *   YTVDLT-Setup-0.2.1.exe   (legacy asset name, hyphens)
- *   YTVDLT-Setup.exe         (safeFileName fallback)
- * The prefix is fixed and the tail excludes `/` and `\`, so a crafted
- * `fileName` can never escape `<dataDir>/updates` through `join()`.
- *
- * The tail is captured (group 1) so `sweepLegacyInstallers()` can parse the
- * `X.Y.Z` version out of the SAME whitelist — match semantics are unchanged.
+ * Accepts every shape that can reach the updates directory:
+ *   YTVDLT.Setup.0.3.3.exe / YTVDLT Setup 0.3.3.exe /
+ *   YTVDLT-Setup-0.2.1.exe / YTVDLT-Setup.exe.
+ * The prefix is fixed and the tail excludes `/` and `\`, so `join()` cannot
+ * escape `<dataDir>/updates`; the captured tail lets `sweepLegacyInstallers()`
+ * parse `X.Y.Z` from the SAME whitelist.
  */
 const INSTALLER_FILE_NAME = /^YTVDLT[ .-]Setup(?:[ .-]([A-Za-z0-9._-]+))?\.exe$/i;
 
@@ -94,6 +85,9 @@ export async function cleanupCompletedUpdate(
   files: UpdateCleanupFiles, updatesDir: string, currentVersion: string,
   options: { readonly enabled?: boolean } = {},
 ): Promise<boolean> {
+  // D-355: the external temp copy is our own residue; clean it whenever the
+  // running version proves the upgrade landed, independent of the keep switch.
+  await cleanupStagedInstaller(createStagedCleanupFs(files.hash), updatesDir, currentVersion).catch(() => undefined);
   // D-286: the user can keep the installed package (Settings → App update).
   // Default ON: `enabled` is only false when the config says so explicitly.
   if (options.enabled === false) return false;

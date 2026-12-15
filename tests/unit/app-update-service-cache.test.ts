@@ -15,8 +15,8 @@ import {
   mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, createReadStream,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { basename, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { Logger, type IConfigStore } from '@ytvdlt/core';
 import type { CorePorts, HttpPort, HashPort } from '@ytvdlt/shared';
 import { createAppUpdateService } from '../../apps/desktop/src/main/app-update-service.js';
@@ -59,7 +59,9 @@ interface Setup {
   readonly service: ReturnType<typeof createAppUpdateService>;
   readonly dir: string;
   readonly target: string;
+  /** D-355: staged paths handed to the waiter; `opened` stays for openExternal. */
   readonly opened: string[];
+  readonly launched: string[];
   readonly downloadCalls: () => number;
   /** The `DownloadRequest`s the service handed to the injected downloader. */
   readonly downloadRequests: () => DownloadRequest[];
@@ -107,6 +109,7 @@ function setup(
   };
 
   const opened: string[] = [];
+  const launched: string[] = [];
   const service = createAppUpdateService({
     ports,
     logger,
@@ -114,15 +117,19 @@ function setup(
     currentVersion: '0.1.10',
     source: { owner: 'yechenliao0820', repo: 'YTVDLT' },
     updatesDir: dir,
-    openExternal: async () => undefined,
-    openPath: async (path: string) => { opened.push(path); return ''; },
+    openExternal: async (url: string) => { opened.push(url); },
     quit: () => undefined,
     downloadInstaller,
+    stageInstaller: async (request) => {
+      const stagingDir = join(tmpdir(), 'YTVDLT-update', randomUUID());
+      return { ok: true, stagedPath: join(stagingDir, basename(request.sourcePath)), stagingDir };
+    },
+    launchAfterExit: async (path) => { launched.push(path); return true; },
     ...(overrides.renameFile === undefined ? {} : { renameFile: overrides.renameFile }),
   });
 
   return {
-    service, dir, opened,
+    service, dir, opened, launched,
     target: join(dir, ASSET_NAME),
     downloadCalls: () => downloads,
     downloadRequests: () => requests,
@@ -232,6 +239,7 @@ describe('D-104 · install-time integrity re-check', () => {
     expect(result.ok).toBe(false);
     expect(result.message).toContain('完整性校验失败');
     expect(h.opened).toEqual([]);
+    expect(h.launched).toEqual([]);
     expect(h.isolated('install-rejected')).toHaveLength(1);
     expect(result.state.phase).toBe('error');
   });
@@ -243,9 +251,11 @@ describe('D-104 · install-time integrity re-check', () => {
     await h.service.download();
     const result = await h.service.install();
     expect(result.ok).toBe(true);
-    expect(h.opened).toHaveLength(1);
-    // The service builds paths with `/`; Windows accepts both separators.
-    expect(h.opened[0]).toContain(ASSET_NAME);
+    // D-355: the waiter gets the external staged copy, never the updates dir.
+    expect(h.launched).toHaveLength(1);
+    expect(h.launched[0]).toContain(ASSET_NAME);
+    expect(h.launched[0]).not.toBe(h.target);
+    expect(h.opened).toEqual([]);
     expect(JSON.parse(readFileSync(join(h.dir, 'pending-update-cleanup.json'), 'utf8'))).toEqual({
       fromVersion: '0.1.10', targetVersion: '0.2.1', fileName: ASSET_NAME, sha256: GOOD_HASH,
     });
@@ -320,9 +330,11 @@ describe('D-233 · publish only verified bytes, never overwrite the old copy', (
     // `/`; Windows accepts both separators).
     const attempt = await h.service.install();
     expect(attempt.ok).toBe(true);
-    expect(h.opened[0]).toContain(ASSET_NAME);
-    expect(h.opened[0]).not.toContain('.download');
-    expect(h.opened[0]).not.toContain('.replaced-');
+    expect(h.launched[0]).toContain(ASSET_NAME);
+    expect(h.launched[0]).not.toContain('.download');
+    expect(h.launched[0]).not.toContain('.replaced-');
+    expect(h.launched[0]).not.toBe(h.target);
+    expect(h.opened).toEqual([]);
   });
 });
 
@@ -364,7 +376,8 @@ describe('D-243 · publish 失败 ⇒ 不可安装（不把 .download 交给系�
     expect(attempt.ok).toBe(false);
     expect(attempt.message).toContain('尚未就绪');
     // The decisive assertion: nothing (in particular no `.download`) reached
-    // the shell, so no unrelated program can be launched on its behalf.
+    // the shell or the waiter, so no unrelated program can be launched.
     expect(h.opened).toHaveLength(0);
+    expect(h.launched).toHaveLength(0);
   });
 });

@@ -38,9 +38,13 @@
  */
 import { rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
 import {
   isolateFile, installBaseline, readSidecar, safeFileName, writeSidecar, type IsolateResult,
 } from './app-update-artifacts.js';
+import {
+  rememberStagedInstall, stageInstaller, type StageInstallerRequest, type StageInstallerResult,
+} from './app-update-staging.js';
 import type {
   AppRelease, AppReleaseAsset, AppReleaseNote, AppUpdateAction, AppUpdateActionResult,
   AppUpdateState, CorePorts, HttpPort,
@@ -78,8 +82,6 @@ export interface AppUpdateServiceDeps {
   readonly updatesDir: string;
   /** Electron `shell.openExternal`; injected so tests stay offline. */
   readonly openExternal: (url: string) => Promise<void>;
-  /** Electron `shell.openPath`; opens the installer. */
-  readonly openPath: (path: string) => Promise<string>;
   /** Quit after the installer process is launched. */
   readonly quit: () => void;
   readonly trashPartial?: (path: string) => Promise<void>;
@@ -111,25 +113,34 @@ export interface AppUpdateServiceDeps {
    */
   readonly renameFile?: (from: string, to: string) => Promise<void>;
   /**
-   * D-284 (append-only, OPTIONAL): schedule the installer to start AFTER this
-   * process has exited, and report whether the scheduling itself succeeded.
-   *
-   * Why a port instead of calling `spawn` here: this module must stay Electron-
-   * and child-process-free so the whole install decision stays unit-testable
-   * offline (the same reason `openPath` is injected).
-   *
-   * Why it exists at all: the old order — `openPath(installer)` now, `quit()`
-   * 800 ms later — guarantees a window in which the NSIS installer's own
-   * "app is running" guard (`_CHECK_APP_RUNNING`, inserted by
-   * electron-builder into `.onInit`) sees a live app. That guard's dialog is
-   * 确定/取消 where **取消 quits the installer**, and its kill step matches by
-   * `$INSTDIR` path prefix, so a helper or the old uninstaller can keep the
-   * "cannot be closed" retry loop alive even after the window is gone. Launching
-   * with `--updated` (the parameter `StdUtils.TestParameter "updated"` reads)
-   * removes every dialog from that path; waiting for our PID first removes the
-   * race entirely.
+   * D-355 (append-only, OPTIONAL): external staging seam. Defaults to the
+   * real `stageInstaller` (copy into a validated `<temp>\YTVDLT-update\<uuid>`
+   * outside `installDir`, then re-verify size / PE / SHA-256 / file identity).
    */
-  readonly launchAfterExit?: (installerPath: string) => Promise<boolean>;
+  readonly stageInstaller?: (request: StageInstallerRequest) => Promise<StageInstallerResult>;
+  /** Install directory for staging (`dirname(process.execPath)` by default). */
+  readonly installDir?: string;
+  /** App exe whose exact path the waiter must wait for. */
+  readonly appExePath?: string;
+  /**
+   * D-284 / D-355 (append-only, OPTIONAL): schedule the STAGED installer to
+   * start AFTER this process has exited, and report whether the scheduling
+   * itself succeeded (ACK).
+   *
+   * There is deliberately NO `openPath` fallback: when staging or the waiter
+   * fails, `install()` fails safely and keeps the original package for a
+   * retry / manual install. Launching from `<dataDir>/updates` is exactly what
+   * let an old uninstaller's `$INSTDIR` prefix kill the new installer.
+   */
+  readonly launchAfterExit?: (
+    installerPath: string,
+    context: InstallerScheduleContext,
+  ) => Promise<boolean>;
+}
+
+export interface InstallerScheduleContext {
+  readonly appExePath: string;
+  readonly launchLogPath: string;
 }
 
 export interface AppUpdateService {
@@ -653,6 +664,38 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         : `隔离失败，文件仍在原路径 ${executable}`}，请重新下载）`;
       return result(false, 'install', message);
     }
+    // D-355: copy the verified installer OUTSIDE the install directory and
+    // re-verify the copy. The launch path is never `<dataDir>/updates` again:
+    // in portable mode that is `$INSTDIR\updates`, which an old uninstaller's
+    // `$INSTDIR` prefix scan kills as "the running app".
+    const baselineSha256 = expected ?? '';
+    let staged: StageInstallerResult;
+    try {
+      staged = await (deps.stageInstaller ?? stageInstaller)({
+        sourcePath: executable,
+        installDir: deps.installDir ?? dirname(process.execPath),
+        expectedSha256: baselineSha256,
+        expectedBytes: asset?.sizeBytes ?? null,
+        hashFile: (path) => ports.hash.sha256File(path),
+        looksLikeExecutable,
+      });
+    } catch (error) {
+      staged = { ok: false, code: 'STAGE_COPY_FAILED', reason: messageOf(error) };
+    }
+    if (!staged.ok) {
+      await logger.error('app-update', 'installer staging failed; install aborted', {
+        code: staged.code, detail: staged.reason,
+      });
+      installerPath = null;
+      verifiedSha256 = null;
+      phase = 'error';
+      message = `无法将安装包暂存到安装目录之外：${staged.reason}。已中止安装，原安装包保留在 ${executable}，可重试或手动安装`;
+      return result(false, 'install', message);
+    }
+    const stagedPath = staged.stagedPath;
+    await logger.info('app-update', 'installer staged outside install directory', {
+      path: stagedPath, bytes: size,
+    });
     try {
       if (latest !== null && expected !== null) {
         const recorded = await rememberPendingUpdate(
@@ -670,40 +713,64 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
             fileName: executable.split(/[\\/]/).pop() ?? executable,
           });
         }
-      }
-      // D-284: preferred order — schedule the installer for AFTER this process
-      // is gone, then quit. The old order (open now, quit 800 ms later) let the
-      // NSIS "app is running" guard fire on every in-app install; see the
-      // `launchAfterExit` port comment for the full failure chain.
-      if (deps.launchAfterExit !== undefined) {
-        const scheduled = await deps.launchAfterExit(executable).catch(async (error: unknown) => {
-          await logger.warn('app-update', 'deferred installer launch failed', { detail: messageOf(error) });
-          return false;
-        });
-        if (scheduled) {
-          await logger.info('app-update', 'installer scheduled after exit', { path: executable });
-          // The IPC answer must reach the renderer before the window closes.
-          // The waiter independently waits for THIS pid, so this delay only
-          // decides how soon the cleanup starts, never whether the install runs.
-          setTimeout(() => {
-            try { deps.quit(); } catch { /* already quitting */ }
-          }, 300);
-          return result(true, 'install', '应用即将退出，退出后自动开始安装');
+        const stagedRecorded = await rememberStagedInstall(deps.updatesDir, {
+          fromVersion: deps.currentVersion,
+          targetVersion: latest.version,
+          sha256: baselineSha256,
+          stagingDir: dirname(stagedPath),
+          stagedPath,
+          createdAt: ports.clock.nowIso(),
+        }).catch(() => false);
+        if (!stagedRecorded) {
+          await logger.warn('app-update', 'staged installer cleanup marker not written; the temp copy will be kept', {
+            path: stagedPath,
+          });
         }
-        await logger.warn('app-update', 'deferred launch unavailable; falling back to openPath', {});
       }
-      const error = await deps.openPath(executable);
-      if (typeof error === 'string' && error !== '') {
-        return result(false, 'install', `无法启动安装程序：${error}`);
+      // D-355: no `openPath` fallback. Without a working waiter the install
+      // fails safely and both files stay on disk for a retry / manual install.
+      if (deps.launchAfterExit === undefined) {
+        await logger.error('app-update', 'no deferred installer launcher configured; install aborted', {});
+        installerPath = null;
+        verifiedSha256 = null;
+        phase = 'error';
+        message = `当前构建没有可用的安装器等待流程，已中止安装（不会从原下载目录直接启动）。原安装包保留在 ${executable}，暂存副本在 ${stagedPath}`;
+        return result(false, 'install', message);
       }
-      await logger.info('app-update', 'installer launched', { path: executable });
-      // Give the installer a moment to take over before the window disappears.
-      setTimeout(() => {
-        try { deps.quit(); } catch { /* already quitting */ }
-      }, 800);
-      return result(true, 'install', '安装程序已启动，应用即将退出');
+      const launchLogPath = join(deps.updatesDir, 'installer-launch.log');
+      const scheduled = await deps.launchAfterExit(stagedPath, {
+        appExePath: deps.appExePath ?? process.execPath,
+        launchLogPath,
+      }).catch(async (error: unknown) => {
+        await logger.error('app-update', 'deferred installer launch failed', { detail: messageOf(error) });
+        return false;
+      });
+      if (scheduled) {
+        await logger.info('app-update', 'installer scheduled after exit', {
+          path: stagedPath, log: launchLogPath,
+        });
+        // The IPC answer must reach the renderer before the window closes.
+        // The waiter independently waits for THIS pid and its children, so
+        // this delay only decides how soon cleanup starts, never the install.
+        setTimeout(() => {
+          try { deps.quit(); } catch { /* already quitting */ }
+        }, 300);
+        return result(true, 'install', '应用即将退出，退出后自动开始安装');
+      }
+      await logger.error('app-update', 'deferred installer launch failed; install aborted (no fallback)', {
+        path: stagedPath,
+      });
+      installerPath = null;
+      verifiedSha256 = null;
+      phase = 'error';
+      message = `安装器等待流程未能启动，已中止安装（未从原下载目录启动）。原安装包保留在 ${executable}，暂存副本在 ${stagedPath}，可重试或手动运行`;
+      return result(false, 'install', message);
     } catch (error) {
-      return result(false, 'install', `无法启动安装程序：${messageOf(error)}`);
+      installerPath = null;
+      verifiedSha256 = null;
+      phase = 'error';
+      message = `无法安排安装程序：${messageOf(error)}`;
+      return result(false, 'install', message);
     }
   }
 

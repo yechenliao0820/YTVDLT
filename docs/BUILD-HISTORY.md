@@ -201,3 +201,13 @@
 | 门禁新增 | `scripts/check-ui-syntax.mjs`：把 `packages/ui/src` 下每个 `.js` 用 `vm.Script` 当**经典脚本**编译一次（只编译不执行），语法错误即红；已接入 `local-gate.mjs` 的常规链与 final seal，`tests/unit/gate-hardening.test.ts` 里钉住「当前树 0 失败」。**这道闸是事故后补的**：此前行数预算只数行、`check-release` 只 grep 版本字符串、typecheck 不覆盖纯 `.js` |
 | 未做 | 未打便携版；**未做安装 / 升级 / 卸载真机验证**（本轮由业主在真机装第一个缺陷包复现，修好后可再次覆盖安装验证） |
 | 教训 | ① 发版说明必须覆盖 **上一版 tag → 本次提交** 的全部用户可见变更（`git log --oneline <prevTag>..HEAD` 逐条过）；② **改完随包的渲染层文件必须跑单测**——`tests/unit/settings-release-notes.test.ts` 一秒就能抓住这次语法错误，我却只跑了 `check-file-size` / `check-release` 两个「只数行、只比字符串」的门就打了包。**这两个缺口现在都有闸**：说明覆盖范围靠 BUILD-HISTORY 这条规矩，语法靠 `check-ui-syntax` |
+
+## 0.3.6 之后 · D-354 / D-355 更新安装链 P0 修复（待打包，尚未产出安装包）
+
+| 项 | 内容 |
+|---|---|
+| 状态 | **代码与离线测试已完成，未打包、未产出新安装包、未发布**（业主 2026-12-15 指令：先不打包，等点名后再打测试版） |
+| 组件升级（D-354） | `electron-builder` 26.18.0 → **26.18.1**（同步 `app-builder-lib` / `builder-util` / `dmg-builder` / `electron-builder-squirrel-windows` 26.18.1、`builder-util-runtime` 9.7.1）；`electron-updater` 6.8.11 → **6.8.12**；Electron 保持 45.2.2；`pnpm-lock.yaml` 已锁定；`templates/nsis` 26.18.0→26.18.1 零差异 |
+| 代码修复（D-355） | 安装包外部暂存（`<temp>\YTVDLT-update\<uuid>\`，真实复制 + 复验 + realpath 边界）；`app-update-service` 移除 `openPath` 回退；等待器（BOM ps1 + `cmd start /B` 启动 + ACK/GO 武装 + 主 PID/同路径子进程等待 + 定向超时处理 + launch log/弹窗）；NSIS `customCheckAppRunning` 改 `ExecutablePath -ieq $env:YTVDLT_TARGET_EXE`（CIM，fail-closed）；暂存清理仅在目标版本启动且哈希相符时执行 |
+| 打包后必须补的验证 | ① 检查最终 `dist-<ver>/YTVDLT.Setup.<ver>.exe` 的安装器与内嵌卸载器均注入本版 `installer.nsh`（`customCheckAppRunning` 使用 CIM 精确路径，不含 StartsWith/taskkill /IM）；② 真实安装 / 覆盖升级 / 卸载 / 静默升级；③ 用旧版本（D-328 之前的 0.3.4、以及 0.3.5/0.3.6）实际走「应用内检查更新→下载→安装→退出→安装器→升级→新版本启动」，核对 `updates\installer-launch.log` 的 `launched:` 与新版本号；④ 复测把安装包移出安装目录外仍可手装、以及不误杀其它目录同名进程；⑤ 打包记录（体积 / SHA-256 / asar 内验）按本节模板补写进 BUILD-HISTORY 并在 CHANGELOG 加行 |
+| 未做 | 未打包、未真机验证、未发布、未开 PR / 未改版本号（0.3.6 保持不变） |

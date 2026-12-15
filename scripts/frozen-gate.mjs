@@ -36,11 +36,39 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyCliEntry } from './lib/cli-entry.mjs';
 
-/** Exact versions registered in package.json -> ytvdltPlannedDependencies. */
+/**
+ * Exact minimum specifiers for the two managed update-stack dependencies.
+ *
+ * D-354: these two are no longer "only add once" — they are maintained
+ * components. A later change may raise their caret specifier WITHIN THE SAME
+ * MAJOR line (and never below this registered minimum); moving to a new major
+ * still requires editing this table and recording a decision. Every other
+ * devDependency keeps the original no-edit rule.
+ */
 export const ALLOWED_NEW_DEPS = Object.freeze({
-  'electron-builder': '^26.0.0',
-  'electron-updater': '^6.8.0',
+  'electron-builder': '^26.18.1',
+  'electron-updater': '^6.8.12',
 });
+
+/** `^major.minor.patch` → tuple, or null for any other shape. */
+function parseCaretRange(value) {
+  const match = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(String(value ?? '').trim());
+  return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+/** True when `candidate` is a caret range in the same major and >= `minimum`. */
+function isManagedUpgrade(name, candidate) {
+  const minimum = ALLOWED_NEW_DEPS[name];
+  if (minimum === undefined) return false;
+  const want = parseCaretRange(minimum);
+  const got = parseCaretRange(candidate);
+  if (want === null || got === null) return false;
+  if (got[0] !== want[0]) return false;
+  for (let i = 1; i < 3; i += 1) {
+    if (got[i] !== want[i]) return got[i] > want[i];
+  }
+  return true;
+}
 
 /**
  * Top-level `package.json` keys that may be ADDED without tripping the gate.
@@ -211,15 +239,21 @@ function checkPackageJson(pkgHead, pkgWork, reasons, stats) {
     if (!(name in workDev)) {
       reasons.push(`package.json 删除了既有依赖 ${name}`);
     } else if (workDev[name] !== version) {
-      reasons.push(`package.json 改写了既有依赖 ${name} 的版本（${version} -> ${workDev[name]}）`);
+      // D-354: managed update-stack deps may advance within the registered
+      // major line; everything else stays byte-fixed.
+      if (isManagedUpgrade(name, workDev[name])) {
+        stats.dependencyUpgrades.push({ name, from: version, to: workDev[name] });
+      } else {
+        reasons.push(`package.json 改写了既有依赖 ${name} 的版本（${version} -> ${workDev[name]}）`);
+      }
     }
   }
   for (const [name, version] of Object.entries(workDev)) {
     if (name in headDev) continue;
     if (!(name in ALLOWED_NEW_DEPS)) {
       reasons.push(`package.json 新增了白名单外依赖 ${name}@${version}`);
-    } else if (version !== ALLOWED_NEW_DEPS[name]) {
-      reasons.push(`白名单依赖 ${name} 版本应为 ${ALLOWED_NEW_DEPS[name]}，实际 ${version}`);
+    } else if (!isManagedUpgrade(name, version)) {
+      reasons.push(`白名单依赖 ${name} 版本应为 ${ALLOWED_NEW_DEPS[name]} 或同主版本更高补丁，实际 ${version}`);
     }
   }
 }
@@ -233,7 +267,7 @@ export function checkFrozen({
   lockDiff = '',
 } = {}) {
   const reasons = [];
-  const stats = { removedPackages: [], addedPackages: [], versionChanges: 0 };
+  const stats = { removedPackages: [], addedPackages: [], versionChanges: 0, dependencyUpgrades: [] };
 
   // R1 — the only truly frozen object (D-50).
   if (String(coreDiff ?? '').trim() !== '') {

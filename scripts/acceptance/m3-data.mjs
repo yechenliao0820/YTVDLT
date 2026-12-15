@@ -84,7 +84,7 @@ export const M3_TEST_FILE_MAP = {
   'crash-guard.test.ts': ['A-4.5-08'],
   'platform-policy.test.ts': ['A-4.6-07'],
   // M5-4 frozen gate (D-61): one file, both frozen gates.
-  'frozen-gate.test.ts': ['M3-GATE-frozen', 'M4-GATE-frozen', 'A-D181'],
+  'frozen-gate.test.ts': ['M3-GATE-frozen', 'M4-GATE-frozen', 'A-D181', 'A-D354'],
   // M5-4 packaging seam: data dir probe + installer path resolution.
   'data-dir.test.ts': ['A-M5-00'],
   'runtime-paths.test.ts': ['A-M5-00'],
@@ -158,7 +158,7 @@ export const M3_TEST_FILE_MAP = {
   // 直通回流。
   'shutdown-quit-gate.test.ts': ['A-D257'],
   'app-update.test.ts': ['A-4.4-29'],
-  'app-update-service.test.ts': ['A-4.4-29'],
+  'app-update-service.test.ts': ['A-4.4-29', 'A-D355'],
   // 0.2.2 (D-101): repeated downloads get a numbered name instead of an error.
   'copy-suffix.test.ts': ['A-4.2-11', 'A-4.4-27'],
   // 0.2.2 (D-101): repeated downloads get a numbered name instead of an error.
@@ -168,7 +168,7 @@ export const M3_TEST_FILE_MAP = {
   'thumbnail-cache.test.ts': ['A-M5-00'],
   'thumbnail-cache-local.test.ts': ['A-M5-00'],
   // D-104: cached-installer integrity; D-105: portable E2E browser discovery.
-  'app-update-service-cache.test.ts': ['A-4.4-29'],
+  'app-update-service-cache.test.ts': ['A-4.4-29', 'A-D355'],
   'browser-discovery.test.ts': ['A-M3-06'],
   // D-107: the queue card tells a real percent from "unknown" (no fake 0%).
   'queue-progress.test.ts': ['A-4.4-16', 'A-4.4-21'],
@@ -270,7 +270,10 @@ export const M3_TEST_FILE_MAP = {
   'download-control-ipc.test.ts': ['A-D327'],
   'ui-download-panel.test.ts': ['A-D327'],
   // D-328 / D-329 · 安装脚本不再按 $INSTDIR 前缀杀进程；探测超时不再误报 UNKNOWN。
-  'installer-script.test.ts': ['A-D328'],
+  'installer-script.test.ts': ['A-D328', 'A-D355'],
+  // D-355 · 外部暂存 + 等待器 + 启动清理（新测试文件 + 既有服务测试扩展）。
+  'app-update-staging.test.ts': ['A-D355'],
+  'installer-waiter.test.ts': ['A-D355'],
   // D-343 · A2 Cookie Resolver 与下载链路集成。六个新测试文件各挂 A-D343
   // （状态仍由 findTestCount 对真实 vitest 结果计数，任一文件失败或被跳过，
   // A-D343 就会红）。

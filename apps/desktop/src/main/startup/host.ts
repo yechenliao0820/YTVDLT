@@ -651,9 +651,8 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       source: UPDATE_REPO,
       updatesDir: join(dataDir.dataDir, 'updates'),
       openExternal: async (url: string) => { await shell.openExternal(url); },
-      openPath: async (path: string) => shell.openPath(path),
-      // D-284: quit first, install after — the NSIS guard no longer races us.
-      launchAfterExit: (installerPath: string) => scheduleInstallerAfterExit(installerPath),
+      // D-284 / D-355: quit first, launch the STAGED installer after exit.
+      launchAfterExit: (installerPath, context) => scheduleInstallerAfterExit(installerPath, context),
       trashPartial: async (path: string) => shell.trashItem(path),
       quit: () => { app.quit(); },
     });
@@ -756,8 +755,8 @@ function resolveEngineUpdateSource(ports: CorePorts, _runtimeDir: string): Engin
  * lives in `installer-waiter.ts` so it stays unit-testable without importing
  * Electron; see that file for the full failure chain it closes.
  */
-function scheduleInstallerAfterExit(installerPath: string): Promise<boolean> {
-  return realInstallerWaiter(installerPath);
+function scheduleInstallerAfterExit(installerPath: string, context?: Parameters<typeof realInstallerWaiter>[1]): Promise<boolean> {
+  return realInstallerWaiter(installerPath, context);
 }
 
 /**
