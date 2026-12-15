@@ -1,4 +1,4 @@
-; YTVDLT NSIS tweaks (0.2.1, D-97).
+; YTVDLT NSIS tweaks (0.2.1, D-97; process guard rewritten by D-328 -> D-355).
 ;
 ; Why this file exists: `win.icon`, `nsis.installerIcon` and `shortcutName` all
 ; point at the brand mark, and the built EXE really does embed it (verified by
@@ -32,43 +32,58 @@
 !macroend
 
 ; ---------------------------------------------------------------------------
-; D-328 · never kill by `$INSTDIR` path prefix.
+; D-355 (supersedes the IMAGENAME taskkill in D-328) · identify the app by
+; EXACT EXECUTABLE PATH, never by `$INSTDIR` prefix and never by image name
+; alone.
 ;
-; electron-builder's stock `_CHECK_APP_RUNNING` uses, whenever PowerShell is
-; available, `Get-CimInstance Win32_Process | ? { $_.Path.StartsWith('$INSTDIR') }`
-; for BOTH the "is the app running?" probe and the kill. That is a path-prefix
-; match, not an app match: every executable living under the install root is
-; counted — including **the installer itself**, because the in-app updater saves
-; the package in `<dataDir>\updates`, and in portable mode `<dataDir>` is the
-; install root. The result is a self-kill: the installer's own `Stop-Process`
-; terminates the installer a second after it starts, so "download and install"
-; silently aborts (owner-measured 2026-12-08; moving the same exe to the Desktop
-; makes it install, which is the fingerprint of a path-prefix match).
+; Why:
+;   * The old rule killed the installer itself when the package lived under
+;     `$INSTDIR\updates` (portable mode) because `Path.StartsWith($INSTDIR)`
+;     matched every exe in the install tree.
+;   * D-328 replaced that with `tasklist/taskkill /IM YTVDLT.exe`, which still
+;     terminates YTVDLT instances belonging to OTHER install directories.
+;   * Now only processes whose `Path` equals `$INSTDIR\YTVDLT.exe`
+;     (case-insensitive, exact equality) are probed or stopped. The installer
+;     (`YTVDLT.Setup.*.exe`), the PowerShell waiter and any other instance in
+;     another directory can never match.
 ;
-; This override keeps the stock UX (prompt / retry when the app cannot be
-; closed) but identifies the app by IMAGE NAME only:
-;   * FIND  — `tasklist /FI "IMAGENAME eq <app>.exe"` + anchored findstr;
-;   * KILL  — `taskkill /IM <app>.exe /F` (the installer's own name differs, so
-;             it can never match itself, whatever directory it runs from).
-; `--updated` (D-284 waiter) skips the prompt: the app has already exited.
+; Paths are passed to PowerShell through ENVIRONMENT variables, never
+; interpolated into the command text, so quotes/spaces in `$INSTDIR` cannot
+; become a command-injection seam. `$$_`, `$$env:`, `$$p` etc. are NSIS
+; escapes (`$$` -> `$`) for PowerShell variables.
 ;
-; Residual, accepted: `taskkill /IM` also matches a second instance the user
-; launches inside the same ~1 s window. The stock path-prefix kill has the same
-; race, and a running app would make the file copy fail anyway.
+; IMPORTANT: the installer runs 32-bit, so `$SYSDIR\...\powershell.exe` is the
+; 32-bit PowerShell. Its `Get-Process` cannot read `.Path` of 64-bit YTVDLT
+; processes (measured: count=0 while the process exists), so the guard uses
+; `Get-CimInstance Win32_Process` (`ExecutablePath`), exactly like the stock
+; template does.
+;
+; Probe exit codes: 0 = matching process exists, 1 = none, anything else
+; (including nsExec "error"/"timeout") = probe failed -> fail closed, explain,
+; quit with error level 2. There is NO image-name kill fallback.
+;
+; D-355 also stages the installer OUTSIDE the install tree before launching
+; it; that is what keeps PRE-D-328 uninstallers (which still contain the old
+; path-prefix kill) from terminating a new installer during an upgrade.
 ; ---------------------------------------------------------------------------
 
-!macro ytvdltFindApp _RETURN
-  nsExec::Exec `"$SYSDIR\cmd.exe" /C tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
+!macro ytvdltSetAppEnv
+  System::Call 'Kernel32::SetEnvironmentVariable(t "YTVDLT_TARGET_EXE", t "$INSTDIR\${APP_EXECUTABLE_FILENAME}")'
+!macroend
+
+!macro ytvdltProbeApp _RETURN
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "try { $$p = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $$_.ExecutablePath -and ($$_.ExecutablePath -ieq $$env:YTVDLT_TARGET_EXE) }); if ($$p.Count -gt 0) { exit 0 }; exit 1 } catch { exit 2 }"`
   Pop ${_RETURN}
 !macroend
 
-!macro ytvdltKillApp
-  nsExec::Exec `"$SYSDIR\cmd.exe" /C taskkill /IM "${APP_EXECUTABLE_FILENAME}" /F`
+!macro ytvdltStopApp
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "try { $$p = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $$_.ExecutablePath -and ($$_.ExecutablePath -ieq $$env:YTVDLT_TARGET_EXE) }); foreach ($$proc in $$p) { Stop-Process -Id $$proc.ProcessId -Force -ErrorAction SilentlyContinue }; exit 0 } catch { exit 2 }"`
   Pop $R2
 !macroend
 
 !macro customCheckAppRunning
-  !insertmacro ytvdltFindApp $R0
+  !insertmacro ytvdltSetAppEnv
+  !insertmacro ytvdltProbeApp $R0
   ${if} $R0 == 0
     ${ifnot} ${isUpdated}
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK ytvdltDoStop
@@ -76,20 +91,35 @@
     ${endif}
     ytvdltDoStop:
     DetailPrint "$(appClosing)"
-    !insertmacro ytvdltKillApp
+    !insertmacro ytvdltStopApp
     Sleep 400
-    !insertmacro ytvdltFindApp $R1
+    !insertmacro ytvdltProbeApp $R1
     ${if} $R1 == 0
       Sleep 800
-      !insertmacro ytvdltKillApp
+      !insertmacro ytvdltStopApp
       Sleep 400
-      !insertmacro ytvdltFindApp $R1
-      ${if} $R1 == 0
-        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ytvdltRetry
-        Quit
-        ytvdltRetry:
-        Goto ytvdltDoStop
-      ${endif}
+      !insertmacro ytvdltProbeApp $R1
     ${endif}
+    ${if} $R1 == 1
+      ; target process exited
+    ${elseIf} $R1 == 0
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ytvdltRetry
+      SetErrorLevel 2
+      Quit
+      ytvdltRetry:
+      Goto ytvdltDoStop
+    ${else}
+      DetailPrint "YTVDLT 进程探测失败（PowerShell 返回 $R1）"
+      MessageBox MB_OK|MB_ICONSTOP "无法确认 YTVDLT 是否已退出（PowerShell 不可用或被策略拦截）。请先手动退出 YTVDLT 后重试安装。"
+      SetErrorLevel 2
+      Quit
+    ${endif}
+  ${elseIf} $R0 == 1
+    ; app is not running: nothing to close
+  ${else}
+    DetailPrint "YTVDLT 进程探测失败（PowerShell 返回 $R0）"
+    MessageBox MB_OK|MB_ICONSTOP "无法确认 YTVDLT 是否正在运行（PowerShell 不可用或被策略拦截）。请先手动退出 YTVDLT 后重试安装。"
+    SetErrorLevel 2
+    Quit
   ${endif}
 !macroend

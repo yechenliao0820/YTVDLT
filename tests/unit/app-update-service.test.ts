@@ -4,10 +4,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
-import { createReadStream, existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { basename, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { Logger } from '@ytvdlt/core';
 import type { IConfigStore } from '@ytvdlt/core';
 import type { CorePorts, HashPort, HttpPort } from '@ytvdlt/shared';
@@ -42,6 +42,9 @@ interface Harness {
   config: IConfigStore;
   values: Map<string, unknown>;
   opened: string[];
+  /** D-355: paths handed to `launchAfterExit` (must be STAGED paths). */
+  launched: string[];
+  stageRequests: Array<{ sourcePath: string; installDir: string }>;
   quitCount: () => number;
 }
 
@@ -57,8 +60,10 @@ function harness(options: {
   updatesDir?: string;
   /** Real streaming hash for tests whose `install()` re-verifies real bytes. */
   hash?: HashPort;
-  /** D-284 deferred-install seam (absent = legacy openPath path). */
+  /** D-284/D-355 deferred-install seam (default: records + succeeds). */
   launchAfterExit?: AppUpdateServiceDeps['launchAfterExit'];
+  /** D-355 staging seam (default: shape-valid fake staged path, no copy). */
+  stageInstaller?: AppUpdateServiceDeps['stageInstaller'];
 } = {}): Harness {
   const base = createInMemoryPorts();
   const single = options.response ?? (async () => releaseJson());
@@ -83,6 +88,8 @@ function harness(options: {
   } as unknown as IConfigStore;
 
   const opened: string[] = [];
+  const launched: string[] = [];
+  const stageRequests: Array<{ sourcePath: string; installDir: string }> = [];
   let quits = 0;
   const deps: AppUpdateServiceDeps = {
     ports,
@@ -92,16 +99,32 @@ function harness(options: {
     source: REPO,
     updatesDir: options.updatesDir ?? 'C:/tmp/ytvdlt-updates',
     openExternal: async (url: string) => { opened.push(url); },
-    openPath: async (path: string) => { opened.push(path); return ''; },
     quit: () => { quits += 1; },
     ...(options.downloadInstaller === undefined
       ? {}
       : { downloadInstaller: options.downloadInstaller }),
+    ...(options.stageInstaller === undefined
+      ? {
+        stageInstaller: async (request) => {
+          stageRequests.push({ sourcePath: request.sourcePath, installDir: request.installDir });
+          const stagingDir = join(tmpdir(), 'YTVDLT-update', randomUUID());
+          return { ok: true as const, stagedPath: join(stagingDir, basename(request.sourcePath)), stagingDir };
+        },
+      }
+      : { stageInstaller: options.stageInstaller }),
     ...(options.launchAfterExit === undefined
-      ? {}
+      ? {
+        launchAfterExit: async (path: string) => {
+          launched.push(path);
+          return true;
+        },
+      }
       : { launchAfterExit: options.launchAfterExit }),
   };
-  return { service: createAppUpdateService(deps), config, values, opened, quitCount: () => quits };
+  return {
+    service: createAppUpdateService(deps), config, values, opened, launched,
+    stageRequests, quitCount: () => quits,
+  };
 }
 
 describe('app update service · check', () => {
@@ -348,6 +371,7 @@ describe('app update service · install baseline (D-219: the sidecar is never a 
   /** Offline fresh-download run that reaches `ready` (published digest required). */
   const downloadReady = (digest: string | null, extra: {
     launchAfterExit?: AppUpdateServiceDeps['launchAfterExit'];
+    stageInstaller?: AppUpdateServiceDeps['stageInstaller'];
   } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), 'ytvdlt-baseline-'));
     const h = harness({
@@ -362,6 +386,7 @@ describe('app update service · install baseline (D-219: the sidecar is never a 
       updatesDir: dir,
       hash: REAL_HASH,
       ...(extra.launchAfterExit === undefined ? {} : { launchAfterExit: extra.launchAfterExit }),
+      ...(extra.stageInstaller === undefined ? {} : { stageInstaller: extra.stageInstaller }),
       downloadInstaller: async (request) => {
         writeFileSync(request.targetPath, INSTALLER);
         return { path: request.targetPath, bytes: INSTALLER.length, sha256: GOOD_HASH };
@@ -430,8 +455,11 @@ describe('app update service · install baseline (D-219: the sidecar is never a 
     expect(existsSync(`${h.target}.sha256`)).toBe(true);
     const attempt = await h.service.install();
     expect(attempt.ok).toBe(true);
-    expect(h.opened).toHaveLength(1);
-    expect(h.opened[0]).toContain(ASSET_NAME);
+    // D-355: only the STAGED copy path reaches the waiter; openPath never runs.
+    expect(h.launched).toHaveLength(1);
+    expect(h.launched[0]).toContain(ASSET_NAME);
+    expect(h.launched[0]).not.toBe(h.target);
+    expect(h.opened).toEqual([]);
   });
 
   /**
@@ -468,17 +496,57 @@ describe('app update service · install baseline (D-219: the sidecar is never a 
     expect(h.quitCount()).toBe(1);
   });
 
-  it('D-284: falls back to openPath when the deferred waiter cannot be spawned', async () => {
+  it('D-355: a failed deferred waiter fails safely — never falls back to the original path', async () => {
     const h = downloadReady(GOOD_HASH, { launchAfterExit: async () => false });
     await h.service.check({ manual: true });
     expect((await h.service.download()).phase).toBe('ready');
 
     const attempt = await h.service.install();
+    expect(attempt.ok).toBe(false);
+    expect(attempt.message).toContain('已中止安装');
+    expect(attempt.message).toContain('未从原下载目录启动');
+    expect(attempt.state.phase).toBe('error');
+    // No openPath fallback; the verified original stays on disk for retry.
+    expect(h.opened).toEqual([]);
+    expect(existsSync(h.target)).toBe(true);
+    expect(h.quitCount()).toBe(0);
+  });
+
+  it('D-355: staging failure aborts before scheduling and keeps the original file', async () => {
+    const h = downloadReady(GOOD_HASH, {
+      stageInstaller: async () => ({
+        ok: false as const, code: 'STAGE_NO_SAFE_TEMP_DIR' as const, reason: 'no external temp dir',
+      }),
+    });
+    await h.service.check({ manual: true });
+    expect((await h.service.download()).phase).toBe('ready');
+
+    const attempt = await h.service.install();
+    expect(attempt.ok).toBe(false);
+    expect(attempt.message).toContain('暂存');
+    expect(attempt.state.phase).toBe('error');
+    expect(h.launched).toEqual([]);
+    expect(h.opened).toEqual([]);
+    expect(existsSync(h.target)).toBe(true);
+    expect(h.quitCount()).toBe(0);
+  });
+
+  it('D-355: stages to an external directory and records both cleanup markers', async () => {
+    const h = downloadReady(GOOD_HASH);
+    await h.service.check({ manual: true });
+    expect((await h.service.download()).phase).toBe('ready');
+    const attempt = await h.service.install();
     expect(attempt.ok).toBe(true);
-    // Fallback keeps a usable install path on machines where the waiter is
-    // unavailable (PowerShell missing / blocked): the old behaviour, unchanged.
-    expect(h.opened).toHaveLength(1);
-    expect(h.opened[0]).toContain(ASSET_NAME);
+    expect(h.stageRequests).toHaveLength(1);
+    expect(h.launched).toHaveLength(1);
+    const staged = h.launched[0] as string;
+    expect(staged).not.toBe(h.target);
+    const stagedMarker = JSON.parse(
+      readFileSync(join(h.dir, 'pending-staged-install.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(stagedMarker['stagedPath']).toBe(staged);
+    expect(stagedMarker['targetVersion']).toBe('0.2.1');
+    expect(stagedMarker['sha256']).toBe(GOOD_HASH);
   });
 
   it('keeps readSidecar out of install(): the baseline chain is wired to installBaseline only', async () => {

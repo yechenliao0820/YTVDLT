@@ -194,6 +194,60 @@ describe('frozen gate · package.json (R2)', () => {
     expect(verdict.reasons.join()).toContain('scripts');
   });
 
+  /* D-354 · electron-builder / electron-updater are managed components now:
+     同主版本内允许把 caret 版本抬到登记的最低值或更高，跨主版本 / 降级 /
+     非 caret 仍拒；其它 devDependency 一字不许改。 */
+  it('accepts advancing the managed update deps within the same major line', () => {
+    const head = {
+      ...HEAD_PKG,
+      devDependencies: {
+        ...HEAD_PKG.devDependencies, 'electron-builder': '^26.0.0', 'electron-updater': '^6.8.0',
+      },
+    };
+    const work = {
+      ...head,
+      devDependencies: {
+        ...head.devDependencies,
+        'electron-builder': ALLOWED_NEW_DEPS['electron-builder'],
+        'electron-updater': ALLOWED_NEW_DEPS['electron-updater'],
+      },
+    };
+    const verdict = checkFrozen({ ...clean(), pkgHead: head, pkgWork: work });
+    expect(verdict.ok).toBe(true);
+    expect(verdict.stats.dependencyUpgrades).toEqual([
+      { name: 'electron-builder', from: '^26.0.0', to: ALLOWED_NEW_DEPS['electron-builder'] },
+      { name: 'electron-updater', from: '^6.8.0', to: ALLOWED_NEW_DEPS['electron-updater'] },
+    ]);
+  });
+
+  it('rejects cross-major, below-minimum or non-caret managed-dependency moves', () => {
+    const head = {
+      ...HEAD_PKG,
+      devDependencies: { ...HEAD_PKG.devDependencies, 'electron-builder': '^26.0.0' },
+    };
+    for (const bad of ['^27.0.0', '^26.0.1', '26.18.1', '~26.18.1', 'latest']) {
+      const work = {
+        ...head,
+        devDependencies: { ...head.devDependencies, 'electron-builder': bad },
+      };
+      const verdict = checkFrozen({ ...clean(), pkgHead: head, pkgWork: work });
+      expect(verdict.ok, bad).toBe(false);
+      expect(verdict.reasons.join(), bad).toContain('electron-builder');
+    }
+    // Downgrading below the registered minimum is rejected even within major.
+    const newerHead = {
+      ...head,
+      devDependencies: { ...head.devDependencies, 'electron-builder': ALLOWED_NEW_DEPS['electron-builder'] },
+    };
+    const downgraded = checkFrozen({
+      ...clean(),
+      pkgHead: newerHead,
+      pkgWork: { ...newerHead, devDependencies: { ...newerHead.devDependencies, 'electron-builder': '^26.18.0' } },
+    });
+    expect(downgraded.ok).toBe(false);
+    expect(downgraded.reasons.join()).toContain('electron-builder');
+  });
+
   /* D-325 · 发版必须改 version（手册 §7），所以它不是「不许动」的字段；
      但它也不是随便改：必须 semver、必须严格递增，删除照样违规。 */
   it('accepts a strictly increasing release version and reports it', () => {
