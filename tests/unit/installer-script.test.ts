@@ -53,6 +53,11 @@ describe('D-328 / D-355 · installer identifies the app by exact executable path
     expect(CODE).not.toContain('Get-Process');
   });
 
+  it('passes -ExecutionPolicy Bypass to both probes (module .psm1 load is not blocked by a Restricted default)', () => {
+    expect(CODE.match(/powershell\.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command/g))
+      .toHaveLength(2);
+  });
+
   it('keeps the stock UX for manual installs and skips the prompt on --updated', () => {
     expect(CODE).toContain('${ifnot} ${isUpdated}');
     expect(CODE).toContain('MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)"');

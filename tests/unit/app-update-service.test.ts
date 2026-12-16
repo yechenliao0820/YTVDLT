@@ -15,6 +15,9 @@ import {
   AUTO_CHECK_INTERVAL_MS, APP_UPDATE_CONFIG, createAppUpdateService, installBaseline,
   type AppUpdateServiceDeps,
 } from '../../apps/desktop/src/main/app-update-service.js';
+import {
+  LEGACY_BLOCKED_MESSAGE, LEGACY_UNKNOWN_MESSAGE, createLegacyUpgradeGuard,
+} from '../../apps/desktop/src/main/legacy-upgrade-guard.js';
 import { createInMemoryPorts } from './helpers/in-memory-ports.js';
 
 const REPO = { owner: 'yechenliao0820', repo: 'YTVDLT' };
@@ -64,6 +67,8 @@ function harness(options: {
   launchAfterExit?: AppUpdateServiceDeps['launchAfterExit'];
   /** D-355 staging seam (default: shape-valid fake staged path, no copy). */
   stageInstaller?: AppUpdateServiceDeps['stageInstaller'];
+  /** D-357 legacy-upgrade guard seam (default: the real CIM-backed guard). */
+  legacyUpgradeGuard?: AppUpdateServiceDeps['legacyUpgradeGuard'];
 } = {}): Harness {
   const base = createInMemoryPorts();
   const single = options.response ?? (async () => releaseJson());
@@ -120,6 +125,9 @@ function harness(options: {
         },
       }
       : { launchAfterExit: options.launchAfterExit }),
+    ...(options.legacyUpgradeGuard === undefined
+      ? {}
+      : { legacyUpgradeGuard: options.legacyUpgradeGuard }),
   };
   return {
     service: createAppUpdateService(deps), config, values, opened, launched,
@@ -594,5 +602,169 @@ describe('app update service · suppression', () => {
     const h = harness();
     const result = await h.service.openPage();
     expect(result.ok).toBe(false);
+  });
+});
+
+/**
+ * D-357 · the legacy-upgrade guard inside `install()`.
+ *
+ * The refusal must happen BEFORE anything is staged, armed or quit: no GO
+ * file, no waiter, no `quit()`, and the verified package stays exactly where
+ * it is. Because the phase stays `ready`, closing the other instance and
+ * pressing 「安装」 again simply runs the normal D-355 flow.
+ */
+describe('app update service · legacy upgrade guard (D-357)', () => {
+  const INSTALLER = Uint8Array.from([0x4d, 0x5a, 0x90, 0x00, ...Array.from({ length: 60 }, () => 7)]);
+  const GOOD_HASH = createHash('sha256').update(INSTALLER).digest('hex');
+  const APP_EXE = 'C:\\YTVDLT\\YTVDLT.exe';
+  const OTHER_EXE = 'D:\\Portable\\YTVDLT.exe';
+
+  const REAL_HASH: HashPort = {
+    async sha256File(path: string): Promise<string> {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+      return hash.digest('hex');
+    },
+    async sha256Bytes(data: Uint8Array): Promise<string> {
+      return createHash('sha256').update(data).digest('hex');
+    },
+  };
+
+  const legacyReady = (currentVersion: string, extra: {
+    legacyUpgradeGuard?: AppUpdateServiceDeps['legacyUpgradeGuard'];
+    launchAfterExit?: AppUpdateServiceDeps['launchAfterExit'];
+    releaseVersion?: string;
+  } = {}) => {
+    const releaseVersion = extra.releaseVersion ?? '0.3.7';
+    const assetName = `YTVDLT-Setup-${releaseVersion}.exe`;
+    const dir = mkdtempSync(join(tmpdir(), 'ytvdlt-legacy-install-'));
+    const h = harness({
+      currentVersion,
+      response: async () => releaseJson({
+        tag_name: `v${releaseVersion}`,
+        name: `YTVDLT ${releaseVersion}`,
+        assets: [{
+          name: assetName,
+          browser_download_url: `https://github.com/yechenliao0820/YTVDLT/releases/download/v${releaseVersion}/${assetName}`,
+          size: INSTALLER.length,
+          digest: `sha256:${GOOD_HASH}`,
+        }],
+      }),
+      updatesDir: dir,
+      hash: REAL_HASH,
+      downloadInstaller: async (request) => {
+        writeFileSync(request.targetPath, INSTALLER);
+        return { path: request.targetPath, bytes: INSTALLER.length, sha256: GOOD_HASH };
+      },
+      ...(extra.legacyUpgradeGuard === undefined ? {} : { legacyUpgradeGuard: extra.legacyUpgradeGuard }),
+      ...(extra.launchAfterExit === undefined ? {} : { launchAfterExit: extra.launchAfterExit }),
+    });
+    return { ...h, dir, assetName, target: join(dir, assetName) };
+  };
+
+  it('blocks a 0.3.5 upgrade before staging, arming or quitting', async () => {
+    const events: string[] = [];
+    const h = legacyReady('0.3.5', {
+      legacyUpgradeGuard: async (version) => {
+        events.push(`guard:${version}`);
+        return createLegacyUpgradeGuard({
+          appExePath: APP_EXE,
+          inventory: async () => ({
+            ok: true,
+            processes: [{ pid: 11, name: 'YTVDLT.exe', executablePath: APP_EXE }, { pid: 12, name: 'YTVDLT.exe', executablePath: OTHER_EXE }],
+          }),
+        })(version);
+      },
+      launchAfterExit: async () => { events.push('launch'); return true; },
+    });
+    await h.service.check({ manual: true });
+    expect((await h.service.download()).phase).toBe('ready');
+
+    const attempt = await h.service.install();
+    expect(attempt.ok).toBe(false);
+    expect(attempt.message).toContain(LEGACY_BLOCKED_MESSAGE);
+    expect(attempt.message).toContain(OTHER_EXE);
+    // The guard ran; nothing after it did.
+    expect(events).toEqual(['guard:0.3.5']);
+    expect(h.launched).toEqual([]);
+    expect(h.stageRequests).toEqual([]);
+    expect(h.quitCount()).toBe(0);
+    // Nothing was armed and nothing was deleted — a retry is still possible.
+    expect(readdirSync(h.dir).filter((name) => name.startsWith('installer-launch'))).toEqual([]);
+    expect(existsSync(h.target)).toBe(true);
+    expect(attempt.state.phase).toBe('ready');
+    await new Promise((resolve) => { setTimeout(resolve, 400); });
+    expect(h.quitCount()).toBe(0);
+  });
+
+  it('lets the same 0.3.5 build upgrade once the other instance is closed', async () => {
+    let others = 1;
+    const events: string[] = [];
+    const h = legacyReady('0.3.5', {
+      legacyUpgradeGuard: async (version) => createLegacyUpgradeGuard({
+        appExePath: APP_EXE,
+        inventory: async () => ({
+          ok: true,
+          processes: [
+            { pid: 11, name: 'YTVDLT.exe', executablePath: APP_EXE },
+            ...(others > 0 ? [{ pid: 12, name: 'YTVDLT.exe', executablePath: OTHER_EXE }] : []),
+          ],
+        }),
+      })(version),
+      launchAfterExit: async () => { events.push('launch'); return true; },
+    });
+    await h.service.check({ manual: true });
+    expect((await h.service.download()).phase).toBe('ready');
+
+    expect((await h.service.install()).ok).toBe(false);
+    expect(events).toEqual([]);
+
+    others = 0;
+    const retry = await h.service.install();
+    expect(retry.ok).toBe(true);
+    // The normal D-355 flow: external staging, then the waiter.
+    expect(h.stageRequests).toHaveLength(1);
+    expect(events).toEqual(['launch']);
+    expect(retry.message).toContain('退出后');
+  });
+
+  it('refuses when the process state cannot be confirmed', async () => {
+    const h = legacyReady('0.3.6', {
+      legacyUpgradeGuard: async (version) => createLegacyUpgradeGuard({
+        appExePath: APP_EXE,
+        inventory: async () => ({ ok: false, reason: 'CIM 查询失败' }),
+      })(version),
+    });
+    await h.service.check({ manual: true });
+    expect((await h.service.download()).phase).toBe('ready');
+
+    const attempt = await h.service.install();
+    expect(attempt.ok).toBe(false);
+    expect(attempt.message).toContain(LEGACY_UNKNOWN_MESSAGE);
+    expect(h.launched).toEqual([]);
+    expect(h.stageRequests).toEqual([]);
+    expect(h.quitCount()).toBe(0);
+    expect(existsSync(h.target)).toBe(true);
+    expect(attempt.state.phase).toBe('ready');
+  });
+
+  it('does not restrict the fixed version even with another instance running', async () => {
+    const h = legacyReady('0.3.7', {
+      releaseVersion: '0.3.8',
+      legacyUpgradeGuard: async (version) => createLegacyUpgradeGuard({
+        appExePath: APP_EXE,
+        inventory: async () => ({
+          ok: true,
+          processes: [{ pid: 12, name: 'YTVDLT.exe', executablePath: OTHER_EXE }],
+        }),
+      })(version),
+    });
+    await h.service.check({ manual: true });
+    expect((await h.service.download()).phase).toBe('ready');
+
+    const attempt = await h.service.install();
+    expect(attempt.ok).toBe(true);
+    expect(h.launched).toHaveLength(1);
+    expect(h.stageRequests).toHaveLength(1);
   });
 });
