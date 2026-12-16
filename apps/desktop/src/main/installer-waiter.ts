@@ -76,6 +76,7 @@ export function scheduleInstallerAfterExit(
   const scriptPath = join(controlDir, `installer-launch.${deps.pid}.ps1`);
   const script = buildWaiterScript(deps.pid, {
     ...(context.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: context.waitTimeoutMs }),
+    ...(context.armGraceMs === undefined ? {} : { armGraceMs: context.armGraceMs }),
   });
   const launcher = `start "" /B powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass`
     + ` -WindowStyle Hidden -File "${scriptPath}"`;

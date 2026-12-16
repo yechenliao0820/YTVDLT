@@ -60,6 +60,10 @@ import {
 } from './adapters/http-download.js';
 import { isPublicResolvedAddress } from './adapters/http-policy.js';
 import { createUpdateCleanupFiles, rememberPendingUpdate } from './app-update-cleanup.js';
+import {
+  createLegacyUpgradeGuard, type LegacyUpgradeVerdict,
+} from './legacy-upgrade-guard.js';
+import { createCimProcessInventory } from './adapters/process-inventory.js';
 
 /** Where the update settings live (advanced domain, same place as D-67). */
 export const APP_UPDATE_CONFIG = Object.freeze({
@@ -136,6 +140,14 @@ export interface AppUpdateServiceDeps {
     installerPath: string,
     context: InstallerScheduleContext,
   ) => Promise<boolean>;
+  /**
+   * D-357 (append-only, OPTIONAL): the one-time migration guard for the
+   * versions whose uninstaller still kills `YTVDLT.exe` by image name.
+   * Defaults to the real CIM-backed guard, which is a NO-OP (no query at all)
+   * for every version outside that list, so the fixed build never inherits the
+   * restriction.
+   */
+  readonly legacyUpgradeGuard?: (currentVersion: string) => Promise<LegacyUpgradeVerdict>;
 }
 
 export interface InstallerScheduleContext {
@@ -177,6 +189,10 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
    * surrounding staging / isolation / sidecar writes still work.
    */
   const renameForPublish = deps.renameFile ?? rename;
+  const legacyGuard = deps.legacyUpgradeGuard ?? createLegacyUpgradeGuard({
+    inventory: createCimProcessInventory(),
+    appExePath: deps.appExePath ?? process.execPath,
+  });
 
   let phase: AppUpdateState['phase'] = 'idle';
   let latest: AppRelease | null = null;
@@ -623,6 +639,24 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
   async function install(): Promise<AppUpdateActionResult> {
     if (installerPath === null || phase !== 'ready') {
       return result(false, 'install', '安装包尚未就绪');
+    }
+    // D-357: the legacy migration guard runs BEFORE anything is verified,
+    // staged, armed or quit. A refusal leaves the package on disk, the phase
+    // on `ready` and the app running, so closing the other instance and
+    // pressing 「安装」 again simply works.
+    const verdict = await legacyGuard(deps.currentVersion);
+    if (verdict.kind !== 'allow') {
+      if (verdict.kind === 'blocked') {
+        await logger.warn('app-update', 'legacy upgrade guard blocked the in-app install', {
+          version: deps.currentVersion, others: verdict.otherInstances,
+        });
+      } else {
+        await logger.error('app-update', 'legacy upgrade guard could not confirm the process state', {
+          version: deps.currentVersion, detail: verdict.reason,
+        });
+      }
+      message = verdict.message;
+      return result(false, 'install', verdict.message);
     }
     const executable = installerPath;
     // D-243 (audit P2): a belt for the path above. Only a published `.exe` may

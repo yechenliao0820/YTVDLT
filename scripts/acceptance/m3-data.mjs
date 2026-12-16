@@ -158,7 +158,7 @@ export const M3_TEST_FILE_MAP = {
   // 直通回流。
   'shutdown-quit-gate.test.ts': ['A-D257'],
   'app-update.test.ts': ['A-4.4-29'],
-  'app-update-service.test.ts': ['A-4.4-29', 'A-D355'],
+  'app-update-service.test.ts': ['A-4.4-29', 'A-D355', 'A-D357'],
   // 0.2.2 (D-101): repeated downloads get a numbered name instead of an error.
   'copy-suffix.test.ts': ['A-4.2-11', 'A-4.4-27'],
   // 0.2.2 (D-101): repeated downloads get a numbered name instead of an error.
@@ -273,7 +273,10 @@ export const M3_TEST_FILE_MAP = {
   'installer-script.test.ts': ['A-D328', 'A-D355'],
   // D-355 · 外部暂存 + 等待器 + 启动清理（新测试文件 + 既有服务测试扩展）。
   'app-update-staging.test.ts': ['A-D355'],
-  'installer-waiter.test.ts': ['A-D355'],
+  // D-356 · 等待器进程身份统一到 CIM ExecutablePath（三态）。
+  'installer-waiter.test.ts': ['A-D355', 'A-D356'],
+  // D-357 · 0.3.5 / 0.3.6 一次性历史升级预检（新测试文件 + 既有服务测试扩展）。
+  'legacy-upgrade-guard.test.ts': ['A-D357'],
   // D-343 · A2 Cookie Resolver 与下载链路集成。六个新测试文件各挂 A-D343
   // （状态仍由 findTestCount 对真实 vitest 结果计数，任一文件失败或被跳过，
   // A-D343 就会红）。
