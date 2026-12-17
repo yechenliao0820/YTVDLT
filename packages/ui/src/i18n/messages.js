@@ -209,6 +209,7 @@
       'queue.stream.unknown': '媒体流',
       'queue.stream.complete': '已完成',
       'queue.stream.downloading': '正在下载 {percent}',
+      'queue.stream.pending': '尚未开始',
       'queue.card.ready': '已解析，待开始',
       'queue.card.queued': '排队中',
       // 0.2.2 (D-102): 等待态不确定进度条的无障碍标签（不编造百分比）。
@@ -939,6 +940,7 @@
       'queue.stream.unknown': 'Media stream',
       'queue.stream.complete': 'done',
       'queue.stream.downloading': 'downloading {percent}',
+      'queue.stream.pending': 'not started yet',
       'queue.card.ready': 'Parsed, ready to start',
       'queue.card.queued': 'Queued',
       // 0.2.2 (D-102): accessible label for the indeterminate waiting bar.

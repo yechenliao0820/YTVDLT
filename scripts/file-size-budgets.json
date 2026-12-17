@@ -25,8 +25,8 @@
     }
   },
   "budgets": {
-    "packages/ui/src/pages/queue/queue.js": 1364,
-    "packages/ui/src/pages/queue/queue-card.js": 384,
+    "packages/ui/src/pages/queue/queue.js": 1367,
+    "packages/ui/src/pages/queue/queue-card.js": 386,
     "packages/ui/src/pages/queue/queue-star-prompt.js": 221,
     "packages/ui/src/pages/queue/queue-task-actions.js": 347,
     "packages/ui/src/pages/queue/queue-download.js": 441,
@@ -66,7 +66,7 @@
     "apps/desktop/src/main/m5-task-handlers.ts": 429,
     "packages/ui/src/txt-import/txt-import.js": 411,
     "apps/desktop/src/main/m5-host.ts": 478,
-    "apps/desktop/src/main/m5-contracts.ts": 514,
+    "apps/desktop/src/main/m5-contracts.ts": 555,
     "packages/core/src/task-detail/task-detail.ts": 384,
     "packages/core/src/command-template/store.ts": 378,
     "apps/desktop/src/main/local-file-status.ts": 376,
@@ -82,7 +82,7 @@
     "packages/core/src/history-store/history-store.ts": 336,
     "packages/ui/src/sites/supported-sites.js": 328,
     "packages/shared/src/site-support.ts": 334,
-    "packages/ui/src/pages/queue/queue-model.js": 370,
+    "packages/ui/src/pages/queue/queue-model.js": 381,
     "packages/ui/src/theme/theme.js": 313,
     "apps/desktop/src/main/ipc-gateway.ts": 307,
     "packages/core/src/config-store/config-store.ts": 294,

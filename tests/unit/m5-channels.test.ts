@@ -168,7 +168,59 @@ describe('m5 ipc · task list never leaks a URL', () => {
     expect(Object.keys(toTaskListItem(record('t1')))).not.toContain('artifactBytes');
   });
 
-  it('filters by tab and query, and reports counts', async () => {    const { handlers } = await harness();
+  /**
+   * D-359: while a merged task is still on its video-only stream, the DTO
+   * carries `awaitsAudioStream: true` so the card can say the audio stream has
+   * not started yet. Only auto (`formatId: null`) or explicit `a+b` selectors
+   * promise a second stream; an explicit single video-only format does not.
+   */
+  it('flags a pending audio stream only for auto / explicit multi-format video tasks', () => {
+    const videoOnly = [{
+      streamId: '137', kind: 'video' as const, formatId: '137', downloadedBytes: 400,
+      totalBytes: 1000, totalBytesEstimate: null, percent: 40, status: 'downloading' as const,
+    }];
+    const live = (overrides: Partial<TaskRecord> = {}) => record('t1', {
+      request: REQUEST, streams: videoOnly, streamMode: 'single', lastPercent: 40,
+      lastDownloadedBytes: 400, lastTotalBytes: 1000, lastSpeedBps: 2_000_000, lastEtaSec: 30,
+      ...overrides,
+    });
+
+    const auto = toTaskListItem(live());
+    expect(auto.awaitsAudioStream).toBe(true);
+    expect(auto.speedBps).toBeNull();
+    expect(auto.etaSec).toBeNull();
+    expect(auto.streamSpeedBps).toBe(2_000_000);
+    expect(auto.streamEtaSec).toBe(30);
+
+    const explicitMulti = toTaskListItem(live({
+      request: { ...REQUEST, format: { ...REQUEST.format, formatId: '137+140' } },
+    }));
+    expect(explicitMulti.awaitsAudioStream).toBe(true);
+
+    const explicitSingle = toTaskListItem(live({
+      request: { ...REQUEST, format: { ...REQUEST.format, formatId: '137' } },
+    }));
+    expect(Object.keys(explicitSingle)).not.toContain('awaitsAudioStream');
+    expect(explicitSingle.speedBps).toBe(2_000_000);
+    expect(explicitSingle.streamSpeedBps).toBeUndefined();
+
+    const canceled = toTaskListItem(live({ state: 'Canceled' }));
+    expect(Object.keys(canceled)).not.toContain('awaitsAudioStream');
+
+    const noRequest = toTaskListItem(live({ request: null }));
+    expect(Object.keys(noRequest)).not.toContain('awaitsAudioStream');
+
+    for (const kind of ['audio', 'muxed', 'unknown'] as const) {
+      const kinded = toTaskListItem(live({ streams: [{ ...videoOnly[0], kind }] }));
+      expect(Object.keys(kinded)).not.toContain('awaitsAudioStream');
+    }
+    const twoStreams = toTaskListItem(live({ streams: [...videoOnly, { ...videoOnly[0], streamId: '140', kind: 'audio' }] }));
+    expect(Object.keys(twoStreams)).not.toContain('awaitsAudioStream');
+    expect(twoStreams.streamSpeedBps).toBe(2_000_000);
+  });
+
+  it('filters by tab and query, and reports counts', async () => {
+    const { handlers } = await harness();
     const all = await handlers.get(IPC_CHANNELS.TASK_LIST)?.({}) as {
       counts: Record<string, number>; items: unknown[]; empty: unknown;
     };

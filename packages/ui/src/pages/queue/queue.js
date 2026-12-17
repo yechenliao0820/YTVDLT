@@ -291,7 +291,10 @@
         task.fileStatus, task.subtitleOutcome,
         // D-345: the number of streams decides whether the per-stream rows
         // exist at all — the 1 → 2 transition must repaint the card once.
-        task.streams ? task.streams.length : 0
+        // D-359: one observed video stream + pending audio also draws a
+        // second (placeholder) row, so the flag is part of the shape key.
+        task.streams ? task.streams.length : 0,
+        task.awaitsAudioStream === true ? 1 : 0
       ].join(',');
     }).join('~');
     return [model.tab, model.query, model.sort, list.length, rows].join('#');

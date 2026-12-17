@@ -126,8 +126,11 @@
 
     /**
      * D-345: one short row per stream ("视频流 · 已完成" / "音频流 · 48.0%").
-     * Empty unless there are TWO or more streams — a single-stream card keeps
-     * its old, shorter shape.
+     * Empty for a single stream without a pending companion.
+     * D-359: while only the video-only stream has been observed and the task
+     * still awaits its separate audio stream, add the honest placeholder row
+     * 「音频流 · 尚未开始」 — otherwise the user sees the video downloading
+     * and has no hint that a second transfer is coming.
      */
     function streamRows(task) {
       if (!MODEL.isMultiStream(task)) return [];
@@ -139,6 +142,10 @@
           ? t('queue.stream.complete')
           : t('queue.stream.downloading', { percent: percentLabel(stream.percent) });
         rows.push(label + ' · ' + state);
+      }
+      if (rows.length === 1 && task.awaitsAudioStream === true && task.streams.length === 1
+          && task.streams[0].kind === 'video') {
+        rows.push(t('queue.stream.audio') + ' · ' + t('queue.stream.pending'));
       }
       return rows;
     }

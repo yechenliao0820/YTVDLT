@@ -226,3 +226,99 @@ describe('D-345 · live polling patches the rows in place', () => {
     }
   });
 });
+
+describe('D-359 · video stream downloading, audio stream not started yet', () => {
+  it('paints 视频流 · 正在下载 + 音频流 · 尚未开始 while only the video stream runs', () => {
+    const card = onlyCard(harness({
+      items: [cardTask({
+        state: 'Running', percent: 42, streamPercent: 42, streamMode: 'single',
+        streams: [video(42, 'downloading', 420, 1000)],
+        awaitsAudioStream: true,
+        downloadedBytes: 420, totalBytes: 1000,
+        speed: 0, streamSpeedBps: 2_000_000, streamEtaSec: 8, eta: null,
+      })],
+    }));
+
+    const rows = rowsOf(card);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain('视频流');
+    expect(rows[0]?.textContent).toContain('正在下载 42.0%');
+    expect(rows[0]?.getAttribute('data-stream-kind')).toBe('video');
+    expect(rows[0]?.getAttribute('data-stream-status')).toBe('downloading');
+    expect(rows[1]?.textContent).toContain('音频流');
+    expect(rows[1]?.textContent).toContain('尚未开始');
+    expect(rows[1]?.getAttribute('data-stream-kind')).toBe('audio');
+    expect(rows[1]?.getAttribute('data-stream-status')).toBe('pending');
+
+    const text = progressOf(card).textContent ?? '';
+    // The pending companion makes this a multi-stream presentation: the
+    // running numbers are labelled as the current stream, never the task's.
+    expect(text).toContain('当前流 42.0%');
+    expect(text).toContain('当前流');
+    expect(text).not.toContain('总体');
+  });
+
+  it('shows 视频流 · 已完成 + 音频流 · 尚未开始 in the gap before audio starts', () => {
+    const card = onlyCard(harness({
+      items: [cardTask({
+        state: 'Running', percent: 100, streamPercent: 100, streamMode: 'single',
+        streams: [video(100, 'complete', 1000, 1000)],
+        awaitsAudioStream: true,
+        downloadedBytes: 1000, totalBytes: 1000,
+      })],
+    }));
+    const rows = rowsOf(card);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain('已完成');
+    expect(rows[1]?.textContent).toContain('音频流');
+    expect(rows[1]?.textContent).toContain('尚未开始');
+  });
+
+  it('replaces the placeholder when the audio stream actually starts (live)', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({
+        live: true,
+        items: [dto({
+          state: 'Running', percent: 42, streamPercent: 42, streamMode: 'single',
+          streams: [video(42, 'downloading', 420, 1000)],
+          awaitsAudioStream: true,
+          downloadedBytes: 420, totalBytes: 1000,
+          streamSpeedBps: 2_000_000, streamEtaSec: 8,
+        })],
+      });
+      await h.settle();
+      const pending = onlyCard(h);
+      expect(rowsOf(pending)).toHaveLength(2);
+      expect(rowsOf(pending)[1]?.textContent).toContain('尚未开始');
+
+      await h.setItems([dto({
+        state: 'Running', percent: 55, streamPercent: 55, streamMode: 'degraded',
+        streams: [video(100, 'complete', 1000, 1000), audio(55, 'downloading', 110, 200)],
+        downloadedBytes: 110, totalBytes: 200,
+        streamSpeedBps: 1_000_000, streamEtaSec: 3,
+      })]);
+      const active = onlyCard(h);
+      const rows = rowsOf(active);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.textContent).toContain('已完成');
+      expect(rows[1]?.textContent).toContain('音频流');
+      expect(rows[1]?.textContent).toContain('正在下载 55.0%');
+      expect(rows[1]?.getAttribute('data-stream-status')).toBe('downloading');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves an explicit single-stream task exactly as before (no rows)', () => {
+    const card = onlyCard(harness({
+      items: [cardTask({
+        state: 'Running', percent: 42, streamPercent: 42, streamMode: 'single',
+        streams: [video(42, 'downloading', 420, 1000)],
+        downloadedBytes: 420, totalBytes: 1000, speed: 1_000_000,
+      })],
+    }));
+    expect(rowsOf(card)).toHaveLength(0);
+    expect(progressOf(card).textContent).not.toContain('当前流');
+  });
+});

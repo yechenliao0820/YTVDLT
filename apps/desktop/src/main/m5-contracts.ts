@@ -216,6 +216,15 @@ export interface TaskListItemDto {
   readonly streamMode?: string;
   /** D-345: per-stream rows, present only when yt-dlp reported stream identity. */
   readonly streams?: readonly StreamProgressSnapshot[];
+  /**
+   * D-359: present (true) only while a Running task has reported ONE
+   * video-only stream and its request still expects a separate audio stream
+   * (auto `bv*+ba/b`, or an explicit `a+b` selector). The card then shows
+   * "视频流 · 正在下载 / 音频流 · 尚未开始" instead of hiding every stream row
+   * until the audio transfer starts. Absent in every other state — old DTO
+   * shapes stay byte-identical.
+   */
+  readonly awaitsAudioStream?: true;
   /** D-345: byte-weighted task bytes (exact mode only) — `downloadedBytes` /
    *  `totalBytes` above stay the CURRENT stream's numbers. */
   readonly overallDownloadedBytes?: number | null;
@@ -292,11 +301,39 @@ export interface TaskDetailDto {
  * old snapshot / a single-stream task keeps the exact pre-D-345 DTO shape
  * (no `streams: []` noise for the UI or the screenshot baselines to react to).
  */
+/**
+ * D-359: will a separate audio stream still follow the single observed stream?
+ *
+ * True only for a Running task with ONE observed `video`-only stream whose
+ * request expects an audio companion:
+ *   - `format.formatId === null` → yt-dlp default `bv*+ba/b`; a `video`-only
+ *     first stream can only come from the `bv*+ba` branch, so `ba` follows
+ *     (a `muxed` first stream never matches this predicate);
+ *   - explicit `a+b` selector → the second part is still due;
+ *   - explicit single format (`137`, `bestvideo`) is a deliberate video-only
+ *     request and must NOT promise an audio stream.
+ * A single `audio` / `muxed` / `unknown` stream, any other task state, two or
+ * more observed streams, or a missing request all return false.
+ */
+function awaitsAudioAfterVideo(record: TaskRecord): boolean {
+  const streams = record.streams ?? [];
+  if (record.state !== 'Running' || streams.length !== 1) return false;
+  const only = streams[0];
+  if (only === undefined || only.kind !== 'video') return false;
+  const request = record.request;
+  if (request === null) return false;
+  const formatId = request.format.formatId;
+  if (formatId === null || formatId.trim() === '') return true;
+  return formatId.includes('+');
+}
+
 function projectStreams(record: TaskRecord): Partial<TaskListItemDto> {
   const streams = record.streams ?? [];
   if (streams.length === 0) return {};
-  const multi = streams.length > 1;
+  const awaiting = awaitsAudioAfterVideo(record);
+  const multi = streams.length > 1 || awaiting;
   return {
+    ...(awaiting ? { awaitsAudioStream: true as const } : {}),
     streamPercent: record.lastPercent,
     streamMode: record.streamMode ?? 'unknown',
     streams: streams.map((stream) => ({ ...stream })),
@@ -318,6 +355,10 @@ export function toTaskListItem(
   fileState?: LocalFileState,
   pending = false,
 ): TaskListItemDto {
+  // D-359: a pending audio stream makes this a multi-stream presentation even
+  // while only the video stream is observed — its speed must not pose as the
+  // task's either.
+  const awaitingAudio = awaitsAudioAfterVideo(record);
   return {
     id: record.id,
     state: record.state,
@@ -348,8 +389,8 @@ export function toTaskListItem(
     // task's. Those move to `streamSpeedBps` / `streamEtaSec` below; the
     // task-level fields stay `null` because the task's real throughput is not
     // observable from separate sequential transfers.
-    speedBps: (record.streams?.length ?? 0) > 1 ? null : record.lastSpeedBps ?? null,
-    etaSec: (record.streams?.length ?? 0) > 1 ? null : record.lastEtaSec ?? null,
+    speedBps: (record.streams?.length ?? 0) > 1 || awaitingAudio ? null : record.lastSpeedBps ?? null,
+    etaSec: (record.streams?.length ?? 0) > 1 || awaitingAudio ? null : record.lastEtaSec ?? null,
     // D-115: only the queue knows how far the run got; the renderer must not
     // infer a phase from `percent === 100` (two streams each reach 100%).
     stage: record.lastStage ?? null,
