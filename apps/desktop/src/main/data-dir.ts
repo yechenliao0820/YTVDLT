@@ -1,17 +1,20 @@
 /**
- * Data-directory resolution for the packaged app (M5-4 / §6.2-⑧).
+ * Data-directory resolution for the packaged app (M5-4 / §6.2-⑧, D-358).
  *
- * `app.getPath('appData')` always points at `%APPDATA%`, which is wrong for the
- * portable build: a portable exe must keep its config next to itself. The exe
- * directory is only usable if it is writable — a machine-wide install under
- * `C:\Program Files` is not — so the decision is made by ACTUALLY writing a
- * probe file and deleting it again.
+ * Three runtime shapes are decided by explicit signals, never by "can we
+ * write next to the exe":
+ *   - Portable (electron-builder `portable` target) exports
+ *     `PORTABLE_EXECUTABLE_DIR`; data lives beside the portable exe when that
+ *     folder accepts the write probe, otherwise it falls back to AppData and
+ *     the reason is recorded.
+ *   - NSIS-installed builds always use `%APPDATA%\YTVDLT` — the install
+ *     directory is rewritten by every update, so user data must not live
+ *     there even when the folder happens to be writable.
+ *   - Development builds keep `%APPDATA%\YTVDLT` (historical profile).
  *
- * `process.cwd()` is never consulted: it is inherited from whoever launched the
- * exe (Explorer, a shortcut, the installer) and says nothing about the app.
- *
- * Ports are injected, so the whole decision is L0-testable without touching a
- * real disk layout.
+ * `process.cwd()` is never consulted: it is inherited from whoever launched
+ * the exe and says nothing about the app. Ports are injected, so the whole
+ * decision is L0-testable without touching a real disk layout.
  */
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
@@ -23,23 +26,25 @@ export interface ProbePort {
 }
 
 export interface DataDirOptions {
-  /** Directory that holds the executable (portable candidate). */
+  /** Folder that holds the executable (kept for callers; not part of the decision). */
   exeDir: string;
   /** `%APPDATA%\YTVDLT` — always writable for the current user. */
   fallbackDir: string;
   isPackaged: boolean;
+  /** `PORTABLE_EXECUTABLE_DIR` for the portable target; absent/empty otherwise. */
+  portableDir?: string | null;
   /** Test seam; defaults to `.ytvdlt-write-probe`. */
   probeFileName?: string;
 }
 
-export type DataDirMode = 'portable' | 'appdata' | 'development';
+export type DataDirMode = 'portable' | 'portable-fallback' | 'appdata' | 'development';
 
 export interface DataDirResolution {
   readonly dataDir: string;
   readonly configDir: string;
   readonly logsDir: string;
   readonly mode: DataDirMode;
-  /** True when the chosen directory accepted the write probe. */
+  /** True for dev AppData, NSIS AppData and a successful portable probe; false only for the portable→AppData fallback. */
   readonly writable: boolean;
   /** Human-readable justification, logged and shown in the About box. */
   readonly reason: string;
@@ -88,9 +93,9 @@ function resolution(dataDir: string, mode: DataDirMode, writable: boolean, reaso
 /**
  * Decide where config/logs live.
  *
- * Dev builds keep the historical `%APPDATA%\YTVDLT` location so existing
- * developer profiles are not migrated. Packaged builds prefer the exe
- * directory (portable) and fall back to `%APPDATA%` when the probe fails.
+ * Dev builds keep `%APPDATA%\YTVDLT`; NSIS installs always use `%APPDATA%\YTVDLT`
+ * (never the install directory); only the portable target may opt into the exe
+ * directory, and only when it accepted the write probe.
  */
 export async function resolveDataDir(
   options: DataDirOptions,
@@ -99,27 +104,33 @@ export async function resolveDataDir(
   if (!options.isPackaged) {
     return resolution(options.fallbackDir, 'development', true, 'dev build: %APPDATA%\\YTVDLT');
   }
-
-  const probePath = join(options.exeDir, options.probeFileName ?? '.ytvdlt-write-probe');
+  const portableDir = typeof options.portableDir === 'string' ? options.portableDir.trim() : '';
+  if (portableDir === '') {
+    return resolution(
+      options.fallbackDir,
+      'appdata',
+      true,
+      'NSIS 安装版：用户数据固定存 %APPDATA%\\YTVDLT（不写安装目录）',
+    );
+  }
+  const probePath = join(portableDir, options.probeFileName ?? '.ytvdlt-write-probe');
   try {
     await probe.writeTextAtomic(probePath, 'ok');
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return resolution(
       options.fallbackDir,
-      'appdata',
+      'portable-fallback',
       false,
-      `exe 目录不可写（${detail}）→ %APPDATA%\\YTVDLT`,
+      `portable 目录不可写（${detail}）→ 回退 %APPDATA%\\YTVDLT`,
     );
   }
-
-  // Cleanup failure must not demote a writable install; a leftover probe file
-  // is harmless and the next launch overwrites it.
+  // Cleanup failure must not demote a writable portable dir; a leftover probe
+  // file is harmless and the next launch overwrites it.
   try {
     await probe.unlink(probePath);
   } catch {
     /* ignore */
   }
-
-  return resolution(options.exeDir, 'portable', true, 'exe 目录可写 → 便携模式（配置与 exe 同目录）');
+  return resolution(portableDir, 'portable', true, 'portable：数据与便携 exe 同目录');
 }

@@ -173,6 +173,8 @@ export async function createM4Host(options: M4HostOptions): Promise<M4Host> {
     ...(options.recycleSubtitleFiles === undefined
       ? {} : { recycleSubtitleFiles: options.recycleSubtitleFiles }),
     ...(options.authLease === undefined ? {} : { authLease: options.authLease }),
+    ...(options.internalWorkDir === undefined ? {} : { internalWorkDir: options.internalWorkDir }),
+    ...(options.expandPath === undefined ? {} : { expandPath: options.expandPath }),
   });
 
   const commandTemplates = new CommandTemplateStore({ ports });

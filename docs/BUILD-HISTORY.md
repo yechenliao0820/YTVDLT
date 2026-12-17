@@ -211,3 +211,14 @@
 | 代码修复（D-355） | 安装包外部暂存（`<temp>\YTVDLT-update\<uuid>\`，真实复制 + 复验 + realpath 边界）；`app-update-service` 移除 `openPath` 回退；等待器（BOM ps1 + `cmd start /B` 启动 + ACK/GO 武装 + 主 PID/同路径子进程等待 + 定向超时处理 + launch log/弹窗）；NSIS `customCheckAppRunning` 改 `ExecutablePath -ieq $env:YTVDLT_TARGET_EXE`（CIM，fail-closed）；暂存清理仅在目标版本启动且哈希相符时执行 |
 | 打包后必须补的验证 | ① 检查最终 `dist-<ver>/YTVDLT.Setup.<ver>.exe` 的安装器与内嵌卸载器均注入本版 `installer.nsh`（`customCheckAppRunning` 使用 CIM 精确路径，不含 StartsWith/taskkill /IM）；② 真实安装 / 覆盖升级 / 卸载 / 静默升级；③ 用旧版本（D-328 之前的 0.3.4、以及 0.3.5/0.3.6）实际走「应用内检查更新→下载→安装→退出→安装器→升级→新版本启动」，核对 `updates\installer-launch.log` 的 `launched:` 与新版本号；④ 复测把安装包移出安装目录外仍可手装、以及不误杀其它目录同名进程；⑤ 打包记录（体积 / SHA-256 / asar 内验）按本节模板补写进 BUILD-HISTORY 并在 CHANGELOG 加行 |
 | 未做 | 未打包、未真机验证、未发布、未开 PR / 未改版本号（0.3.6 保持不变） |
+
+## 0.3.6 之后 · D-358 用户数据与安装目录解耦（待打包，尚未产出安装包）
+
+| 项 | 内容 |
+|---|---|
+| 状态 | **代码、文档与自动化测试已完成，未打包、未产出新安装包、未发布、未改版本号**（业主未点名打包；按铁律 12 不主动打包/推送） |
+| 数据目录（D-358 阶段 A） | `data-dir.ts`：NSIS 安装版无论安装目录是否可写一律 `%APPDATA%\YTVDLT`（`mode=appdata`，不再用写探针把可写安装目录判为 portable）；Portable 仅由 `PORTABLE_EXECUTABLE_DIR` 识别，可写用便携目录（`portable`），不可写回退 AppData 并记录原因（`portable-fallback`）；开发版保持历史 AppData（`development`）。`startup/environment.ts` 把 `PORTABLE_EXECUTABLE_DIR` 显式传入；未改 `appId` / `productName` / Chromium `userData` 与目录内部结构 |
+| 旧数据迁移（D-358 阶段 B） | 新增 `apps/desktop/build/migrate-user-data.ps1`（PowerShell 5.1 纯 ASCII，脚本版本 1.0.0）；`installer.nsh::ytvdltMigrateUserData` 在 `customCheckAppRunning` 确认旧程序退出后、旧版本卸载与目录清理之前执行（安装器构建专用，`!ifndef BUILD_UNINSTALLER`）；只复制白名单（`config/`、`auth/` 含 Vault 密文逐字节、`thumbs/`、`logs/`、`runtime-state.json`、`runtime-hash-cache.json`、`updates/` 三个控制标记）到暂存目录 → 逐文件大小 + SHA-256 校验 → 合并进 `%APPDATA%\YTVDLT`（不覆盖不同字节）→ 最后原子写 `user-data-migration.json`（`scriptVersion` + 清单）；退出码 10 冲突 / 11 读写 / 12 校验 / 13 标记 / 14 源损坏或重解析点 / 15 参数，任何非零退出 `SetErrorLevel 2` + `Quit` 中止安装；冲突保留双方原始数据并写 `%APPDATA%\YTVDLT.migration-conflict-*\report.txt` + 完整副本；`work/`、`auth-work/`、安装包本体不迁移；日志 `%APPDATA%\YTVDLT-migration.log` |
+| 应用内一致性（D-358 阶段 C） | 新增 `apps/desktop/src/main/task-request-repair.ts`：恢复任务快照时保留 D-236 实时代理重注入，并把旧的 `<安装目录>/work/<taskId>` 临时目录重定位到当前 `<dataDir>/work`（用户配置的 temp 目录、`.ytvdlt-incomplete`、私有模式分别处理）；ConfigStore / HistoryStore / TaskStore / AuthService / CookieVault / 缩略图缓存 / 运行时状态与哈希缓存零格式改动 |
+| 打包后必须补的验证 | ① 检查最终 `dist-<ver>/YTVDLT.Setup.<ver>.exe` 安装器包含 `ytvdltMigrateUserData` 与内嵌 `migrate-user-data.ps1`、卸载器不含迁移调用、`customCheckAppRunning` 位于 `uninstallOldVersion` 前；② 用真实 0.3.5 / 0.3.6 安装版（数据在安装目录）走「检查更新/覆盖安装 → 旧程序退出 → 迁移 → 旧卸载器 → 新版启动」，核对主题/语言/下载路径/历史/任务快照/Profile/Vault 密文与迁移日志、标记；③ 全新 0.3.7 安装（无旧数据 no-op）、Portable 便携目录数据隔离与只读回退、Program Files 安装各走一遍；④ 制造一次冲突（目标已有不同 config）确认安装中止、双方数据保留、`report.txt` 可按指引处理；⑤ 打包记录（体积 / SHA-256 / asar 内验）按本节模板补写进 BUILD-HISTORY 并在 CHANGELOG 加行，release-notes 补本版双语条目 |
+| 未做 | 未打包、未真机验证、未发布、未开 PR、未改版本号（0.3.6 保持不变） |
