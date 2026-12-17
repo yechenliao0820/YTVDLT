@@ -94,7 +94,20 @@ function Assert-NoReparse {
 
 function Get-Sha256 {
     param([string]$Path)
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    # .NET SHA-256 instead of `Get-FileHash`: the cmdlet lives in the utility
+    # module, whose autoloading is not guaranteed in every host/policy context
+    # (GitHub windows runners raise "command not found" under -NoProfile); the
+    # BCL call has no module dependency and streams the file in one pass.
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $hash = $algorithm.ComputeHash($stream)
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+        $algorithm.Dispose()
+    }
+    return ([BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
 }
 
 function Join-Under {

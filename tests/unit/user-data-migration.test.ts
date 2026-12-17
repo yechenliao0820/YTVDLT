@@ -138,6 +138,11 @@ function runMigration(fx: Fixture, overrides: {
   const result = spawnSync(POWERSHELL, [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT,
   ], { env, encoding: 'utf8', timeout: 30_000, windowsHide: true });
+  if (result.status !== 0 && process.env['CI'] === 'true') {
+    // CI visibility: a bare exit code is useless when the script fails early.
+    const log = existsSync(fx.log) ? readFileSync(fx.log, 'utf8') : '';
+    process.stderr.write(`[migrate status=${result.status}]\n${log}\n${result.stderr ?? ''}\n`);
+  }
   return { status: result.status, dir: fx.root };
 }
 
