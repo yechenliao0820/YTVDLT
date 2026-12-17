@@ -19,6 +19,7 @@
  * adapter code path with deterministic input — and stays fully offline.
  */
 import { describe, it, expect, afterAll } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +31,7 @@ import {
   STREAM_TAIL_MAX_BYTES, STREAM_TAIL_TRUNCATED_MARKER,
 } from '@ytvdlt/shared';
 import { createNodePorts, OVERFLOW_SETTLE_GRACE_MS } from '../../apps/desktop/src/main/adapters/node-ports.js';
+import { createStreamingProcessPort } from '../../apps/desktop/src/main/adapters/process-streaming.js';
 import { createBoundedOutput } from '../../apps/desktop/src/main/adapters/output-limiter.js';
 import { assertSafeSpawnOptions, utf8ByteLength, YtDlpEngine } from '@ytvdlt/engine-ytdlp';
 import { Logger, ErrorMapper } from '@ytvdlt/core';
@@ -314,7 +316,7 @@ describe('TASK-02 · bounded spawn against the real bundled node.exe (L2)', () =
     expect(existsSync(sentinel)).toBe(false);
   });
 
-  it('9a · a cancelled streaming child is terminated and leaks no listeners', async () => {
+  it('9a · a cancelled streaming child is terminated before its delayed sentinel', async () => {
     const run = makeRun();
     const sentinel = join(run.dir, 'stream-survived.txt');
     const script = `${afterSurvivalProof(sentinel)}${flood('stdout', 65_536)}`;
@@ -328,11 +330,70 @@ describe('TASK-02 · bounded spawn against the real bundled node.exe (L2)', () =
     // A download legitimately streams megabytes; nothing here may cap it.
     await wait(400);
     expect(await handle.kill()).toBe(true);
+    // D-360: `handle.done` is the exit evidence (ports.ts StreamingSpawn
+    // contract; process-streaming settles only on `close` or after the exit
+    // watchdog has observed child.exitCode/signalCode). Do NOT probe the raw
+    // handle.pid after this: Windows recycles PIDs, so a live unrelated
+    // process can hold the same number (main push run 50061777373). Sentinel
+    // written 5 s later would appear if the child had survived the kill.
     const done = await handle.done;
     expect(done.exitCode).toBe(null);
+    expect(done.timedOut).toBe(false);
     await wait(6500);
     expect(existsSync(sentinel)).toBe(false);
-    expect(await run.process.isAlive(handle.pid as number)).toBe(false);
+  });
+
+  it('9f · killTree trusts the exited ChildProcess over a live process holding its recycled PID', async () => {
+    // D-360 · PID-reuse guard: `killTree(pid, child)` must decide from the
+    // child's own exit evidence first. Simulate the post-exit state — the
+    // original ChildProcess reports exitCode set — while a LIVE unrelated
+    // process really owns that numeric PID. A correct implementation returns
+    // "already terminated" without launching taskkill against the innocent
+    // process.
+    const port = createStreamingProcessPort();
+    const innocent = spawn(NODE_EXE, ['-e', 'setInterval(()=>{},1000);'], {
+      shell: false, windowsHide: true, stdio: 'ignore',
+    });
+    try {
+      await wait(300);
+      const pid = innocent.pid as number;
+      expect(Number.isInteger(pid)).toBe(true);
+      expect(await port.isAlive(pid)).toBe(true);
+
+      const exitedOriginal = { exitCode: 0, signalCode: null } as unknown as ChildProcess;
+      expect(await port.killTree(pid, exitedOriginal)).toBe(true);
+      await wait(250);
+      // The innocent process must still be alive and untouched.
+      expect(innocent.exitCode).toBeNull();
+      expect(innocent.signalCode).toBeNull();
+      expect(await port.isAlive(pid)).toBe(true);
+    } finally {
+      if (innocent.exitCode === null && innocent.signalCode === null) {
+        innocent.kill();
+        await new Promise<void>((resolve) => { innocent.once('exit', () => resolve()); });
+      }
+    }
+  });
+
+  it('9g · cancelling while the child is already exiting settles as a cancelled run', async () => {
+    // D-360 · timing race: the child would exit naturally within ~30 ms, yet
+    // kill() is requested in the same synchronous turn as spawn — before Node
+    // can dispatch exit/close. The run must still settle, report the poisoned
+    // null exit code (killRequested), and never hang waiting for a taskkill
+    // whose target is already going away.
+    const run = makeRun();
+    const handle = run.process.spawnStreaming(
+      NODE_EXE,
+      ['-e', 'setTimeout(()=>process.exit(0),30);'],
+      { shell: false, windowsHide: true },
+      () => undefined,
+    );
+    expect(handle.pid).not.toBe(null);
+    const killing = handle.kill();
+    const done = await handle.done;
+    expect(await killing).toBe(true);
+    expect(done.exitCode).toBe(null);
+    expect(done.timedOut).toBe(false);
   });
 
   it('9b · a timed-out bounded child is terminated, and repeated spawns do not leak', async () => {
