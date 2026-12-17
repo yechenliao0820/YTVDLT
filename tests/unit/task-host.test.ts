@@ -138,3 +138,88 @@ describe('M4-3 · TaskHost boot', () => {
     expect(counter.downloads).toBe(0);
   });
 });
+
+const NEW_WORK = 'C:/Users/test/AppData/Roaming/YTVDLT/work';
+
+const configWithDomains = (proxy: string, tempDir: string): string => {
+  const doc = createDefaultConfig('2026-11-05T00:00:00.000Z');
+  doc.domains.network = { ...doc.domains.network, proxy };
+  doc.domains.paths = { ...doc.domains.paths, tempDir };
+  return `${JSON.stringify(doc, null, 2)}\n`;
+};
+
+const restoreWith = async (
+  req: DownloadRequest,
+  options: { config?: string; expandPath?: (raw: string) => string } = {},
+) => {
+  const snapshot = JSON.stringify({
+    schemaVersion: 1, savedAt: '2026-11-05T00:00:00.000Z',
+    tasks: [{ ...record('t1', 'Canceled'), request: req }],
+  });
+  const files: Array<[string, string]> = [[SNAPSHOT_PATH, snapshot]];
+  if (options.config !== undefined) files.push([CONFIG_PATH, options.config]);
+  const { mem, counter } = setup(files);
+  const host = await createTaskHost({
+    ports: mem.ports, engine: engine(counter), verifier, jsRuntimePath: 'C:/runtime/node.exe',
+    internalWorkDir: NEW_WORK,
+    ...(options.expandPath === undefined ? {} : { expandPath: options.expandPath }),
+  });
+  return host.queue.get('t1');
+};
+
+describe('D-358 · restored request repair after a data-directory move', () => {
+  it('rebases a legacy install-dir work path onto the current data directory', async () => {
+    const base = request('t1');
+    const stale = { ...base, paths: { ...base.paths, tempDir: 'C:/Program Files/YTVDLT/work/t1' } };
+    const restored = await restoreWith(stale);
+    expect(restored?.request?.paths.tempDir).toBe(`${NEW_WORK}/t1`);
+    expect(restored?.request?.paths.videoDir).toBe('C:/out');
+    expect(restored?.request?.paths.outputTemplate).toBe('%(title)s.%(ext)s');
+  });
+
+  it('keeps a current work path and non-work temp paths unchanged', async () => {
+    const base = request('t1');
+    const current = await restoreWith({ ...base, paths: { ...base.paths, tempDir: `${NEW_WORK}/t1` } });
+    expect(current?.request?.paths.tempDir).toBe(`${NEW_WORK}/t1`);
+    const fallback = await restoreWith({
+      ...base, paths: { ...base.paths, tempDir: 'D:/out/.ytvdlt-incomplete/t1' },
+    });
+    expect(fallback?.request?.paths.tempDir).toBe('D:/out/.ytvdlt-incomplete/t1');
+    const custom = await restoreWith({ ...base, paths: { ...base.paths, tempDir: 'D:/MyTemp/t1' } });
+    expect(custom?.request?.paths.tempDir).toBe('D:/MyTemp/t1');
+  });
+
+  it('does not rebase a user-configured temp folder that happens to be named work', async () => {
+    const base = request('t1');
+    const restored = await restoreWith(
+      { ...base, paths: { ...base.paths, tempDir: 'D:/work/t1' } },
+      {
+        config: configWithDomains('', 'D:/work'),
+        expandPath: (raw) => raw.replace('%USERVIDEOS%', 'C:/Users/test/Videos'),
+      },
+    );
+    expect(restored?.request?.paths.tempDir).toBe('D:/work/t1');
+  });
+
+  it('rebases a private-mode work path onto the expanded private root', async () => {
+    const base = request('t1');
+    const restored = await restoreWith(
+      { ...base, paths: { ...base.paths, privateMode: true, tempDir: 'C:/OldInstall/work/t1' } },
+      {
+        expandPath: (raw) => raw.replace('%LOCALAPPDATA%', 'C:/Users/test/AppData/Local')
+          .replace('%USERVIDEOS%', 'C:/Users/test/Videos'),
+      },
+    );
+    expect(restored?.request?.paths.tempDir).toBe('C:/Users/test/AppData/Local/YTVDLT/private/work/t1');
+  });
+
+  it('still re-injects the current proxy from live config (D-236 preserved)', async () => {
+    const base = request('t1');
+    const restored = await restoreWith(
+      { ...base, paths: { ...base.paths, tempDir: 'C:/OldInstall/work/t1' } },
+      { config: configWithDomains('http://127.0.0.1:7890', '') },
+    );
+    expect(restored?.request?.network.proxy).toBe('http://127.0.0.1:7890');
+    expect(restored?.request?.paths.tempDir).toBe(`${NEW_WORK}/t1`);
+  });
+});

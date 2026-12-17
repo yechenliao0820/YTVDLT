@@ -81,6 +81,30 @@
   Pop $R2
 !macroend
 
+!macro ytvdltSetMigrateEnv
+  System::Call 'Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_SOURCE", t "$INSTDIR")'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_TARGET", t "$APPDATA\YTVDLT")'
+!macroend
+
+; D-358: copy legacy install-dir user data into %APPDATA%\YTVDLT before the old
+; version is uninstalled. Runs only in the installer (never in the uninstaller)
+; and only after customCheckAppRunning confirmed the old app has exited.
+; Any non-zero exit aborts the installation: old data is never deleted first.
+!macro ytvdltMigrateUserData
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\ytvdlt-migrate-user-data.ps1 "${PROJECT_DIR}\apps\desktop\build\migrate-user-data.ps1"
+  !insertmacro ytvdltSetMigrateEnv
+  DetailPrint "检查并迁移旧版用户数据…"
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\ytvdlt-migrate-user-data.ps1"`
+  Pop $R3
+  ${if} $R3 != 0
+    DetailPrint "用户数据迁移失败（退出码 $R3），安装已中止"
+    MessageBox MB_OK|MB_ICONSTOP "用户数据迁移失败（错误码 $R3），安装已中止，旧程序与旧数据均未被删除。$\r$\n日志：$APPDATA\YTVDLT-migration.log$\r$\n若为冲突（错误码 10），请查看 $APPDATA 下 YTVDLT.migration-conflict-* 目录内的 report.txt，按其中指引处理后重试安装。"
+    SetErrorLevel 2
+    Quit
+  ${endif}
+!macroend
+
 !macro customCheckAppRunning
   !insertmacro ytvdltSetAppEnv
   !insertmacro ytvdltProbeApp $R0
@@ -122,4 +146,7 @@
     SetErrorLevel 2
     Quit
   ${endif}
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro ytvdltMigrateUserData
+  !endif
 !macroend

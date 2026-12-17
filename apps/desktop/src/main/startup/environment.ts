@@ -68,13 +68,12 @@ export async function resolveStartupEnvironment(
     isPackaged: () => packaged,
     resourcesPath: () => resourcesPath,
   });
-  // Executable directory; the portable target runs from a temp unpack dir, so
-  // `PORTABLE_EXECUTABLE_DIR` (set by electron-builder) wins when present —
-  // that is the folder the user actually sees.
-  const exeDir = process.env['PORTABLE_EXECUTABLE_DIR']
-    ?? (packaged ? dirname(inputs.exePath()) : process.cwd());
+  // Portable target runs from a temp unpack dir; `PORTABLE_EXECUTABLE_DIR`
+  // (set by electron-builder's portable launcher) names the folder the user sees.
+  const portableDir = process.env['PORTABLE_EXECUTABLE_DIR'] ?? null;
+  const exeDir = portableDir ?? (packaged ? dirname(inputs.exePath()) : process.cwd());
   const dataDir = await resolveDataDir(
-    { exeDir, fallbackDir: join(inputs.appDataPath(), 'YTVDLT'), isPackaged: packaged },
+    { exeDir, fallbackDir: join(inputs.appDataPath(), 'YTVDLT'), isPackaged: packaged, portableDir },
     createNodeProbePort(),
   );
   const appDataDir = dataDir.dataDir;

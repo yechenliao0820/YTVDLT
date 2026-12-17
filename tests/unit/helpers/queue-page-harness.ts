@@ -327,6 +327,8 @@ export function dto(overrides: Record<string, unknown> = {}): Record<string, unk
     ...(task['overallTotalBytes'] === undefined ? {} : { overallTotalBytes: task['overallTotalBytes'] }),
     ...(task['streamSpeedBps'] === undefined ? {} : { streamSpeedBps: task['streamSpeedBps'] }),
     ...(task['streamEtaSec'] === undefined ? {} : { streamEtaSec: task['streamEtaSec'] }),
+    // D-359: the pending audio-stream flag travels only when true.
+    ...(task['awaitsAudioStream'] === true ? { awaitsAudioStream: true } : {}),
   };
 }
 

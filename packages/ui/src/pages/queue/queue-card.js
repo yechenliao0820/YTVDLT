@@ -330,14 +330,16 @@
       var rowTexts = typeof ctx.streamRows === 'function' ? ctx.streamRows(task) : [];
       if (rowTexts.length > 0) {
         var streamBox = el('div', 'card-meta card-streams');
-        for (var s = 0; s < rowTexts.length; s += 1) {
-          if (s > 0) streamBox.appendChild(doc.createTextNode(' · '));
-          var streamRow = el('span', 'card-stream');
-          streamRow.setAttribute('data-stream-kind', task.streams[s].kind);
-          streamRow.setAttribute('data-stream-status', task.streams[s].status);
-          streamRow.textContent = rowTexts[s];
-          streamBox.appendChild(streamRow);
-        }
+      for (var s = 0; s < rowTexts.length; s += 1) {
+        if (s > 0) streamBox.appendChild(doc.createTextNode(' · '));
+        var streamRow = el('span', 'card-stream');
+        // D-359: the pending audio row has no observed stream entry yet.
+        var rowStream = task.streams[s];
+        streamRow.setAttribute('data-stream-kind', rowStream ? rowStream.kind : 'audio');
+        streamRow.setAttribute('data-stream-status', rowStream ? rowStream.status : 'pending');
+        streamRow.textContent = rowTexts[s];
+        streamBox.appendChild(streamRow);
+      }
         main.appendChild(streamBox);
       }
 

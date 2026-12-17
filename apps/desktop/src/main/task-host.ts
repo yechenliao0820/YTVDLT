@@ -39,6 +39,17 @@ export interface TaskHostOptions {
   ) => Promise<readonly string[]>;
   /** A2 (D-343): the per-run credential lease; absent = pre-A2 behaviour. */
   authLease?: TaskQueueDeps['authLease'];
+  /** D-358: current `<dataDir>/work` + expander, used to rebase restored tempDir references. */
+  internalWorkDir?: string;
+  expandPath?: (raw: string) => string;
+}
+
+import { repairRestoredRequest } from './task-request-repair.js';
+
+/** D-236: current `network.proxy` from live config (`null` when unset/blank). */
+function configuredProxy(config: ConfigStore): string | null {
+  const raw = config.getDomain('network')['proxy'];
+  return typeof raw === 'string' && raw.trim() !== '' ? raw : null;
 }
 
 export interface TaskHost {
@@ -82,17 +93,13 @@ export async function createTaskHost(options: TaskHostOptions): Promise<TaskHost
     concurrency,
     ...(options.recycleSubtitleFiles === undefined ? {} : { recycleSubtitleFiles: options.recycleSubtitleFiles }),
     ...(options.authLease === undefined ? {} : { authLease: options.authLease }),
-    // D-236: the persisted snapshot blanks `network.proxy` (it can carry
-    // `http://user:pass@host` and `tasks.json` is the file users attach to
-    // bug reports). Re-inject the CURRENT config value at restore time — the
-    // same accessor the update-network surface uses (`getDomain('network')`)
-    // — so a restarted task neither loses its proxy nor revives a removed
-    // one. Current config wins over any stale snapshot value.
-    repairRestoredRequest: (request) => {
-      const raw = config.getDomain('network')['proxy'];
-      const proxy = typeof raw === 'string' && raw.trim() !== '' ? raw : null;
-      return { ...request, network: { ...request.network, proxy } };
-    },
+    // D-236 proxy re-injection + D-358 tempDir rebase for a moved data directory.
+    repairRestoredRequest: (request) => repairRestoredRequest(request, {
+      proxy: configuredProxy(config),
+      internalWorkDir: options.internalWorkDir,
+      expandPath: options.expandPath,
+      configuredTempDir: config.get<string>('paths', 'tempDir'),
+    }),
   });
 
   const restore = await restoreTasks(queue, store);

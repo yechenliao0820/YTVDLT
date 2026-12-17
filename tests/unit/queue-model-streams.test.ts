@@ -73,3 +73,18 @@ describe('D-345 · toTask guards', () => {
     expect(model.isMultiStream(undefined)).toBe(false);
   });
 });
+
+describe('D-359 · pending audio stream', () => {
+  it('maps the DTO flag strictly by === true', () => {
+    expect(model.toTask({ id: 't1', awaitsAudioStream: true })['awaitsAudioStream']).toBe(true);
+    expect(model.toTask({ id: 't1', awaitsAudioStream: 'yes' })['awaitsAudioStream']).toBe(false);
+    expect(model.toTask({ id: 't1' })['awaitsAudioStream']).toBe(false);
+  });
+
+  it('one video stream with a pending audio stream is multi; other kinds / no flag are not', () => {
+    expect(model.isMultiStream({ streams: [row()], awaitsAudioStream: true })).toBe(true);
+    expect(model.isMultiStream({ streams: [row({ kind: 'audio' })], awaitsAudioStream: true })).toBe(false);
+    expect(model.isMultiStream({ streams: [row({ kind: 'muxed' })], awaitsAudioStream: true })).toBe(false);
+    expect(model.isMultiStream({ streams: [row()], awaitsAudioStream: false })).toBe(false);
+  });
+});

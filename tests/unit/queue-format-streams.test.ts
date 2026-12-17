@@ -136,3 +136,44 @@ describe('D-345 · streamRows branches', () => {
     expect(rows[1]).toContain('queue.stream.downloading');
   });
 });
+
+describe('D-359 · video stream downloading while audio has not started', () => {
+  const pendingTask = (patch: Record<string, unknown> = {}) => task({
+    streams: [stream({ percent: 42, status: 'downloading' })],
+    awaitsAudioStream: true, streamMode: 'single', percent: 42, streamPercent: 42,
+    downloadedBytes: 420, totalBytes: 1000, streamSpeed: 2_000_000, streamEta: 8,
+    ...patch,
+  });
+
+  it('adds the 音频流 · 尚未开始 row after the downloading video row', () => {
+    const rows = format.streamRows(pendingTask());
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain('queue.stream.video');
+    expect(rows[0]).toContain('queue.stream.downloading');
+    expect(rows[1]).toContain('queue.stream.audio');
+    expect(rows[1]).toContain('queue.stream.pending');
+  });
+
+  it('keeps 已完成 + 尚未开始 in the gap after the video stream finishes', () => {
+    const rows = format.streamRows(pendingTask({
+      streams: [stream({ percent: 100, status: 'complete' })],
+    }));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain('queue.stream.complete');
+    expect(rows[1]).toContain('queue.stream.pending');
+  });
+
+  it('no placeholder without the flag, or when the video row is not a video-only stream', () => {
+    expect(format.streamRows(pendingTask({ awaitsAudioStream: false }))).toEqual([]);
+    expect(format.streamRows(task({
+      streams: [stream({ kind: 'audio' })], awaitsAudioStream: true,
+    }))).toEqual([]);
+  });
+
+  it('labels the running numbers 当前流 while the audio stream is still pending', () => {
+    const text = format.progressText(pendingTask());
+    expect(text).toContain('queue.card.currentStream');
+    expect(text).not.toContain('queue.card.overall');
+    expect(format.transferParts(pendingTask()).join('|')).toContain('queue.card.currentSpeed');
+  });
+});

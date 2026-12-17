@@ -136,6 +136,9 @@
         ? item.streamPercent : null,
       streamMode: STREAM_MODES.indexOf(item.streamMode) !== -1 ? item.streamMode : 'unknown',
       streams: toStreams(item.streams),
+      // D-359: DTO says a separate audio stream is still due after the single
+      // video-only stream; anything else is false (old DTOs omit the key).
+      awaitsAudioStream: item.awaitsAudioStream === true,
       // Speed/ETA of the CURRENT stream; when several streams exist the task
       // fields are null and these carry the only honest numbers.
       streamSpeed: typeof item.streamSpeedBps === 'number' ? item.streamSpeedBps : 0,
@@ -188,9 +191,17 @@
     return rows;
   }
 
-  /** D-345: more than one stream = the card may show per-stream rows. */
+  /**
+   * D-345 / D-359: multi-stream presentation. Two observed streams (D-345) OR
+   * one video-only stream whose audio companion has not started yet (D-359) —
+   * in both cases a single stream's number must not pose as the task's, and
+   * the per-stream rows must be shown.
+   */
   function isMultiStream(task) {
-    return !!task && Array.isArray(task.streams) && task.streams.length > 1;
+    if (!task || !Array.isArray(task.streams)) return false;
+    if (task.streams.length > 1) return true;
+    return task.streams.length === 1 && task.streams[0].kind === 'video'
+      && task.awaitsAudioStream === true;
   }
 
   function isStage(value) {
