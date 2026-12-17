@@ -94,10 +94,11 @@ function Assert-NoReparse {
 
 function Get-Sha256 {
     param([string]$Path)
-    # .NET SHA-256 instead of `Get-FileHash`: the cmdlet lives in the utility
-    # module, whose autoloading is not guaranteed in every host/policy context
-    # (GitHub windows runners raise "command not found" under -NoProfile); the
-    # BCL call has no module dependency and streams the file in one pass.
+    # .NET SHA-256 instead of `Get-FileHash`: the cmdlet depends on the
+    # utility module auto-loading, which is not guaranteed in every
+    # host/policy context (observed on GitHub windows-latest: every hashing
+    # call failed and the script bailed out with exit 11). The BCL call has
+    # no module dependency and streams the file in one pass.
     $algorithm = [System.Security.Cryptography.SHA256]::Create()
     $stream = $null
     try {

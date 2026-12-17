@@ -9,8 +9,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync,
-  writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
+  symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -185,8 +185,10 @@ windowsOnly('D-358 · migrate-user-data.ps1', () => {
     expect(marker.schemaVersion).toBe(1);
     expect(marker.scriptVersion).toBe('1.0.0');
     expect(marker.status).toBe('complete');
-    expect(marker.source.toLowerCase()).toBe(fx.source.toLowerCase());
-    expect(marker.target.toLowerCase()).toBe(fx.target.toLowerCase());
+    // Windows CI hands out 8.3 short temp paths (RUNNER~1); the script's
+    // GetFullPath resolves them to the long form. Compare canonical paths.
+    expect(marker.source.toLowerCase()).toBe(realpathSync.native(fx.source).toLowerCase());
+    expect(marker.target.toLowerCase()).toBe(realpathSync.native(fx.target).toLowerCase());
     expect(marker.fileCount).toBe(Object.keys(target).length - 1);
     expect(marker.totalBytes).toBeGreaterThan(0);
     expect(Array.isArray(marker.manifest)).toBe(true);
