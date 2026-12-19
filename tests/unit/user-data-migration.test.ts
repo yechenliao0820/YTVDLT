@@ -183,7 +183,7 @@ windowsOnly('D-358 · migrate-user-data.ps1', () => {
 
     const marker = JSON.parse(readFileSync(join(fx.target, 'user-data-migration.json'), 'utf8'));
     expect(marker.schemaVersion).toBe(1);
-    expect(marker.scriptVersion).toBe('1.0.0');
+    expect(marker.scriptVersion).toBe('1.0.1');
     expect(marker.status).toBe('complete');
     // Windows CI hands out 8.3 short temp paths (RUNNER~1); the script's
     // GetFullPath resolves them to the long form. Compare canonical paths.
@@ -239,12 +239,40 @@ windowsOnly('D-358 · migrate-user-data.ps1', () => {
     expect(readLog(fx)).toContain('config\\config.json is missing');
   });
 
-  it('fails closed (14) when auth/profiles.json is missing but auth data exists', () => {
+  it('ignores orphan auth vault/tmp entries without profiles.json (D-362 interrupted profile save)', () => {
     const fx = makeFixture();
     put(fx.source, 'config/config.json', CONFIG_DARK);
-    put(fx.source, 'auth/vault/p1.bin', VAULT_BYTES);
-    expect(runMigration(fx).status).toBe(14);
+    put(fx.source, 'auth/vault/orphan.cookie.enc', VAULT_BYTES);
+    put(fx.source, 'auth/profiles.json.123-1.tmp', '{"schemaVersion":1,"profiles":[');
+    const res = runMigration(fx);
+    expect(res.status).toBe(0);
+    const target = snapshot(fx.target);
+    expect(target['config/config.json']).toBe(sha256(join(fx.source, 'config/config.json')));
+    expect(target['auth/vault/orphan.cookie.enc']).toBeUndefined(); // orphan never copied
+    expect(target['auth/profiles.json.123-1.tmp']).toBeUndefined();
+    const log = readLog(fx);
+    expect(log).toContain('WARN');
+    expect(log).toContain('ignoring 2 orphan auth vault/temp entries');
+    expect(log).not.toContain(VAULT_SECRET);
+  });
+
+  it('treats orphan-only auth data (no config) as nothing to migrate, not exit 14', () => {
+    const fx = makeFixture();
+    put(fx.source, 'auth/vault/orphan.cookie.enc', VAULT_BYTES);
+    const res = runMigration(fx);
+    expect(res.status).toBe(0);
     expect(existsSync(fx.target)).toBe(false);
+    expect(readLog(fx)).toContain('nothing to migrate after ignoring orphan auth vault entries');
+  });
+
+  it('still fails closed (14) when auth/ lacks profiles.json but holds unrecognized entries', () => {
+    const fx = makeFixture();
+    put(fx.source, 'config/config.json', CONFIG_DARK);
+    put(fx.source, 'auth/unknown.bin', VAULT_BYTES);
+    const res = runMigration(fx);
+    expect(res.status).toBe(14);
+    expect(existsSync(fx.target)).toBe(false);
+    expect(readLog(fx)).toContain('profiles.json is missing');
   });
 
   it('fails closed (14) on corrupt JSON in a key file', () => {

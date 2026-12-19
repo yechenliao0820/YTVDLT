@@ -187,29 +187,12 @@ html body #queue-fullscreen { display: none; }
  * relayout for that same switch is 26-110 ms, so there is nothing worth
  * covering. Fullscreen now just reflows, like Chrome / Edge / VS Code. */
 
-/* ---------- D-244 / D-338: language-switch transition veil (live-only) ------
- * Mounted by shell/app-nav.js only around a real language reload (D-141 keeps
- * the full-page reload; this only softens its optics): the clicking page fades
- * it in over ~150 ms and navigates while opaque, the booting page mounts it
- * opaque before the first paint and fades it out. Unlike the fs veil there is
- * no `transition: none` on the active state — the fade-IN must animate too.
- * D-338: the boot page lifts it when it has real content (`notifyReady`), not
- * on a fixed timer, so an empty loading shell never shows through.
- * Never mounts for `case=` fixtures nor under reduced motion; colours follow
- * the theme background variable, so neither theme flashes white. */
-.ytv-lang-veil {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483000;
-  background: var(--bg, #eef2f6);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 140ms ease-out;
-}
-.ytv-lang-veil[data-active="true"] {
-  opacity: 1;
-  pointer-events: auto;
-}
+/* ---------- D-361: no language-switch cover ------------------------------- *
+ * D-244/D-338's `.ytv-lang-veil` (opaque theme-coloured layer, click-side fade
+ * in + boot-side cover) is deleted: it WAS the near-white flash in light theme
+ * and cost more than the reload it hid (same conclusion as D-323 for fullscreen).
+ * A language reload uses the page-enter animation below, like any page hop. */
+
 
 /* ---------- D-338: page-enter transition (live-only) ------------------------
  * `shell/app-nav.js` sets `data-page-enter` on the page host root at install

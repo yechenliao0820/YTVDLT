@@ -82,7 +82,18 @@
 !macroend
 
 !macro ytvdltSetMigrateEnv
-  System::Call 'Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_SOURCE", t "$INSTDIR")'
+  ; D-362: the migration source is the OLD installation, not necessarily the
+  ; directory chosen on this run's page. A manual install lets the user pick a
+  ; new folder; the old data still sits in the registered InstallLocation,
+  ; and the old uninstaller (run right after this macro) deletes that folder.
+  ; Prefer the registered location when set; fall back to $INSTDIR for a fresh
+  ; install or when the chosen directory is unchanged.
+  StrCpy $R4 ""
+  ReadRegStr $R4 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${if} $R4 == ""
+    StrCpy $R4 "$INSTDIR"
+  ${endif}
+  System::Call 'Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_SOURCE", t "$R4")'
   System::Call 'Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_TARGET", t "$APPDATA\YTVDLT")'
 !macroend
 

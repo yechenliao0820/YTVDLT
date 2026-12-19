@@ -107,7 +107,9 @@ describe('D-358 · pre-uninstall user-data migration in the installer', () => {
     expect(SCRIPT).toContain('!macro ytvdltMigrateUserData');
     expect(SCRIPT).toContain('!macro ytvdltSetMigrateEnv');
     expect(SCRIPT).toContain('File /oname=$PLUGINSDIR\\ytvdlt-migrate-user-data.ps1 "${PROJECT_DIR}\\apps\\desktop\\build\\migrate-user-data.ps1"');
-    expect(SCRIPT).toContain('Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_SOURCE", t "$INSTDIR")');
+    expect(SCRIPT).toContain('ReadRegStr $R4 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation');
+    expect(SCRIPT).toContain('StrCpy $R4 "$INSTDIR"');
+    expect(SCRIPT).toContain('Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_SOURCE", t "$R4")');
     expect(SCRIPT).toContain('Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_TARGET", t "$APPDATA\\YTVDLT")');
     expect(existsSync(join(ROOT, 'apps/desktop/build/migrate-user-data.ps1'))).toBe(true);
     // Windows PowerShell 5.1 reads BOM-less files as ANSI: the script must be ASCII.

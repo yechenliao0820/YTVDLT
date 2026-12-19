@@ -1,15 +1,10 @@
 /**
- * D-284 / D-289 / D-291 / D-355 · schedule the verified, STAGED installer to
- * start AFTER this process (and its exact-path children) have exited.
- *
- * D-355: the installer is the external staging copy (never `<dataDir>/updates`);
- * the waiter waits for the main PID + exact-path children, stops only this
- * installation's processes on a bounded timeout, and arms (GO file) only after
- * the ACK file is observed. Measured spawn facts: `powershell.exe` with
- * `detached: true` exits 0 WITHOUT running (DETACHED_PROCESS); `-EncodedCommand`
- * exceeds cmd's 8191-char line. So the script goes to a BOM'd `.ps1` launched
- * via `cmd.exe /c start "" /B powershell -File ...`; launcher exit is NOT
- * failure — only ACK is. Without GO an un-ACKed waiter never acts.
+ * D-284 / D-289 / D-291 / D-355 / D-362 · schedule the verified, STAGED
+ * installer to start AFTER this process (and its exact-path children) exit.
+ * ACK -> arm GO only; script goes to a BOM'd .ps1 via `cmd /c start /B`
+ * (`powershell detached:true` exits without running; EncodedCommand exceeds
+ * cmd's 8191-char line). Launcher exit is NOT failure — only ACK is.
+ * D-362: the deadline awaits an in-flight probe and then does a final look.
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { stat as statFile, unlink, writeFile } from 'node:fs/promises';
@@ -17,28 +12,24 @@ import { dirname, join } from 'node:path';
 import {
   WAITER_ACK_TIMEOUT_MS, buildWaiterScript, waiterEnv, type WaiterLaunchContext,
 } from './installer-waiter-script.js';
-
 /** The narrow child surface this module needs (fakes stay trivial). */
 export interface WaiterChild {
   readonly pid?: number | undefined;
   once(event: 'error' | 'exit', listener: () => void): void;
   unref(): void;
 }
-
 export interface InstallerWaiterDeps {
   readonly pid: number;
   readonly spawn: (command: string, args: readonly string[], options: SpawnOptions) => WaiterChild;
   readonly statIsFile: (path: string) => Promise<boolean>;
   readonly remove: (path: string) => Promise<void>;
-  /** Writes the waiter `.ps1` (test seam; defaults to `fs.writeFile`). */
+  /** Writes the waiter `.ps1` (test seam; defaults to `fs.writeFile`) / GO file. */
   readonly writeScript?: (path: string, text: string) => Promise<void>;
-  /** Writes the GO file (arming) after ACK is observed. */
   readonly writeText?: (path: string, text: string) => Promise<void>;
   readonly ackTimeoutMs?: number;
   readonly pollMs?: number;
   readonly killTree?: (pid: number) => void;
 }
-
 const DEFAULT_POLL_MS = 100;
 const defaultWrite = (path: string, text: string): Promise<void> => writeFile(path, text, 'utf8');
 // PS 5.1 reads BOM-less .ps1 as ANSI; the Chinese popup strings need UTF-8 BOM.
@@ -83,54 +74,63 @@ export function scheduleInstallerAfterExit(
   const env = { ...process.env, ...waiterEnv(installerPath, ackPath, launchLogPath, appExePath, goPath) };
   return new Promise<boolean>((resolve) => {
     let settled = false;
-    let probing = false;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const cleanupControls = (): void => {
+    let probe: Promise<void> | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+    let child: WaiterChild | null = null;
+    const removeControls = (): void => {
       void deps.remove(ackPath).catch(() => undefined);
       void deps.remove(scriptPath).catch(() => undefined);
     };
     const finish = (ok: boolean): void => {
       if (settled) return;
       settled = true;
-      if (timer !== null) clearInterval(timer);
+      if (pollTimer !== null) clearInterval(pollTimer);
+      if (deadlineTimer !== null) clearTimeout(deadlineTimer);
       resolve(ok);
     };
+    // D-362: single-flight ACK probe. The deadline awaits any in-flight probe
+    // then does one final look, so an ACK landing just before the deadline is
+    // armed instead of being killed by the old same-tick deadline check.
+    const probeAck = (): Promise<void> => {
+      if (settled) return Promise.resolve();
+      if (probe !== null) return probe;
+      probe = deps.statIsFile(ackPath).then(async (isFile) => {
+        if (!isFile || settled || child === null) return;
+        try {
+          await writeText(goPath, String(deps.pid)); // arm: waiter may now act
+        } catch {
+          finish(false);
+          return;
+        }
+        child.unref();
+        removeControls();
+        finish(true);
+      }).catch(() => undefined).finally(() => { probe = null; });
+      return probe;
+    };
     void writeScript(scriptPath, script).then(() => {
-      let child: WaiterChild;
       try {
         child = deps.spawn('cmd.exe', ['/d', '/s', '/c', launcher], {
           detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, env,
         });
       } catch {
-        cleanupControls();
+        removeControls();
         resolve(false);
         return;
       }
-      child.once('error', () => { cleanupControls(); finish(false); });
-      const deadline = Date.now() + ackTimeoutMs;
-      timer = setInterval(() => {
-        if (probing) return;
-        probing = true;
-        void deps.statIsFile(ackPath).then(async (isFile) => {
-          if (!isFile || settled) return;
-          try {
-            await writeText(goPath, String(deps.pid)); // arm: waiter may now act
-          } catch {
-            finish(false);
-            return;
-          }
-          child.unref();
-          void deps.remove(ackPath).catch(() => undefined);
-          void deps.remove(scriptPath).catch(() => undefined);
-          finish(true);
-        }).catch(() => undefined).finally(() => { probing = false; });
-        if (Date.now() >= deadline) {
+      child.once('error', () => { removeControls(); finish(false); });
+      pollTimer = setInterval(() => { void probeAck(); }, pollMs);
+      deadlineTimer = setTimeout(() => {
+        void probeAck().then(() => (settled ? undefined : probeAck())).then(() => {
+          if (settled || child === null) return;
           if (child.pid !== undefined) killTree(child.pid);
-          cleanupControls();
+          removeControls();
           finish(false);
-        }
-      }, pollMs);
-      (timer as unknown as { unref?: () => void }).unref?.();
+        });
+      }, ackTimeoutMs);
+      (pollTimer as unknown as { unref?: () => void }).unref?.();
+      (deadlineTimer as unknown as { unref?: () => void }).unref?.();
     }).catch(() => resolve(false));
   });
 }

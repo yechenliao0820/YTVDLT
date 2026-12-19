@@ -14,7 +14,7 @@
  * main process, an instance in another directory, a broken CIM query, a
  * recycled PID, and a 32-bit PowerShell host.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
   copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
@@ -26,9 +26,108 @@ import {
   scheduleInstallerAfterExit, type WaiterChild,
 } from '../../apps/desktop/src/main/installer-waiter.js';
 import {
-  buildExactProcessProbeScript, buildProcessIdentityProbeScript,
+  WAITER_ACK_TIMEOUT_MS, buildExactProcessProbeScript, buildProcessIdentityProbeScript,
   buildStopConfirmedProcessScript, buildWaiterScript, waiterEnv,
 } from '../../apps/desktop/src/main/installer-waiter-script.js';
+
+// ---------------------------------------------------------------------------
+// D-363 · shared diagnostic runner for every real PowerShell spawnSync below.
+// A bare `.status` cannot tell a timeout (`status === null`, error ETIMEDOUT)
+// from a spawn failure, a signal kill or a real exit code; the helper keeps
+// the complete spawnSync result plus classified diagnostics and prints them
+// on any assertion failure.
+// ---------------------------------------------------------------------------
+interface PowerShellProbeResult {
+  readonly label: string;
+  readonly command: string;
+  readonly targetPid: string | null;
+  readonly targetExe: string | null;
+  readonly timeoutMs: number;
+  readonly durationMs: number;
+  readonly kind: 'exit' | 'timeout' | 'spawn-error' | 'signal';
+  readonly timedOut: boolean;
+  readonly spawnFailed: boolean;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+  readonly status: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly raw: ReturnType<typeof spawnSync>;
+}
+
+function runPowerShellProbe(options: {
+  readonly label: string;
+  readonly command?: string;
+  readonly args: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs: number;
+  readonly targetPid?: string | number | null;
+  readonly targetExe?: string | null;
+}): PowerShellProbeResult {
+  const command = options.command ?? 'powershell.exe';
+  const startedAt = Date.now();
+  const raw = spawnSync(command, [...options.args], {
+    env: options.env ?? process.env,
+    encoding: 'utf8',
+    timeout: options.timeoutMs,
+    windowsHide: true,
+  });
+  const durationMs = Date.now() - startedAt;
+  const error = raw.error as (Error & { code?: string }) | undefined;
+  const errorCode = error !== undefined && typeof error.code === 'string' ? error.code : null;
+  const timedOut = errorCode === 'ETIMEDOUT';
+  const spawnFailed = error !== undefined && !timedOut;
+  const signal = raw.signal ?? null;
+  const kind: PowerShellProbeResult['kind'] = timedOut ? 'timeout'
+    : spawnFailed ? 'spawn-error'
+    : signal !== null ? 'signal' : 'exit';
+  return {
+    label: options.label,
+    command,
+    targetPid: options.targetPid === undefined || options.targetPid === null ? null : String(options.targetPid),
+    targetExe: options.targetExe ?? options.env?.['YTVDLT_TARGET_EXE'] ?? null,
+    timeoutMs: options.timeoutMs,
+    durationMs,
+    kind,
+    timedOut,
+    spawnFailed,
+    errorCode,
+    errorMessage: error?.message ?? null,
+    status: raw.status ?? null,
+    signal,
+    stdout: typeof raw.stdout === 'string' ? raw.stdout : String(raw.stdout ?? ''),
+    stderr: typeof raw.stderr === 'string' ? raw.stderr : String(raw.stderr ?? ''),
+    raw,
+  };
+}
+
+function formatProbeDiagnostics(result: PowerShellProbeResult): string {
+  return [
+    `[probe ${result.label}] kind=${result.kind} timedOut=${result.timedOut} spawnFailed=${result.spawnFailed}`,
+    `command=${result.command}`,
+    `targetPid=${result.targetPid ?? '<none>'} targetExe=${result.targetExe ?? '<none>'}`,
+    `timeoutMs=${result.timeoutMs} durationMs=${result.durationMs}`,
+    `pid=${String((result.raw as { pid?: number }).pid ?? '<none>')} status=${String(result.status)}`
+      + ` signal=${String(result.signal)} errorCode=${String(result.errorCode)}`
+      + ` errorMessage=${JSON.stringify(result.errorMessage)}`,
+    `stdout=${JSON.stringify(result.stdout.slice(0, 2000))}`,
+    `stderr=${JSON.stringify(result.stderr.slice(0, 2000))}`,
+  ].join(' | ');
+}
+
+/** Only a real exit is allowed to compare against an expected code: timeout,
+ *  spawn failure and signal kills fail loudly with the full diagnostics. */
+function expectProbeStatus(result: PowerShellProbeResult, expected: number): void {
+  const diagnostics = formatProbeDiagnostics(result);
+  if (result.kind !== 'exit') {
+    throw new Error(`PowerShell probe ${result.kind} (not exit ${expected}): ${diagnostics}`);
+  }
+  if (result.status !== expected) {
+    const meaning = expected === 0 ? 'match' : expected === 1 ? 'no-match' : expected === 2 ? 'query-or-input-error' : 'expected-exit';
+    throw new Error(`PowerShell probe exit ${String(result.status)} instead of ${expected} (${meaning}): ${diagnostics}`);
+  }
+}
 
 class FakeChild implements WaiterChild {
   readonly pid = 4242;
@@ -133,6 +232,93 @@ describe('D-291 · installer waiter ACK handshake', () => {
   });
 });
 
+describe('D-362 · waiter ACK deadline race and timeout budget', () => {
+  function fakeClockWaiter(statIsFile: () => Promise<boolean>) {
+    const child = new FakeChild();
+    const killed: number[] = [];
+    const armed: string[] = [];
+    const scheduled = scheduleInstallerAfterExit('C:/Temp/YTVDLT-update/abc/YTVDLT Setup 0.3.7.exe', {
+      pid: 777,
+      spawn: () => child,
+      statIsFile,
+      remove: async () => undefined,
+      writeScript: async () => undefined,
+      writeText: async (path) => { armed.push(path); },
+      ackTimeoutMs: 60,
+      pollMs: 10,
+      killTree: (pid) => { killed.push(pid); },
+    }, {
+      appExePath: 'C:/AppDir/YTVDLT.exe',
+      launchLogPath: 'C:/AppData/YTVDLT/updates/installer-launch.log',
+    });
+    return { scheduled, killed, armed };
+  }
+
+  it('ACK observed on the deadline tick is armed, not killed (same-tick race)', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      // The file appears at +55 ms; the first poll that can observe it is the
+      // +60 ms tick, which is also the deadline tick.
+      const f = fakeClockWaiter(async () => Date.now() - start >= 55);
+      await vi.advanceTimersByTimeAsync(0); // flush writeScript -> spawn -> timers
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(f.scheduled).resolves.toBe(true);
+      expect(f.armed).toHaveLength(1);
+      expect(f.killed).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('awaits an in-flight probe at the deadline and re-checks before killing', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      let releaseFirst: ((value: boolean) => void) | null = null;
+      let calls = 0;
+      const f = fakeClockWaiter(() => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<boolean>((resolve) => { releaseFirst = resolve; });
+        }
+        return Promise.resolve(Date.now() - start >= 60); // ACK has landed by the final look
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(10); // first poll starts the hanging probe
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(60); // deadline waits for the in-flight probe
+      expect(f.killed).toEqual([]);
+      releaseFirst!(false); // probe started before the ACK landed
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(f.scheduled).resolves.toBe(true);
+      expect(f.armed).toHaveLength(1);
+      expect(f.killed).toEqual([]);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still times out and kills the launcher when no ACK is seen', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeClockWaiter(async () => false);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(70);
+      await expect(f.scheduled).resolves.toBe(false);
+      expect(f.armed).toEqual([]);
+      expect(f.killed).toEqual([4242]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('default ACK budget leaves room for a cold PowerShell start (D-362)', () => {
+    expect(WAITER_ACK_TIMEOUT_MS).toBe(8_000);
+  });
+});
+
 describe('D-355 · waiter script and context', () => {
   it('passes installer / ACK / GO / log / app paths through the ENVIRONMENT only', async () => {
     const f = waiterFixture({ ackAfterMs: 10 });
@@ -211,6 +397,25 @@ describe('D-355 · waiter script and context', () => {
     expect(script).toContain('kill skipped: pid');
   });
 
+  it('D-363: the single-PID probe queries by validated PID, not by full enumeration', () => {
+    const script = buildExactProcessProbeScript();
+    const identity = buildWaiterScript(4321);
+    expect(script).toContain('$env:YTVDLT_TARGET_PID');
+    expect(script).toContain('[int]::TryParse');
+    expect(script).toContain('-or $targetPid -le 0) { exit 2 }');
+    expect(script).toContain('Get-CimInstance Win32_Process -Filter ("ProcessId = " + $targetPid)');
+    expect(script).toContain('[StringComparison]::OrdinalIgnoreCase');
+    expect(script).not.toContain('Where-Object');
+    expect(script).not.toContain('-like');
+    expect(script).not.toContain('StartsWith');
+    expect(script).toContain('if ($null -eq $proc) { exit 1 }');
+    expect(script).toContain('if ([string]::IsNullOrWhiteSpace($actual)) { exit 2 }');
+    // Production waiter still enumerates every process: same-path Electron
+    // children must never be missed (not replaced by a main-PID-only query).
+    expect(identity).toContain('$all = @(Get-CimInstance Win32_Process -ErrorAction Stop)');
+    expect(identity).not.toContain('YTVDLT_TARGET_PID');
+  });
+
   it('waiterEnv exports the five expected path variables', () => {
     expect(waiterEnv('C:/t/s.exe', 'C:/t/a.ack', 'C:/l/log.txt', 'C:/i/app.exe')).toEqual({
       YTVDLT_INSTALLER: 'C:/t/s.exe',
@@ -224,16 +429,29 @@ describe('D-355 · waiter script and context', () => {
   it('real Windows probe: exact executable path matches, a different path does not', () => {
     if (process.platform !== 'win32') return;
     const probe = buildExactProcessProbeScript();
-    const run = (target: string): number | null => spawnSync('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', probe,
-    ], {
-      env: { ...process.env, YTVDLT_TARGET_EXE: target },
-      encoding: 'utf8', timeout: 15_000, windowsHide: true,
-    }).status;
+    const run = (label: string, pid: string | number, target: string): PowerShellProbeResult =>
+      runPowerShellProbe({
+        label,
+        args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', probe],
+        env: {
+          ...process.env,
+          YTVDLT_TARGET_PID: String(pid),
+          YTVDLT_TARGET_EXE: target,
+        },
+        timeoutMs: 15_000,
+        targetPid: pid,
+        targetExe: target,
+      });
     // The running test runner itself is a real process at `process.execPath`.
-    expect(run(process.execPath)).toBe(0);
-    expect(run(join('C:\\', '__ytvdlt_no_such_dir__', 'YTVDLT.exe'))).toBe(1);
-  });
+    expectProbeStatus(run('exact-match', process.pid, process.execPath), 0);
+    expectProbeStatus(run('different-path', process.pid, join('C:\\', '__ytvdlt_no_such_dir__', 'YTVDLT.exe')), 1);
+    // A nonexistent PID is "no process" (1); invalid input is a query error (2).
+    expectProbeStatus(run('missing-pid', 2_147_483_647, process.execPath), 1);
+    expectProbeStatus(run('invalid-pid', 'not-a-pid', process.execPath), 2);
+    expectProbeStatus(run('zero-pid', 0, process.execPath), 2);
+    expectProbeStatus(run('negative-pid', -5, process.execPath), 2);
+    expectProbeStatus(run('blank-target', process.pid, ''), 2);
+  }, 60_000);
 
   it('real Windows waiter: ACKs, waits for the target PID, then launches with --updated', async () => {
     if (process.platform !== 'win32') return;
@@ -432,16 +650,14 @@ function runScriptFile(
   script: string,
   env: Record<string, string>,
   timeoutMs = 30_000,
-): ReturnType<typeof spawnSync> {
+): PowerShellProbeResult {
   const file = join(dir, name);
   writeFileSync(file, `\uFEFF${script}`, 'utf8');
-  return spawnSync('powershell.exe', [
-    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file,
-  ], {
+  return runPowerShellProbe({
+    label: name,
+    args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file],
     env: { ...process.env, ...env },
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    windowsHide: true,
+    timeoutMs,
   });
 }
 
@@ -584,13 +800,14 @@ describe('D-356 · real Windows process identity', () => {
       const logPath = join(dir, 'installer-launch.log');
       // Prove the fault first: with this module path the identity query can no
       // longer answer (exit 2), which is the state the waiter must respect.
-      const broken = spawnSync('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', buildProcessIdentityProbeScript(),
-      ], {
+      const broken = runPowerShellProbe({
+        label: 'broken-cim-identity-probe',
+        args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', buildProcessIdentityProbeScript()],
         env: { ...withBrokenCim(process.env, modDir), YTVDLT_APP_EXE: exe },
-        encoding: 'utf8', timeout: 20_000, windowsHide: true,
+        timeoutMs: 20_000,
+        targetExe: exe,
       });
-      expect(broken.status).toBe(2);
+      expectProbeStatus(broken, 2);
 
       const scheduled = await scheduleInstallerAfterExit(installer, {
         pid: main.pid,
@@ -712,30 +929,36 @@ describe('D-356 · real Windows process identity', () => {
     const proc = spawnNode(exe, 'setTimeout(() => {}, 40000)');
     try {
       const probe = buildExactProcessProbeScript();
-      const run = (target: string): number | null => spawnSync(ps32, [
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', probe,
-      ], {
-        env: { ...process.env, YTVDLT_TARGET_EXE: target },
-        encoding: 'utf8', timeout: 20_000, windowsHide: true,
-      }).status;
+      const run = (label: string, target: string, pid: string | number = proc.pid): PowerShellProbeResult =>
+        runPowerShellProbe({
+          label,
+          command: ps32,
+          args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', probe],
+          env: { ...process.env, YTVDLT_TARGET_PID: String(pid), YTVDLT_TARGET_EXE: target },
+          timeoutMs: 20_000,
+          targetPid: pid,
+          targetExe: target,
+        });
       // A 64-bit process is fully visible to the 32-bit host through CIM.
-      expect(run(exe)).toBe(0);
-      expect(run(exe.toUpperCase())).toBe(0);
-      expect(run(join(dir, 'not-here', 'YTVDLT.exe'))).toBe(1);
+      expectProbeStatus(run('ps32-exact-match', exe), 0);
+      expectProbeStatus(run('ps32-case-insensitive', exe.toUpperCase()), 0);
+      expectProbeStatus(run('ps32-different-path', join(dir, 'not-here', 'YTVDLT.exe')), 1);
       // The identity block agrees, including "cannot confirm".
       const identity = buildProcessIdentityProbeScript();
-      const identityRun = (target: string): number | null => spawnSync(ps32, [
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', identity,
-      ], {
+      const identityRun = (label: string, target: string): PowerShellProbeResult => runPowerShellProbe({
+        label,
+        command: ps32,
+        args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', identity],
         env: { ...process.env, YTVDLT_APP_EXE: target },
-        encoding: 'utf8', timeout: 20_000, windowsHide: true,
-      }).status;
-      expect(identityRun(exe)).toBe(0);
+        timeoutMs: 20_000,
+        targetExe: target,
+      });
+      expectProbeStatus(identityRun('ps32-identity-match', exe), 0);
       // Normalization: long-path prefix and forward slashes are the same path.
-      expect(identityRun(`\\\\?\\${exe}`)).toBe(0);
-      expect(identityRun(exe.replace(/\\/g, '/'))).toBe(0);
-      expect(identityRun(join(dir, 'not-here', 'YTVDLT.exe'))).toBe(1);
-      expect(identityRun('')).toBe(2);
+      expectProbeStatus(identityRun('ps32-identity-long-prefix', `\\\\?\\${exe}`), 0);
+      expectProbeStatus(identityRun('ps32-identity-forward-slash', exe.replace(/\\/g, '/')), 0);
+      expectProbeStatus(identityRun('ps32-identity-different-path', join(dir, 'not-here', 'YTVDLT.exe')), 1);
+      expectProbeStatus(identityRun('ps32-identity-blank-target', ''), 2);
     } finally {
       try { proc.child.kill(); } catch { /* ignore */ }
       try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -758,7 +981,7 @@ describe('D-356 · real Windows process identity', () => {
         YTVDLT_LAUNCH_LOG: logPath,
         YTVDLT_APP_EXE: exe,
       }, 30_000);
-      expect(result.status).toBe(6);
+      expectProbeStatus(result, 6);
       expect(proc.isAlive()).toBe(true);
       expect(existsSync(launchedFile)).toBe(false);
       expect(readText(logPath)).toContain('not armed');
@@ -776,13 +999,17 @@ describe('D-356 · real Windows process identity', () => {
     const goPath = join(dir, 'ack.go');
     writeFileSync(goPath, 'go', 'utf8');
     try {
-      runScriptFile(dir, 'waiter.ps1', buildWaiterScript(999999, { waitTimeoutMs: 2000 }), {
+      // D-363: the script's Show-Warn popup auto-dismisses after 30 s BEFORE
+      // `exit 4`; the old 30 s spawnSync budget could kill it first, and the
+      // missing status assertion silently accepted a timed-out spawn.
+      const result = runScriptFile(dir, 'waiter.ps1', buildWaiterScript(999999, { waitTimeoutMs: 2000 }), {
         YTVDLT_INSTALLER: join(dir, 'does-not-exist.exe'),
         YTVDLT_LAUNCH_ACK: join(dir, 'ack'),
         YTVDLT_LAUNCH_GO: goPath,
         YTVDLT_LAUNCH_LOG: logPath,
         YTVDLT_APP_EXE: exe,
-      }, 30_000);
+      }, 45_000);
+      expectProbeStatus(result, 4);
       const log = readText(logPath);
       expect(log).toContain('launch failed: missing installer');
       expect(log).not.toContain('launched:');

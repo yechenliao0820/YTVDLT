@@ -168,12 +168,9 @@
       try { bridge.invoke('ytvdlt:settings:set', { language: locale }); } catch (error) { /* offline */ }
     }
     try { if (global.localStorage) global.localStorage.setItem('ytvdlt.locale', locale); } catch (error) { /* offline */ }
-    // D-244: same reload, shared shell veil. localeReload returns true only
-    // when it took over (live bridge, non-fixture URL, motion allowed); the
-    // plain replace below is the unchanged fallback for every decline and for
-    // sandboxes without shell/app-nav.js.
-    var nav = global.YTVDLTNav;
-    if (nav && typeof nav.localeReload === 'function' && nav.localeReload(next) === true) return;
+    // D-361: no language-switch cover. The D-244/D-338 veil was the white flash
+    // itself (opaque near-white `var(--bg)` wash); the reload is immediate and
+    // the booting page plays the same page-enter animation as a page hop.
     if (global.location && typeof global.location.replace === 'function') global.location.replace(next);
   }
 
@@ -374,9 +371,6 @@
     var pendingSettings = invokeBridge('ytvdlt:settings:get', {});
     if (pendingSettings !== null) {
       Promise.resolve(pendingSettings).then(function (snapshot) {
-        // D-338: persisted values landing lifts the language-switch cover.
-        // `typeof global` keeps the vm-sliced repaint test alive (D-166 follow-up).
-        if (typeof global !== 'undefined' && global.YTVDLTNav && typeof global.YTVDLTNav.notifyReady === 'function') global.YTVDLTNav.notifyReady();
         if (snapshot === null || typeof snapshot !== 'object') return;
         // D-106: config.json is authoritative — repaint so the controls never go stale.
         paintTheme();

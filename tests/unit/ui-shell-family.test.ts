@@ -771,28 +771,16 @@ describe('D-187 · app-nav：队列页导航条注入（D-106）', () => {
   });
 });
 
-describe('D-244 · app-nav：语言切换过渡遮罩（localeReload / localeVeilConsume）', () => {
-  // D-244：switchLocale 的整页重载（D-141 语义不变）外包一层 D-217 同款遮罩。
-  // 两个豁免（case= 夹具 URL、reduced-motion）保证 e2e 基线零改动、减动效用户
-  // 行为与旧版完全一致。
+describe('D-361 · app-nav：语言切换不挂遮罩（D-244 / D-338 遮罩已删）', () => {
+  // 遮罩本体就是浅色主题下那片近白闪屏（与 D-323 全屏遮罩同结论）。
+  // 回归守卫：遮罩 API 已移除；残留一次性标记不再被消费、不再长出遮罩；
+  // 启动页照常拿到 D-338 的 page-enter 动画（与打开设置同一观感）。
   const veilInBody = (): boolean =>
     (doc().body.children as UiNode[]).some((c) => c.getAttribute('id') === 'ytvdlt-lang-veil');
-  const veilOf = (): UiNode | undefined =>
-    (doc().body.children as UiNode[]).find((c) => c.getAttribute('id') === 'ytvdlt-lang-veil');
-  /** app-nav 的标记走 viewStore()（sessionStorage 主存，localStorage 兜底）。 */
-  const seedSession = (): Map<string, string> => {
-    const data = new Map<string, string>();
-    win().sessionStorage = {
-      getItem: (key: string) => (data.has(key) ? (data.get(key) as string) : null),
-      setItem: (key: string, value: string) => { data.set(key, String(value)); },
-      removeItem: (key: string) => { data.delete(key); },
-    };
-    return data;
-  };
+  const host = () => node('queue-root');
 
   afterEach(() => {
-    // 遮罩可能被假 timer 钉在 body 上：推进一个完整生命周期冲干净再还原现场。
-    vi.advanceTimersByTime(800);
+    vi.advanceTimersByTime(800); // 冲掉 page-enter 的摘属性定时器
     win().location.href = 'file:///C:/app/pages/queue/index.html?v=9.9.9';
     win().location.search = '?v=9.9.9';
     win().sessionStorage = undefined;
@@ -800,144 +788,30 @@ describe('D-244 · app-nav：语言切换过渡遮罩（localeReload / localeVei
     doc().documentElement.removeAttribute('data-motion');
   });
 
-  it('localeReload 接管：标记同步写入、遮罩下一帧淡入、replace 延后到 hold 结束', () => {
-    const data = seedSession();
-    const replaced: string[] = [];
-    (win().location as any).replace = (url: string) => { replaced.push(url); };
-    expect(navRef.localeReload('file:///C:/app/pages/queue/index.html?lang=en')).toBe(true);
-    expect(data.get('ytvdlt.locale.veil')).not.toBeUndefined(); // 一次性标记已写入
-    expect(veilInBody()).toBe(true);
-    const veil = veilOf()!;
-    expect(veil.getAttribute('class')).toBe('ytv-lang-veil');
-    expect(veil.getAttribute('data-active')).toBeNull(); // 插入时透明，下一帧才淡入
-    expect(replaced).toEqual([]); // 原有跳转被延后，不再同步执行
-    vi.advanceTimersByTime(16);
-    expect(veil.getAttribute('data-active')).toBe('true'); // CSS 淡入开始
-    vi.advanceTimersByTime(150);
-    expect(replaced).toEqual(['file:///C:/app/pages/queue/index.html?lang=en']); // hold 结束才重载
-    // 安全网：测试桩不会真的换文档 → 遮罩淡出移除、标记作废（一次性语义）。
-    vi.advanceTimersByTime(250);
-    expect(veil.getAttribute('data-active')).toBe('false');
-    vi.advanceTimersByTime(220);
-    expect(veilInBody()).toBe(false);
-    expect(data.has('ytvdlt.locale.veil')).toBe(false);
+  it('遮罩 API 已从 YTVDLTNav 移除（localeReload / localeVeilConsume / notifyReady）', () => {
+    expect(navRef.localeReload).toBeUndefined();
+    expect(navRef.localeVeilConsume).toBeUndefined();
+    expect(navRef.notifyReady).toBeUndefined();
   });
 
-  it('case= 夹具 URL 豁免：不接管、无遮罩、无标记（e2e 基线零改动）', () => {
-    const data = seedSession();
-    win().location.href = 'file:///C:/app/pages/settings/index.html?case=settings-en-dark&lang=en';
-    win().location.search = '?case=settings-en-dark&lang=en';
-    expect(navRef.localeReload('file:///C:/app/pages/settings/index.html?case=x&lang=en')).toBe(false);
-    expect(veilInBody()).toBe(false);
-    expect(data.size).toBe(0);
-  });
-
-  it('reduced-motion 跳过动画：清残标、立即放行、无遮罩（html[data-motion] 与媒体查询两条路）', () => {
-    const data = seedSession();
-    data.set('ytvdlt.locale.veil', 'stale'); // 上一轮残标
-    doc().documentElement.setAttribute('data-motion', 'reduced');
-    expect(navRef.localeReload('file:///C:/app/pages/queue/index.html?lang=en')).toBe(false);
-    expect(veilInBody()).toBe(false);
-    expect(data.has('ytvdlt.locale.veil')).toBe(false); // 残标被清掉，重载立即发生
-    // 系统级 prefers-reduced-motion（应用属性缺席时）同样跳过。
-    doc().documentElement.removeAttribute('data-motion');
-    const originalMatch = win().matchMedia;
-    win().matchMedia = (query: string) => ({
-      matches: query === '(prefers-reduced-motion: reduce)',
-      addEventListener() { /* noop */ },
-      addListener() { /* noop */ },
-    });
-    try {
-      expect(navRef.localeReload('file:///C:/app/pages/queue/index.html?lang=en')).toBe(false);
-      expect(veilInBody()).toBe(false);
-    } finally {
-      win().matchMedia = originalMatch;
-    }
-  });
-
-  it('无桥（静态预览 / e2e）不接管不挂遮罩——与 fs-veil 同一 live-only 门', () => {
-    const data = seedSession();
-    const original = win().ytvdltBridge;
-    delete win().ytvdltBridge;
-    try {
-      expect(navRef.localeReload('file:///C:/app/pages/queue/index.html?lang=en')).toBe(false);
-      expect(veilInBody()).toBe(false);
-      expect(data.size).toBe(0);
-    } finally {
-      win().ytvdltBridge = original;
-    }
-  });
-
-  it('localeVeilConsume：无标记不挂；有标记先消费再首帧铺不透明遮罩，notifyReady 才淡出移除', () => {
-    const data = seedSession();
-    // ① 无标记的正常启动：绝不出现遮罩。
-    navRef.localeVeilConsume();
-    expect(veilInBody()).toBe(false);
-    // ② 有标记：删除标记（一次性）→ 以不透明状态挂遮罩（赶在首帧前）。
-    data.set('ytvdlt.locale.veil', String(Date.now()));
-    navRef.localeVeilConsume();
-    expect(data.has('ytvdlt.locale.veil')).toBe(false); // 已消费，即使后续失败也不会二次触发
-    expect(veilInBody()).toBe(true);
-    const veil = veilOf()!;
-    expect(veil.getAttribute('data-active')).toBe('true'); // 首帧即不透明，无淡入
-    // D-338：旧的 80ms 固定 reveal 没了 —— 页面拿出真实内容前遮罩一直不透明，
-    // 不会再露出 data-state="loading" 的空壳。
-    vi.advanceTimersByTime(600);
-    expect(veil.getAttribute('data-active')).toBe('true');
-    expect(navRef.notifyReady()).toBe(true);
-    expect(veil.getAttribute('data-active')).toBe('false'); // 页面就绪 → 开始淡出
-    vi.advanceTimersByTime(220);
-    expect(veilInBody()).toBe(false);
-    // ③ 再次通知是幂等空操作（队列每次轮询回复都会调），标记也已消费不再挂第二层。
-    expect(navRef.notifyReady()).toBe(false);
-    navRef.localeVeilConsume();
-    expect(veilInBody()).toBe(false);
-  });
-
-  it('D-338：页面永不 notifyReady 时 700ms 上限兜底淡出（不会永久白屏）', () => {
-    const data = seedSession();
-    data.set('ytvdlt.locale.veil', '1');
-    navRef.localeVeilConsume();
-    const veil = veilOf()!;
-    vi.advanceTimersByTime(699);
-    expect(veil.getAttribute('data-active')).toBe('true'); // 上限未到，仍不透明
-    vi.advanceTimersByTime(2);
-    expect(veil.getAttribute('data-active')).toBe('false'); // 上限到点，兜底淡出
-    vi.advanceTimersByTime(220);
-    expect(veilInBody()).toBe(false);
-  });
-
-  it('D-338：点击侧遮罩不受 notifyReady 影响（轮询回复落在 hold 窗口内也不撤）', () => {
-    const data = seedSession();
-    win().location.href = 'file:///C:/app/pages/queue/index.html?v=9.9.9';
+  it('残留 ytvdlt.locale.veil 标记：不消费也不挂遮罩，page-enter 照常安装', async () => {
+    const data = new Map<string, string>([['ytvdlt.locale.veil', 'stale']]);
+    win().sessionStorage = {
+      getItem: (key: string) => (data.has(key) ? (data.get(key) as string) : null),
+      setItem: (key: string, value: string) => { data.set(key, String(value)); },
+      removeItem: (key: string) => { data.delete(key); },
+    };
+    host().children.length = 0;
+    vi.resetModules();
+    win().location.pathname = '/app/pages/queue/index.html';
     win().location.search = '?v=9.9.9';
-    (win().location as any).replace = () => { /* 测试桩不换文档 */ };
-    expect(navRef.localeReload('file:///C:/app/pages/queue/index.html?lang=en')).toBe(true);
-    const veil = veilOf()!;
-    vi.advanceTimersByTime(16);
-    expect(veil.getAttribute('data-active')).toBe('true');
-    expect(navRef.notifyReady()).toBe(false); // 不是启动侧遮罩 → 绝不提前撤
-    expect(veil.getAttribute('data-active')).toBe('true');
-    expect(data.has('ytvdlt.locale.veil')).toBe(true);
-    vi.advanceTimersByTime(700); // 走完安全网，由 afterEach 收尾
-  });
-
-  it('localeVeilConsume 豁免：case= 夹具 URL 与 reduced-motion 都只消费不挂遮罩', () => {
-    const data = seedSession();
-    win().location.href = 'file:///C:/app/pages/queue/index.html?case=queue-en&lang=en';
-    win().location.search = '?case=queue-en&lang=en';
-    data.set('ytvdlt.locale.veil', '1');
-    navRef.localeVeilConsume();
-    expect(data.has('ytvdlt.locale.veil')).toBe(false); // 标记仍被一次性消费
-    expect(veilInBody()).toBe(false);                   // 但夹具页面没有遮罩
-    doc().documentElement.setAttribute('data-motion', 'reduced');
-    try {
-      data.set('ytvdlt.locale.veil', '1');
-      navRef.localeVeilConsume();
-      expect(veilInBody()).toBe(false);
-    } finally {
-      doc().documentElement.removeAttribute('data-motion');
-    }
+    await loadUiModule('shell/app-nav.js', globals!);
+    navRef = win().YTVDLTNav;
+    expect(veilInBody()).toBe(false);                       // 无任何语言遮罩节点
+    expect(data.get('ytvdlt.locale.veil')).toBe('stale');   // 旧标记无人消费
+    expect(host().getAttribute('data-page-enter')).toBe('true'); // 与页面跳转同款进入动画
+    vi.advanceTimersByTime(320);
+    expect(host().getAttribute('data-page-enter')).toBeNull();
   });
 });
 
