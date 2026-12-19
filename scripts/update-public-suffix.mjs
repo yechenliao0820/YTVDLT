@@ -21,12 +21,29 @@
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, domainToASCII } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const OUT = join(ROOT, 'packages', 'core', 'src', 'net', 'public-suffix.json');
 const SOURCE_URL = 'https://publicsuffix.org/list/public_suffix_list.dat';
 const MAX_AGE_DAYS = 400;
+
+/** Add the punycode (`xn--`) form of every non-ASCII rule (D-364). */
+export function addAsciiVariants(rules) {
+  const add = (entries) => {
+    const out = new Set(entries);
+    for (const entry of entries) {
+      const ascii = domainToASCII(entry);
+      if (ascii !== '' && ascii !== entry) out.add(ascii);
+    }
+    return [...out].sort();
+  };
+  return {
+    suffixes: add(rules.suffixes),
+    wildcards: add(rules.wildcards),
+    exceptions: add(rules.exceptions),
+  };
+}
 
 /** Parse the official file into the three rule sets, keeping only what can matter. */
 export function extractRules(text) {
@@ -88,6 +105,19 @@ async function main() {
     if (!String(existing.$comment ?? '').includes('publicsuffix.org')) {
       problems.push('$comment does not name the upstream source');
     }
+    for (const key of ['suffixes', 'wildcards', 'exceptions']) {
+      if (!Array.isArray(existing[key])) continue;
+      const set = new Set(existing[key]);
+      for (const entry of existing[key]) {
+        if (/[^\x00-\x7f]/.test(entry)) {
+          const ascii = domainToASCII(entry);
+          if (ascii !== '' && !set.has(ascii)) {
+            problems.push(`${key} missing punycode variant ${ascii} for ${entry}`);
+            if (problems.length > 20) break;
+          }
+        }
+      }
+    }
     if (problems.length > 0) {
       for (const problem of problems) console.error(`[public-suffix] STALE: ${problem}`);
       process.exitCode = 1;
@@ -98,7 +128,7 @@ async function main() {
   }
 
   const text = await fetchList();
-  const rules = extractRules(text);
+  const rules = addAsciiVariants(extractRules(text));
   const payload = {
     $comment: [
       'GENERATED FILE — do not edit by hand. Regenerate with:',
@@ -106,7 +136,9 @@ async function main() {
       'Source: https://publicsuffix.org/list/public_suffix_list.dat (MPL-2.0).',
       'Only the rules that can matter are kept: multi-label exact rules plus the',
       'wildcard / exception sets. Single-label rules are covered by the existing',
-      'two-label floor in `domainAuthorizesHost`.',
+      'two-label floor in `domainAuthorizesHost`. D-364: each non-ASCII rule is',
+      'stored in both its Unicode form and its punycode (xn--) form, so ASCII /',
+      'punycode cookie domains cannot bypass the public-suffix floor.',
     ].join('\n'),
     source: SOURCE_URL,
     license: 'MPL-2.0',
