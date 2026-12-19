@@ -19,62 +19,41 @@ dialog on first launch.
 - Download engine: bundled `yt-dlp`, verified and replaceable at runtime
 - Maintainability: a one-way layering rule keeps all queue logic offline-testable
 
-## Latest release — 0.3.6
+## Latest release — 0.3.7
 
 | | |
 |---|---|
-| Released | 2026-12-13 |
-| Artifact | `YTVDLT.Setup.0.3.6.exe` — NSIS installer, Windows x64, 229,418,206 B |
-| SHA-256 | `fe714e7349a10f39e6d49ea587a0b58c65c5a50478d4323d96c61154a038773c` |
-| Tag / release baseline | `v0.3.6` |
-| Downloads | [Release 0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
+| Released | 2026-12-19 |
+| Artifact | `YTVDLT.Setup.0.3.7.exe` — NSIS installer, Windows x64, 229,436,742 B |
+| SHA-256 | `f9f732fe6a62cb476072edac2de8a3dd04e672ab24b1bb439daafe17134e4d29` |
+| Tag / release baseline | `v0.3.7` |
+| Downloads | [Release 0.3.7](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.7) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
 
-**What changed in 0.3.6** — the account system lands (D-338…D-353). 0.3.5 was
-released on 2026-12-09; four days of work later this release adds an authentication
-surface and a batch of correctness fixes, 78 files changed.
+**What changed in 0.3.7** — update reliability, a stable data directory, and two
+trust fixes (D-354…D-364).
 
-**Accounts & authentication — new.** *Settings → Accounts & authentication* manages
-your own site credentials two ways. **Manual import**: pick a Netscape `cookies.txt`
-you exported, choose which of its domains become the account, and the credentials are
-encrypted with the OS key store — the renderer never sees a path, a file name or a
-cookie value. **In-app sign-in**: Vimeo, Bilibili and YouTube are registered and
-usable; each gets an isolated Electron session and a hardened window with no preload
-bridge, and only the cookies of that site's declared origins are exported (identity
-providers such as `accounts.google.com` and third-party tracking cookies never leave
-the session). An account is resolved once, before a task is queued, and the pre-check,
-the format list, the subtitle and playlist previews and the download all use that same
-account — confirming a playlist preview after switching accounts is refused as a whole
-batch instead of downloading the list you saw with somebody else's credentials. Each
-task gets its own short-lived working copy of the cookies, deleted when the task ends.
-Public suffixes can never act as an account's authorized domain, and a missing,
-expired or undecryptable profile is an explicit error rather than a silent fall back.
+**Updates and installation.** The in-app updater now copies the installer outside
+the install directory and launches it only through the ACK/GO waiter; processes are
+matched by full executable path, so only this installation is touched. The waiter
+ACK budget is raised to 8 s for cold PowerShell starts, and the one-time upgrade
+guard for 0.3.5 / 0.3.6 stops first when an instance in another directory is still
+running, asking you to close every YTVDLT instance (including portable).
 
-**Progress and size.** While video and audio download separately the bar no longer
-jumps back to 0%: each stream is tracked on its own, the task percentage is
-byte-weighted rather than an average of percentages, and the card lists each stream's
-state. A finished merged download now reports the **measured size of the file you got**
-("Total 245.0 MB") instead of the last stream's bytes — the engine's expected-stream
-list turned out to be unreachable from its progress output, so the denominator is now
-summed from the streams' own completed byte counts. Transfer figures and product size
-stay two separate numbers.
+**Data directory and migration.** Installed builds keep user data in
+`%APPDATA%\YTVDLT` regardless of whether the install directory is writable; only
+portable builds use their own folder. Upgrading from 0.3.5 / 0.3.6 copies config,
+encrypted credentials, history, tasks, covers and logs out of the old install
+directory before it is uninstalled — staged, per-file SHA-256 verified, and aborted
+with both copies preserved on conflict. A manual install that changes the directory
+migrates from the previously registered location; interrupted auth vault/temp files
+are logged and ignored instead of blocking with error 14.
 
-**Three real-machine fixes** (the trigger for this release, D-351…D-353). Bilibili's
-QR sign-in no longer freezes on "confirm on your phone": the QR flow ends with a hop to
-the site's cross-domain relay, which was missing from the window's navigation
-allow-list, so the page was held one frame before the redirect. Closing the sign-in
-window no longer means abandoning the sign-in (only "cancel" clears that site's
-session), and a refused navigation now leaves a log line with the origin and path —
-never the query string. Every site row states its real status ("Not signed in" /
-"Signed in: <site>") instead of always offering the same "Sign in" button.
-
-**Appearance, settings, shutdown, errors.** Page switches no longer flash a white
-screen (the overlay is removed only when the page is ready, and pages get a small
-top-left zoom), and terminal progress bars are coloured by outcome — cancelled grey,
-failed red. The yt-dlp engine panel no longer sits on "checking…" forever. "Shut down
-when this queue finishes" now trusts the system's exit code, so it neither mistakes a
-spawned process for an accepted request nor aborts a shutdown you scheduled yourself.
-"Sign-in required", "this belongs to somebody else", "members-only" and "content
-unavailable" are four distinct reasons now.
+**Queue, UI, security.** Queue cards show "Audio stream · not started yet" while the
+video stream downloads; switching languages no longer flashes white (the cover is
+gone, the reload uses the 220 ms page-enter animation); and the public-suffix
+snapshot now stores punycode (`xn--`) variants alongside Unicode so IDN public
+suffixes can no longer authorize unrelated sibling sites. D-354 also brings
+electron-builder 26.18.1 / electron-updater 6.8.12.
 
 The installer is **not code-signed**; SmartScreen will warn once on first run.
 
@@ -434,7 +413,7 @@ Stated plainly rather than glossed over:
 
 Full list: [`docs/AI-MAINTENANCE.md`](docs/AI-MAINTENANCE.md) §10.
 
-## Release history — 0.2.2 → 0.3.6
+## Release history — 0.2.2 → 0.3.7
 
 Fourteen releases in thirty-one days. The trajectory moved from UI polish, through
 download-core correctness, to edge cases that only appear after a file has been
@@ -460,8 +439,9 @@ mode and queue persistence mean exactly what they claim.
 | **0.3.5** | **2026-12-09** | Settings and update experience plus two online-audit rounds: a Download-control panel (speed limit, simultaneous downloads, fragment concurrency, IPv4-only); the engine update became a real surface — visible check, one-click download, progress, cancel; the portable build no longer offers in-app engine updates and says why; command templates edit in place; "shut down when this queue finishes"; an upgrade, a repair install or a portable restart no longer reports "runtime incomplete" on every launch; in-app install no longer kills its own installer; a probe killed by the 30 s limit reports a network timeout instead of "unknown error"; switching fullscreen no longer blanks the page | D-319…D-336 | [v0.3.5](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.5) |
 
 | **0.3.6** | **2026-12-13** | The account system, plus a batch of correctness fixes (D-338…D-353, 78 files): a new Accounts & authentication surface (manual `cookies.txt` import with encrypted storage, in-app sign-in for Vimeo / Bilibili / YouTube in isolated sessions that export only the site's declared origins, one account bound through pre-check, previews and download, a per-task working cookie copy, public suffixes never authorized); byte-weighted multi-stream progress instead of a bar that jumps back to 0%, and a finished merged download reporting the measured product size; page switches that no longer flash white and outcome-coloured bars; the engine panel fixed so it reaches a terminal state; shutdown ownership decided by the system exit code; ownership errors separated from membership. Three real-machine fixes close it: Bilibili QR sign-in no longer freezes (the cross-domain hop was missing from the navigation allow-list), closing the sign-in window no longer abandons the sign-in, and each site row states its real sign-in status. README screenshots regenerated with a new accounts shot. | D-338…D-353 | [v0.3.6](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.6) |
+| **0.3.7** | **2026-12-19** | Update reliability and data safety (D-354…D-364, 58 files changed since 0.3.6): in-app installers are staged outside the install directory, armed by the ACK/GO waiter and handled by exact executable path (electron-builder 26.18.1 / electron-updater 6.8.12); a one-time guard stops 0.3.5/0.3.6 upgrades when another install directory runs YTVDLT, and the waiter ACK budget is 8 s; installed builds keep user data under `%APPDATA%\YTVDLT` and the installer migrates old install-directory config/credentials/history/tasks/covers/logs with staging, per-file SHA-256 and conflict abort — manual installs that change directory migrate from the registered old location, orphan auth vault files are logged and ignored; restored tasks relocate old work paths; queue cards announce a pending audio stream; language switching no longer flashes white; IDN public-suffix punycode variants close the D-349 cookie bypass. | D-354…D-364 | [v0.3.7](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.7) |
 
-0.3.6 is published, and everything landed through D-353 is in it. Details live in
+0.3.7 is published, and everything landed through D-364 is in it. Details live in
 [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## Engineering and verification

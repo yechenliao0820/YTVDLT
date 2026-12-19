@@ -222,3 +222,16 @@
 | 应用内一致性（D-358 阶段 C） | 新增 `apps/desktop/src/main/task-request-repair.ts`：恢复任务快照时保留 D-236 实时代理重注入，并把旧的 `<安装目录>/work/<taskId>` 临时目录重定位到当前 `<dataDir>/work`（用户配置的 temp 目录、`.ytvdlt-incomplete`、私有模式分别处理）；ConfigStore / HistoryStore / TaskStore / AuthService / CookieVault / 缩略图缓存 / 运行时状态与哈希缓存零格式改动 |
 | 打包后必须补的验证 | ① 检查最终 `dist-<ver>/YTVDLT.Setup.<ver>.exe` 安装器包含 `ytvdltMigrateUserData` 与内嵌 `migrate-user-data.ps1`、卸载器不含迁移调用、`customCheckAppRunning` 位于 `uninstallOldVersion` 前；② 用真实 0.3.5 / 0.3.6 安装版（数据在安装目录）走「检查更新/覆盖安装 → 旧程序退出 → 迁移 → 旧卸载器 → 新版启动」，核对主题/语言/下载路径/历史/任务快照/Profile/Vault 密文与迁移日志、标记；③ 全新 0.3.7 安装（无旧数据 no-op）、Portable 便携目录数据隔离与只读回退、Program Files 安装各走一遍；④ 制造一次冲突（目标已有不同 config）确认安装中止、双方数据保留、`report.txt` 可按指引处理；⑤ 打包记录（体积 / SHA-256 / asar 内验）按本节模板补写进 BUILD-HISTORY 并在 CHANGELOG 加行，release-notes 补本版双语条目 |
 | 未做 | 未打包、未真机验证、未发布、未开 PR、未改版本号（0.3.6 保持不变） |
+
+## 0.3.7 构建（2026-12-19）
+
+| 项 | 内容 |
+|---|---|
+| 版本 | 0.3.7（根 `package.json` 与 `apps/desktop/package.json` 同步；十进制进位） |
+| 提交 | `840defb`（提版 + `release-notes.js` 0.3.7 双语说明 + CHANGELOG；打包时工作树干净，含 D-354…D-364 全部代码） |
+| 命令 | `node scripts/build-desktop.mjs` → `ELECTRON_BUILDER_BINARIES_MIRROR=... CSC_IDENTITY_AUTO_DISCOVERY=false node node_modules/electron-builder/cli.js --config apps/desktop/electron-builder.yml --config.directories.buildResources=apps/desktop/build -c.extraMetadata.main=apps/desktop/dist/main/main.cjs --config.directories.output=dist-0.3.7 -c.electronDist=node_modules/electron/dist --win nsis`。**只打安装版**（铁律 9） |
+| 产物 | `dist-0.3.7/YTVDLT.Setup.0.3.7.exe` **229,436,742 B** `sha256:f9f732fe6a62cb476072edac2de8a3dd04e672ab24b1bb439daafe17134e4d29`；`YTVDLT.Setup.0.3.7.exe.blockmap` 240,884 B `sha256:52d9240e1d25f59978f66588bebde80bf5d6b68c55e2c1fd6a24ea3bd6d2ad40`；`latest.yml` 341 B `sha256:208bda10551990cf95d11ff49b407ad1d0c2d0d8b8de281e062e02d9f0a2adb0` |
+| latest.yml | `version: 0.3.7`；`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.7.exe`；`size` 229,436,742；`sha512` 与安装包实算 base64 一致；`releaseDate: 2026-12-19T03:15:28.761Z` |
+| 校验 | `check-release --only latest-yml --latest-yml dist-0.3.7/latest.yml` PASS；`check-release --only cleanup-whitelist` 3/3 PASS；`win-unpacked/YTVDLT.exe` FileVersion 0.3.7 / ProductVersion 0.3.7.0；`win-unpacked/resources/runtime/runtime-manifest.json` 与源码树 SHA-256 相同；`app.asar` 2,181,021 B 含 0.3.7 随包说明中英文正文与 D-364 `punycode` 文本；打包后根 `package.json` 未被留改（git status 干净） |
+| 发布 | 待发布（见下一节） |
+| 未做 | 未打便携版；**未做安装 / 升级 / 卸载真机验证**（D-355/D-356/D-358 的真机升级清单仍待业主在真机走查）；未发布前不得宣称升级不丢数据 |
