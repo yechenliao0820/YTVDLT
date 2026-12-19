@@ -19,7 +19,9 @@
 #   12 verification failure (size / SHA-256 / count mismatch)
 #   13 migration marker or commit failure
 #   14 invalid source data or unsafe path (reparse point / junction / missing
-#      key file / corrupt JSON)
+#      key file / corrupt JSON). D-362: orphaned auth vault / profiles tmp
+#      files left by an interrupted profile save (no auth\profiles.json) are
+#      ignored with a WARN log instead of aborting every retry.
 #   15 invalid arguments (relative path, overlapping source/target, ...)
 #
 # The script never deletes or modifies the source tree and never overwrites an
@@ -31,7 +33,7 @@
 # ASCII only on purpose: Windows PowerShell 5.1 reads BOM-less files as ANSI.
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.0.0'
+$ScriptVersion = '1.0.1'
 $MarkerName = 'user-data-migration.json'
 
 $script:LogPath = $null
@@ -412,7 +414,35 @@ function Invoke-Migration {
         Fail 14 'incomplete source data: config/ exists but config\config.json is missing'
     }
     if ($authEntries.Count -gt 0 -and -not $hasAuth) {
-        Fail 14 'incomplete source data: auth/ exists but auth\profiles.json is missing'
+        # D-362: profiles.json is written AFTER the vault ciphertext. A hard
+        # kill in between leaves only auth\vault\* (or an atomic-write tmp
+        # file) with no metadata, so those entries are unreachable and must
+        # not turn every retry into a permanent exit 14. Ignore ONLY those
+        # recognizable orphans (with a WARN); anything else under auth/ is
+        # still incomplete data.
+        $unexpectedAuth = New-Object System.Collections.ArrayList
+        foreach ($entry in $authEntries) {
+            $rel = $entry.rel.ToLowerInvariant()
+            $isVault = $rel.StartsWith('auth\vault\')
+            $isTmp = $rel.StartsWith('auth\profiles.json.') -and $rel.EndsWith('.tmp')
+            if (-not ($isVault -or $isTmp)) { [void]$unexpectedAuth.Add($entry) }
+        }
+        if ($unexpectedAuth.Count -gt 0) {
+            Fail 14 'incomplete source data: auth/ exists but auth\profiles.json is missing (unrecognized auth entries)'
+        }
+        Write-Log 'WARN' ("ignoring {0} orphan auth vault/temp entr{1} without auth\profiles.json (interrupted profile save)" -f `
+            $authEntries.Count, $(if ($authEntries.Count -eq 1) { 'y' } else { 'ies' }))
+        $remaining = New-Object System.Collections.ArrayList
+        foreach ($entry in $sourceEntries) {
+            if (-not $entry.rel.ToLowerInvariant().StartsWith('auth\')) { [void]$remaining.Add($entry) }
+        }
+        $sourceEntries = $remaining
+        $authEntries = @()
+        if ($configEntries.Count -eq 0) {
+            Write-Log 'INFO' 'nothing to migrate after ignoring orphan auth vault entries'
+            Write-Log 'INFO' 'exit=0 result=nothing-to-migrate'
+            return
+        }
     }
     foreach ($rel in @('config\config.json', 'config\history.json', 'config\tasks.json', 'auth\profiles.json',
             'updates\pending-update-cleanup.json', 'updates\pending-staged-install.json')) {

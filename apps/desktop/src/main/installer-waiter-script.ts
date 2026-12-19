@@ -36,7 +36,8 @@
  */
 
 export const WAITER_WAIT_TIMEOUT_MS = 30_000;
-export const WAITER_ACK_TIMEOUT_MS = 3_000;
+// D-362: 3 s was tight for a cold PowerShell 5.1 under AV scanning.
+export const WAITER_ACK_TIMEOUT_MS = 8_000;
 export const WAITER_ARM_GRACE_MS = 5_000;
 
 export interface WaiterLaunchContext {
@@ -266,18 +267,28 @@ export function buildWaiterScript(
 }
 
 /**
- * Probe expression used by the unit tests against the real PowerShell: exits
- * 0 when a process whose executable path equals `YTVDLT_TARGET_EXE` exists,
- * 1 when none, 2 when the probe itself fails (fail-closed, never "not found").
- * Same exact-path predicate (CIM, 32/64-bit safe) the NSIS macro and the
- * waiter use.
+ * D-363 · single-PID exact-path probe used by the real Windows tests: exits
+ * 0 when the process at `YTVDLT_TARGET_PID` has `ExecutablePath` equal to
+ * `YTVDLT_TARGET_EXE` (case-insensitive full path), 1 when that PID does not
+ * exist or its path differs, 2 when the input is invalid or the CIM query /
+ * path read fails (fail-closed: an unreadable query is never "no process").
+ * Querying one PID avoids a full `Win32_Process` enumeration (which timed out
+ * under a loaded CI runner); production `Get-AppState` still enumerates all
+ * processes so same-path Electron children are never missed.
  */
 export function buildExactProcessProbeScript(): string {
   return [
-    'try {',
-    '  if (@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -ieq $env:YTVDLT_TARGET_EXE) }).Count -gt 0) { exit 0 }',
-    '  exit 1',
-    '} catch { exit 2 }',
+    "$ErrorActionPreference = 'Stop'",
+    '$targetPid = 0',
+    'if (-not [int]::TryParse([string]$env:YTVDLT_TARGET_PID, [ref]$targetPid) -or $targetPid -le 0) { exit 2 }',
+    '$targetExe = [string]$env:YTVDLT_TARGET_EXE',
+    'if ([string]::IsNullOrWhiteSpace($targetExe)) { exit 2 }',
+    'try { $proc = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $targetPid) -ErrorAction Stop } catch { exit 2 }',
+    'if ($null -eq $proc) { exit 1 }',
+    '$actual = [string]$proc.ExecutablePath',
+    'if ([string]::IsNullOrWhiteSpace($actual)) { exit 2 }',
+    'if ([string]::Equals($actual, $targetExe, [StringComparison]::OrdinalIgnoreCase)) { exit 0 }',
+    'exit 1',
   ].join('\n');
 }
 

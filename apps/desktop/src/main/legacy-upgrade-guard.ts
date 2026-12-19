@@ -54,10 +54,11 @@ export type LegacyUpgradeVerdict =
   | { readonly kind: 'unknown'; readonly reason: string; readonly message: string };
 
 export const LEGACY_BLOCKED_MESSAGE = '检测到其他安装目录中仍有 YTVDLT 实例运行。'
-  + '当前版本的旧卸载程序可能影响这些实例。请先关闭其他实例，再重新执行应用内更新。';
+  + '当前版本的旧卸载程序可能影响这些实例。请先关闭所有 YTVDLT 实例（含便携版），再重新执行应用内更新或手动安装。';
 
 export const LEGACY_UNKNOWN_MESSAGE = '无法确认其他安装目录中是否仍有 YTVDLT 实例运行（进程查询失败）。'
-  + '当前版本的旧卸载程序可能影响这些实例。请先手动关闭其他 YTVDLT 实例后重试，或改用手动安装流程。';
+  + '当前版本的旧卸载程序可能影响这些实例。请先关闭所有 YTVDLT 实例（含便携版）后再重试或手动安装'
+  + '——手动安装不会自动检测其他实例，旧卸载程序仍可能结束它们。';
 
 /**
  * Version gate. An unparsable version is treated as "needs the guard":

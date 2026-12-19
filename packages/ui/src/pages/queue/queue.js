@@ -431,9 +431,6 @@
       statusRefreshDue = false;
     }
     return call('TASK_LIST', listPayload).then(function (result) {
-      // D-338: the first reply (real list or honest error state) is what lifts
-      // the language-switch cover; notifyReady is idempotent on later polls.
-      if (global.YTVDLTNav && typeof global.YTVDLTNav.notifyReady === 'function') global.YTVDLTNav.notifyReady();
       if (!result || result.ok === false) { live.error = true; render(); return; }
       var wasError = live.error;
       // D-141: the first reply must always repaint — with an empty queue the
@@ -851,14 +848,9 @@
     store('ytvdlt.locale', target);
     call('SETTINGS_SET', { language: target }).then(function () { /* best effort */ });
     var finalUrl = localeSwitchUrl(target);
-    // D-244: the reload stays D-141's by-design full page reload; the shared
-    // shell veil only softens its optics (marker + fade in -> reload -> fade
-    // out on boot). app-nav declines (returns false) for static preview /
-    // e2e fixture URLs / reduced motion — and the plain replace below is the
-    // unchanged fallback for every decline, including sandboxes where
-    // shell/app-nav.js is not loaded at all.
-    var nav = global.YTVDLTNav;
-    if (nav && typeof nav.localeReload === 'function' && nav.localeReload(finalUrl) === true) return;
+    // D-361: no language-switch cover (the D-244/D-338 veil was the white flash
+    // itself). Reload immediately; the booting page plays the page-enter
+    // animation, the same optics as a page hop.
     if (global.location && typeof global.location.replace === 'function') global.location.replace(finalUrl);
   }
 

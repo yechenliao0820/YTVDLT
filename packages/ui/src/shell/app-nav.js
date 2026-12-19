@@ -173,63 +173,15 @@
     return button;
   }
 
-  // ---------- D-244 / D-338: language-switch transition veil (live-only) ----
-  // Switching 中文/EN is a full page reload BY DESIGN (D-141: the reload is what
-  // keeps fixture data from flowing back into the live page), and that reload
-  // reads as a hard flash: old frame -> blank -> new frame in another language.
-  // This wraps the SAME reload in the D-217 optics: the clicking page writes a
-  // one-shot sessionStorage marker, fades a theme-coloured veil in (~150 ms),
-  // and only then navigates; the booting page consumes the marker (deleting it
-  // FIRST is what makes it one-shot), mounts the veil opaque from its first
-  // frame, and fades it away once the page has painted underneath. The reload
-  // semantics are untouched — only its optics change. Exemptions keep the
-  // frozen e2e baselines and reduced-motion users exactly where they are:
-  // `case=` fixture URLs never mount anything and reduced motion skips both the
-  // hold and the cover (instant reload / instant display).
-  //
-  // D-338: the boot half no longer reveals on a fixed 80 ms timer — that fired
-  // long before the queue's first real `TASK_LIST` reply, so the cover lifted
-  // onto an empty `data-state="loading"` shell and the cards then popped in.
-  // The page now calls `notifyReady()` when it has real content; a hard cap
-  // keeps a page that never answers from holding a blank window.
-  var LANG_VEIL_ID = 'ytvdlt-lang-veil';
-  var LANG_VEIL_KEY = 'ytvdlt.locale.veil';
-  var LANG_VEIL_FRAME_MS = 16;    // next-frame delay so the fade-in transition runs
-  var LANG_VEIL_HOLD_MS = 150;    // fade-in window before the reload lands
-  var LANG_VEIL_FADE_MS = 140;    // CSS fade duration (layout.css)
-  var LANG_VEIL_READY_CAP_MS = 700; // boot cover never outlives this, ready or not
-  var langVeilNode = null;
-
-  function langVeilDetach(veil) {
-    try {
-      if (typeof global.clearTimeout === 'function') {
-        if (veil.__inTimer !== null && veil.__inTimer !== undefined) global.clearTimeout(veil.__inTimer);
-        if (veil.__goTimer !== null && veil.__goTimer !== undefined) global.clearTimeout(veil.__goTimer);
-        if (veil.__cleanupTimer !== null && veil.__cleanupTimer !== undefined) global.clearTimeout(veil.__cleanupTimer);
-        if (veil.__capTimer !== null && veil.__capTimer !== undefined) global.clearTimeout(veil.__capTimer);
-        if (veil.__outTimer !== null && veil.__outTimer !== undefined) global.clearTimeout(veil.__outTimer);
-      }
-      // Detach via the mount point, not via parentNode: test-sandbox nodes may
-      // not carry a parent link (坑 32), and a real node is always a body child
-      // here. Removing twice throws in real DOM — caught below.
-      if (doc && typeof doc.body.removeChild === 'function') doc.body.removeChild(veil);
-    } catch (error) { /* best effort: already detached */ }
-    if (langVeilNode === veil) langVeilNode = null;
-  }
-
-  function langVeilMark() {
-    var store = viewStore();
-    if (store === null) return false;
-    try { store.setItem(LANG_VEIL_KEY, String(global.Date ? Date.now() : 1)); return true; }
-    catch (error) { return false; }
-  }
-
-  function langVeilForget() {
-    var store = viewStore();
-    if (store === null) return;
-    try { store.removeItem(LANG_VEIL_KEY); } catch (error) { /* best effort */ }
-  }
-
+  // ---------- D-361: language switch has NO cover (D-244/D-338 veil removed) --
+  // The reload remains D-141's by-design full page reload. The veil that used
+  // to wrap it (opaque `var(--bg)` layer, click-side fade-in + boot-side cover)
+  // WAS the white flash the owner kept seeing: in light theme it washed the
+  // whole page to near-white on click and again on boot until notifyReady, and
+  // D-323 already proved a cover costs more than the repaint it hides (the
+  // fullscreen veil was deleted for the same reason). The language reload now
+  // shares the page-hop optics: no cover, the old document stays visible until
+  // the new one paints, then `installPageEnter` plays the 220 ms fade/scale-in.
   /** D-141 fixture capture (`case=` URLs) never animates: baselines stay frozen. */
   function isFixtureUrl() {
     try {
@@ -242,9 +194,9 @@
   }
 
   /**
-   * theme.css kills transitions under `html[data-motion="reduced"]`; the hold
-   * would still lag the click there, so reduced motion skips the veil outright
-   * (the app attribute resolves `system` through the same media query).
+   * theme.css kills transitions under `html[data-motion="reduced"]`; reduced
+   * motion skips the page-enter animation outright (the app attribute resolves
+   * `system` through the same media query as the fallback below).
    */
   function motionReduced() {
     var root = doc && doc.documentElement && typeof doc.documentElement.getAttribute === 'function'
@@ -259,121 +211,6 @@
     return false;
   }
 
-  /**
-   * D-244: shared reload path behind both pages' `switchLocale`. Returns true
-   * when it took over the navigation (the caller must then NOT replace the
-   * location itself); false means "do the plain reload" — the unchanged
-   * behaviour for every decline: no bridge (static preview / e2e), fixture URL,
-   * reduced motion, storage unavailable, or a degenerate DOM.
-   */
-  function localeReload(url) {
-    var target = String(url || '');
-    if (target === '') return false;
-    if (bridge() === null) return false; // live-only, same gate as the fs veil
-    if (isFixtureUrl()) return false;    // no marker either: the reload is already exempt
-    if (motionReduced()) { langVeilForget(); return false; }
-    if (langVeilMark() === false) return false; // no marker -> no asymmetric half-veil
-    var veil = null;
-    try {
-      if (!doc || !doc.body || typeof doc.createElement !== 'function') return false;
-      if (typeof doc.body.appendChild !== 'function' || typeof doc.body.removeChild !== 'function') return false;
-      if (typeof global.setTimeout !== 'function') return false;
-      if (langVeilNode !== null) langVeilDetach(langVeilNode); // re-arm: one veil, fresh phase
-      veil = doc.createElement('div');
-      veil.id = LANG_VEIL_ID;
-      veil.className = 'ytv-lang-veil';
-      doc.body.appendChild(veil); // inserted transparent; the timer below fades it in
-      langVeilNode = veil;
-      veil.__inTimer = global.setTimeout(function () {
-        if (langVeilNode !== veil) return;
-        veil.setAttribute('data-active', 'true'); // CSS fades opacity 0 -> 1
-      }, LANG_VEIL_FRAME_MS);
-      veil.__goTimer = global.setTimeout(function () {
-        try {
-          if (global.location && typeof global.location.replace === 'function') {
-            global.location.replace(target);
-          } else if (global.location) {
-            global.location.href = target;
-          }
-        } catch (error) { /* navigation refused: the safety net below recovers */ }
-      }, LANG_VEIL_HOLD_MS);
-      // Safety net: a landed reload destroys this document, so a live veil past
-      // the hold window means the navigation never happened (refused URL,
-      // blocked navigation, test harness): fade the veil away and void the
-      // marker so a later page hop cannot inherit it.
-      veil.__cleanupTimer = global.setTimeout(function () {
-        langVeilForget();
-        if (langVeilNode !== veil) return;
-        veil.setAttribute('data-active', 'false'); // CSS fades opacity 1 -> 0
-        if (typeof global.setTimeout !== 'function') { langVeilDetach(veil); return; }
-        veil.__outTimer = global.setTimeout(function () { langVeilDetach(veil); },
-          LANG_VEIL_FADE_MS + 80);
-      }, LANG_VEIL_HOLD_MS + LANG_VEIL_FADE_MS + 120);
-      return true;
-    } catch (error) {
-      langVeilForget();
-      if (veil !== null) langVeilDetach(veil);
-      return false; // caller falls through to the plain replace
-    }
-  }
-
-  /**
-   * D-338: the booting page calls this ONCE it has real content (queue: first
-   * rendered `TASK_LIST` reply; settings: persisted snapshot repainted), so the
-   * cover lifts onto a finished page instead of an empty `data-state="loading"`
-   * shell. Idempotent, and it only ever lifts a BOOT cover (`__boot`) — the
-   * outgoing cover of a click must survive a poll reply that lands mid-hold.
-   */
-  function notifyReady() {
-    var veil = langVeilNode;
-    if (veil === null || veil.__boot !== true || veil.__revealed === true) return false;
-    veil.__revealed = true;
-    if (typeof global.clearTimeout === 'function' && veil.__capTimer !== null && veil.__capTimer !== undefined) {
-      global.clearTimeout(veil.__capTimer);
-    }
-    veil.setAttribute('data-active', 'false'); // CSS fades the cover away
-    if (typeof global.setTimeout !== 'function') { langVeilDetach(veil); return true; }
-    veil.__outTimer = global.setTimeout(function () { langVeilDetach(veil); },
-      LANG_VEIL_FADE_MS + 80);
-    return true;
-  }
-
-  /**
-   * D-244: boot-side half, run once at script evaluation (end of body, before
-   * DOMContentLoaded) — as early as a classic script can get, so the opaque
-   * cover beats the first paint. Consumes the one-shot marker left by the
-   * previous page's switchLocale: delete FIRST, then decide.
-   */
-  function localeVeilConsume() {
-    var store = viewStore();
-    if (store === null) return;
-    var raw = null;
-    try { raw = store.getItem(LANG_VEIL_KEY); } catch (error) { return; }
-    if (raw === null || raw === undefined || raw === '') return;
-    langVeilForget(); // consume FIRST: one-shot, whatever happens below
-    if (isFixtureUrl()) return;  // e2e fixture capture: baselines stay frozen
-    if (motionReduced()) return; // reduced motion: instant display, no cover
-    try {
-      if (!doc || !doc.body || typeof doc.createElement !== 'function') return;
-      if (typeof doc.body.appendChild !== 'function' || typeof doc.body.removeChild !== 'function') return;
-      if (typeof global.setTimeout !== 'function') return;
-      if (langVeilNode !== null) langVeilDetach(langVeilNode);
-      var veil = doc.createElement('div');
-      veil.id = LANG_VEIL_ID;
-      veil.className = 'ytv-lang-veil';
-      veil.setAttribute('data-active', 'true'); // opaque from the first frame (no fade-in)
-      veil.__boot = true; // only a boot cover may be lifted by notifyReady()
-      doc.body.appendChild(veil);
-      langVeilNode = veil;
-      // D-338: the page owns the reveal (`notifyReady`); the cap is the safety
-      // net for a page that never answers, so a hung reply cannot hold a blank
-      // window forever.
-      veil.__capTimer = global.setTimeout(function () {
-        if (langVeilNode === veil) notifyReady();
-      }, LANG_VEIL_READY_CAP_MS);
-    } catch (error) { /* best effort */ }
-  }
-  localeVeilConsume();
 
   // ---------- D-338: page-enter transition (live-only) -----------------------
   // A page hop (queue <-> settings, menu jump) used to be a hard cut. The host
@@ -387,7 +224,6 @@
   function installPageEnter(host) {
     if (host === null || host === undefined || typeof host.setAttribute !== 'function') return false;
     if (bridge() === null || isFixtureUrl() || motionReduced()) return false;
-    if (langVeilNode !== null) return false; // the language switch owns this transition
     try {
       host.setAttribute(PAGE_ENTER_ATTR, 'true');
       if (typeof global.setTimeout !== 'function') return true;
@@ -491,11 +327,6 @@
     bindFullscreenButton: bindFullscreenButton,
     toggleFullscreen: toggleFullscreen,
     setFullscreenState: setFullscreenState,
-    // D-244: language-switch reload veil (both pages' switchLocale delegate).
-    localeReload: localeReload,
-    localeVeilConsume: localeVeilConsume,
-    // D-338: the page lifts the boot-side cover once it has real content.
-    notifyReady: notifyReady,
     state: state
   };
   // Short alias used by the main process's executeJavaScript push.
