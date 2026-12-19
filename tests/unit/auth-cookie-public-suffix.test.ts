@@ -19,7 +19,7 @@ import type {
 } from '@ytvdlt/shared';
 import { isPublicSuffix, PUBLIC_SUFFIX_SNAPSHOT } from '@ytvdlt/core';
 import { createInMemoryPorts } from './helpers/in-memory-ports.js';
-import { cookieAppliesToHost, filterBySite } from '../../apps/desktop/src/main/auth/cookie-parse.js';
+import { cookieAppliesToHost, domainAuthorizesHost, filterBySite } from '../../apps/desktop/src/main/auth/cookie-parse.js';
 import { createCookieResolver } from '../../apps/desktop/src/main/auth/cookie-resolver.js';
 import {
   createCookieTaskLease, type AuthWorkIo, type ProfileCookiesResult,
@@ -90,6 +90,14 @@ describe('D-349 · 公共后缀判定（vendored PSL 快照）', () => {
     expect(isPublicSuffix('')).toBe(false);
   });
 
+  it('D-364: punycode (xn--) spellings of IDN suffixes hit the same floor', () => {
+    // PSL stores Unicode (`公司.cn`) while cookie domains arrive ASCII/punycode.
+    expect(isPublicSuffix('公司.cn')).toBe(true);
+    expect(isPublicSuffix('xn--55qx5d.cn')).toBe(true);
+    expect(isPublicSuffix('XN--55QX5D.CN.')).toBe(true);
+    expect(isPublicSuffix('other.xn--55qx5d.cn')).toBe(false);
+  });
+
   it('publishes its provenance so the snapshot cannot become an anonymous blob', () => {
     expect(PUBLIC_SUFFIX_SNAPSHOT.source).toContain('publicsuffix.org');
     expect(PUBLIC_SUFFIX_SNAPSHOT.license).toBe('MPL-2.0');
@@ -111,6 +119,15 @@ describe('D-349 · 公共后缀在三个边界上都不授权', () => {
 
     const ioCookie = cookie('github.io', 'PAGES');
     expect(cookieAppliesToHost(ioCookie, 'someone.github.io')).toBe(false);
+  });
+
+  it('D-364: a punycode IDN public suffix never authorizes unrelated sibling sites', () => {
+    const idnCookie = cookie('xn--55qx5d.cn', 'TRACKER');
+    expect(cookieAppliesToHost(idnCookie, 'other.xn--55qx5d.cn')).toBe(false);
+    expect(cookieAppliesToHost(idnCookie, 'xn--55qx5d.cn')).toBe(false);
+    expect(domainAuthorizesHost('xn--55qx5d.cn', 'other.xn--55qx5d.cn')).toBe(false);
+    // Unicode spelling stays rejected too.
+    expect(cookieAppliesToHost(cookie('公司.cn', 'TRACKER'), 'other.公司.cn')).toBe(false);
   });
 
   it('the working-copy filter drops it in both directions', () => {
