@@ -233,5 +233,18 @@
 | 产物 | `dist-0.3.7/YTVDLT.Setup.0.3.7.exe` **229,436,742 B** `sha256:f9f732fe6a62cb476072edac2de8a3dd04e672ab24b1bb439daafe17134e4d29`；`YTVDLT.Setup.0.3.7.exe.blockmap` 240,884 B `sha256:52d9240e1d25f59978f66588bebde80bf5d6b68c55e2c1fd6a24ea3bd6d2ad40`；`latest.yml` 341 B `sha256:208bda10551990cf95d11ff49b407ad1d0c2d0d8b8de281e062e02d9f0a2adb0` |
 | latest.yml | `version: 0.3.7`；`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.7.exe`；`size` 229,436,742；`sha512` 与安装包实算 base64 一致；`releaseDate: 2026-12-19T03:15:28.761Z` |
 | 校验 | `check-release --only latest-yml --latest-yml dist-0.3.7/latest.yml` PASS；`check-release --only cleanup-whitelist` 3/3 PASS；`win-unpacked/YTVDLT.exe` FileVersion 0.3.7 / ProductVersion 0.3.7.0；`win-unpacked/resources/runtime/runtime-manifest.json` 与源码树 SHA-256 相同；`app.asar` 2,181,021 B 含 0.3.7 随包说明中英文正文与 D-364 `punycode` 文本；打包后根 `package.json` 未被留改（git status 干净） |
-| 发布 | 待发布（见下一节） |
+| 发布 | **已发布**（见下一节） |
 | 未做 | 未打便携版；**未做安装 / 升级 / 卸载真机验证**（D-355/D-356/D-358 的真机升级清单仍待业主在真机走查）；未发布前不得宣称升级不丢数据 |
+
+## 0.3.7 发布（2026-12-19）
+
+| 项 | 值 |
+|---|---|
+| Release | **v0.3.7**，id `488737556`，`published_at` 2026-12-19T03:25:51Z，<https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.7> |
+| 指向的提交 | `49a0454298ea1b770e920bb889aac397e3c093a0`（提版 + 构建记录提交，发布时 `dev` HEAD；PR #42 保持 open，等待业主合并） |
+| 资产 | `latest.yml` 341 B `sha256:208bda10551990cf95d11ff49b407ad1d0c2d0d8b8de281e062e02d9f0a2adb0`；`YTVDLT.Setup.0.3.7.exe.blockmap` 240,884 B `sha256:52d9240e1d25f59978f66588bebde80bf5d6b68c55e2c1fd6a24ea3bd6d2ad40`；`YTVDLT.Setup.0.3.7.exe` 229,436,742 B `sha256:f9f732fe6a62cb476072edac2de8a3dd04e672ab24b1bb439daafe17134e4d29`。三个资产的 GitHub `digest` 均非空，且与本机实算逐字符一致 |
+| 说明语言 | 英文（铁律 14）：Updates and installation / Data directory and migration / Queue, UI and security / Verification / Assets |
+| latest.yml 回读 | 从 Release 下载 `latest.yml` 与本地逐字节相同（341 B，`208bda10…adb0`） |
+| 发布后校验 | ① `releases/latest` 返回 `v0.3.7`、`draft=false`、`name=YTVDLT 0.3.7`；② 三个资产 `digest` 与本地 `sha256sum` 逐字符相同；③ 远端 tag ref `refs/tags/v0.3.7` → `49a0454298ea1b770e920bb889aac397e3c093a0` == 发布时 `dev` HEAD（本机 `git fetch --tags` 遇到 schannel 瞬态握手失败，改用 GitHub API `git/ref/tags/v0.3.7` 校验）；④ PR #42 CI（run `50436666180`）success：222 files / 3981 passed / 3 skipped，覆盖率 93.28 / 86.84 / 94.18 / 93.28 |
+| 上传方式 | §11 固定路径：`git credential fill` → `POST /releases`（**先 draft**）→ `uploads.github.com` 依次传 `latest.yml` → `blockmap` → `exe` → `PATCH {tag_name,target_commitish,draft:false}` |
+| 未做 | **未做安装 / 升级 / 卸载真机验证**（0.3.5/0.3.6 数据迁移与旧卸载器链路仍待业主真机走查）；未打便携版（铁律 9）；PR #42 未合并；发布后仅追加本文档与 README 数字提交，未移动 tag |
