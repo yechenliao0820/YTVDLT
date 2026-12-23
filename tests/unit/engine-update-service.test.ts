@@ -13,7 +13,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   EngineUpdateService, PORTABLE_ENGINE_UPDATE_MESSAGE, createEngineUpdateService,
 } from '../../apps/desktop/src/main/engine-update-service.js';
@@ -51,6 +51,8 @@ interface Setup {
   readonly control: { persistThrows: boolean };
   readonly sums: string;
   readonly downloadCalls: number;
+  readonly targetPath: string | undefined;
+  readonly mkdirCalls: string[];
 }
 
 function setup(options: {
@@ -64,6 +66,8 @@ function setup(options: {
   brokenStatePath?: boolean;
   /** D-334: 让 persistLatest 抛错；用 `control` 在换件前再打开，check() 也要用它。 */
   persistThrows?: boolean;
+  /** D-366: derive a separate override target path from the temp dataDir. */
+  resolveTargetPath?: (dataDir: string) => string;
 } = {}): Setup {
   const { ports, state } = createInMemoryPorts();
   state.files.set(ENGINE, OLD);
@@ -72,6 +76,8 @@ function setup(options: {
   });
 
   const dataDir = tempDir();
+  const targetPath = options.resolveTargetPath === undefined ? undefined : options.resolveTargetPath(dataDir);
+  const mkdirCalls: string[] = [];
   const persisted: string[] = [];
   const warns: string[] = [];
   const control = { persistThrows: options.persistThrows === true };
@@ -87,6 +93,7 @@ function setup(options: {
       error: async () => undefined,
     } as any,
     enginePath: ENGINE,
+    ...(targetPath === undefined ? {} : { targetPath }),
     statePath: options.brokenStatePath === true
       ? join(dataDir, 'missing-dir', 'runtime-state.json')
       : join(dataDir, 'runtime-state.json'),
@@ -116,6 +123,7 @@ function setup(options: {
       },
       async stat() { return { size: Buffer.byteLength(NEW, 'utf8'), mtimeMs: 1_000 }; },
       async remove() { await Promise.resolve(); },
+      async mkdir(dir: string) { mkdirCalls.push(dir); },
     },
     download: async (request: any) => {
       downloadCalls += 1;
@@ -126,7 +134,7 @@ function setup(options: {
   });
 
   return {
-    service, state, dataDir, persisted, warns, sums, control,
+    service, state, dataDir, persisted, warns, sums, control, targetPath, mkdirCalls,
     get downloadCalls() { return downloadCalls; },
   } as Setup;
 }
@@ -414,5 +422,40 @@ describe('D-321 · factory + real staging file', () => {
     const result = await service.download();
     expect(result.ok).toBe(true);
     expect(existsSync(`${enginePath}.download`)).toBe(false);
+  });
+});
+
+describe('D-366 · engine update writes the runtime override, never the bundle', () => {
+  it('mkdirs the override dir, swaps there, leaves the bundle intact, records state + hash cache for the override', async () => {
+    const s = setup({ resolveTargetPath: (dir) => join(dir, 'runtime-overrides', 'yt-dlp.exe') });
+    const target = s.targetPath ?? '';
+    expect(target).not.toBe('');
+    const cachePath = join(s.dataDir, 'runtime-hash-cache.json');
+    writeFileSync(cachePath, JSON.stringify({ schemaVersion: 1, entries: {} }), 'utf8');
+
+    await s.service.check();
+    const result = await s.service.download();
+
+    expect(result.ok).toBe(true);
+    expect(result.state.phase).toBe('done');
+    expect(result.state.installedVersion).toBe(NEW_VERSION);
+    expect(Buffer.from(s.state.bytes.get(target) ?? []).toString('utf8')).toBe(NEW);
+    expect(engineContent(s)).toBe(OLD); // bundled engine untouched
+    expect(s.mkdirCalls).toContain(dirname(target));
+    expect(existsSync(`${target}.download`)).toBe(false);
+    expect(s.state.bytes.has(`${target}.bak`)).toBe(false);
+
+    const recorded = JSON.parse(readFileSync(join(s.dataDir, 'runtime-state.json'), 'utf8'));
+    expect(recorded.entries['yt-dlp.exe'].sha256).toBe(sha256Of(NEW));
+    expect(recorded.entries['yt-dlp.exe'].sizeBytes).toBe(Buffer.byteLength(NEW, 'utf8'));
+    expect(recorded.entries['yt-dlp.exe'].version).toBe(NEW_VERSION);
+
+    const cache = JSON.parse(readFileSync(cachePath, 'utf8')) as { entries: Record<string, unknown> };
+    const key = target.replace(/[\\/]+/g, '/').toLowerCase();
+    expect(cache.entries[key]).toEqual({
+      sizeBytes: Buffer.byteLength(NEW, 'utf8'),
+      mtimeMs: 1_000,
+      sha256: sha256Of(NEW),
+    });
   });
 });

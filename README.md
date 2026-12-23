@@ -454,8 +454,8 @@ state of the repository (per-release numbers live in
 | Gate | Result |
 |---|---|
 | `pnpm typecheck` | 5/5 workspace packages successful (per-package `tsc --noEmit`) |
-| Unit / contract / integration tests | **3,854 passed, 6 skipped (capability-gated), 0 failed across 219 files** |
-| Coverage | statements 93.21% / branches 86.71% / functions 94.15% / lines 93.21% (floor 70, not raised; the zero-dependency UI itself is covered too) |
+| Unit / contract / integration tests | **3,981 passed, 3 skipped (capability-gated), 0 failed across 222 files** |
+| Coverage | statements 93.28% / branches 86.84% / functions 94.18% / lines 93.28% (floor 70, not raised; the zero-dependency UI itself is covered too) |
 | Screenshot E2E | 31/31 cases + 5/5 deliberate negative checks; screenshot baselines untouched by the recent audit-repair rounds |
 | `check-layering` / `frozen-gate` / `request.ts` freeze | 0 violations / passed / byte-identical |
 | CI | GitHub Actions (`ci.yml`, `windows-latest`) runs typecheck, the full suite with coverage, layering and the frozen-file gate on every push to `main` and every PR; branch protection requires it to pass before merge, and all actions are pinned to commit SHAs |

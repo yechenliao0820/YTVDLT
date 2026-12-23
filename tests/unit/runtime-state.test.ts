@@ -354,3 +354,29 @@ describe('D-319 · wired into checkRuntime()', () => {
     expect(report.items[0]?.status).toBe('HASH_MISMATCH');
   });
 });
+
+describe('D-366 · D-332 arbitration requires a strictly newer state version', () => {
+  it('equal/older/unparsable state versions never override the bundled manifest', async () => {
+    for (const version of ['2026.10.26', '2026.9.30', 'nightly', '']) {
+      const base = manifest();
+      const applied = await arbitrateRuntimeState(
+        base,
+        stateWith('yt-dlp.exe', entry(UPDATED, version)),
+        async () => false,
+      );
+      expect(applied).toBe(base);
+      expect(applied.items[0]?.version).toBe('2026.10.26');
+      expect(applied.items[0]?.sha256).toBe(sha256Of(BUNDLED));
+    }
+  });
+
+  it('a strictly newer state version still wins when the bundled file does not match', async () => {
+    const applied = await arbitrateRuntimeState(
+      manifest(),
+      stateWith('yt-dlp.exe', entry(UPDATED, '2026.11.23')),
+      async () => false,
+    );
+    expect(applied.items[0]?.version).toBe('2026.11.23');
+    expect(applied.items[0]?.sha256).toBe(sha256Of(UPDATED));
+  });
+});

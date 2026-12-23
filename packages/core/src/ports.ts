@@ -71,10 +71,17 @@ export interface IRuntimeResolver {
   check(): Promise<RuntimeCheckReport>;
 }
 
+/** D-366: per-item absolute path overrides (used only for the verified override layer). */
+export interface RuntimeCheckOptions {
+  /** Manifest-relative path → absolute path that must be checked/probed instead. */
+  readonly filePaths?: Readonly<Record<string, string>>;
+}
+
 /** Factory signature shared by check-runtime.mjs and the Electron assembly layer. */
 export type CheckRuntime = (
   ports: CorePorts,
   manifestOrPath: string | RuntimeManifest,
+  options?: RuntimeCheckOptions,
 ) => Promise<RuntimeCheckReport>;
 
 // ---------------------------------------------------------------------------

@@ -33,6 +33,12 @@ export interface SelfUpdaterDeps {
   readonly intakeGate: QueueIntakeGate | null;
   /** Absolute path of the installed binary (yt-dlp.exe, aria2c.exe, …). */
   readonly enginePath: string;
+  /**
+   * D-366: where the verified replacement and its `.bak` are written. Defaults
+   * to `enginePath`; the app passes `<dataDir>/runtime-overrides/yt-dlp.exe`
+   * while `enginePath` remains the effective engine used for probes/checks.
+   */
+  readonly targetPath?: string;
   readonly channel: UpdateChannel;
   /**
    * D-67: which file to look up in `SHA2-256SUMS`. Defaults to `yt-dlp.exe`
@@ -45,6 +51,14 @@ export interface SelfUpdaterDeps {
 
 /** `SHA2-256SUMS` line: `<64 hex>  [*]<file>`. */
 const CHECKSUM_LINE = /^([a-fA-F0-9]{64})\s+\*?(.+?)\s*$/;
+
+/** Directory component of an absolute path (engine package: no node:path). */
+function directoryOf(filePath: string): string {
+  const index = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+  if (index <= 0) return '';
+  const dir = filePath.slice(0, index);
+  return /^[A-Za-z]:$/.test(dir) ? `${dir}\\` : dir;
+}
 
 /** D-171: how long a component swap waits for running downloads to finish. */
 export const QUEUE_IDLE_TIMEOUT_MS = 60_000;
@@ -101,7 +115,8 @@ export class SelfUpdater {
     };
   }
 
-  private async installedVersion(): Promise<string> {
+  /** D-366: effective engine used for installed-version / up-to-date probes. */
+  private async installedVersion(path: string = this.deps.enginePath): Promise<string> {
     // D-245: the engine's own `--version` probe must not inherit default
     // config/plugin loading either (a broken user config must not break the
     // version read or, worse, execute config-side effects). aria2c does NOT
@@ -111,7 +126,7 @@ export class SelfUpdater {
       ? [...CONFIG_ISOLATION_FLAGS, '--version']
       : ['--version'];
     try {
-      const run = await this.deps.ports.process.spawn(this.deps.enginePath, versionArgv, {
+      const run = await this.deps.ports.process.spawn(path, versionArgv, {
         shell: false,
         windowsHide: true,
         timeoutMs: 15_000,
@@ -122,9 +137,14 @@ export class SelfUpdater {
     }
   }
 
-  /** Restore `<enginePath>.bak` over the target; returns true when it worked. */
+  private targetPath(): string {
+    return this.deps.targetPath ?? this.deps.enginePath;
+  }
+
+  /** Restore `<targetPath>.bak` over the target; returns true when it worked. */
   private async rollback(): Promise<boolean> {
-    const { ports, enginePath, logger } = this.deps;
+    const { ports, logger } = this.deps;
+    const enginePath = this.targetPath();
     try {
       if (!(await ports.fs.exists(`${enginePath}.bak`))) return false;
       await ports.fs.rename(`${enginePath}.bak`, enginePath);
@@ -149,6 +169,7 @@ export class SelfUpdater {
 
   async update(): Promise<UpdateResult> {
     const { ports, logger, source, intakeGate, enginePath, channel } = this.deps;
+    const targetPath = this.targetPath();
     const fromVersion = await this.installedVersion();
 
     // 1) Checksum manifest — the only trusted source of truth.
@@ -236,13 +257,16 @@ export class SelfUpdater {
       return this.result(fromVersion, fromVersion, false, 'queue-busy');
     }
     try {
-      if (await ports.fs.exists(enginePath)) {
-        await ports.fs.writeBytesAtomic(`${enginePath}.bak`, await ports.fs.readBytes(enginePath));
+      // D-366: the override directory may not exist yet on first update.
+      const targetDir = directoryOf(targetPath);
+      if (targetDir !== '') await ports.fs.mkdir(targetDir);
+      if (await ports.fs.exists(targetPath)) {
+        await ports.fs.writeBytesAtomic(`${targetPath}.bak`, await ports.fs.readBytes(targetPath));
       }
-      await ports.fs.writeBytesAtomic(`${enginePath}.new`, bytes);
-      await ports.fs.rename(`${enginePath}.new`, enginePath);
+      await ports.fs.writeBytesAtomic(`${targetPath}.new`, bytes);
+      await ports.fs.rename(`${targetPath}.new`, targetPath);
 
-      const swapped = (await ports.hash.sha256File(enginePath)).toLowerCase();
+      const swapped = (await ports.hash.sha256File(targetPath)).toLowerCase();
       if (swapped !== entry.sha256) {
         await logger.error('self-update', 'post-swap checksum mismatch; rolling back', {
           expected: entry.sha256,
@@ -259,14 +283,14 @@ export class SelfUpdater {
       // roll back a verified-good binary and misreport `swap-failed`. Keep the
       // `.bak` for manual cleanup and continue on the success path.
       try {
-        await ports.fs.unlink(`${enginePath}.bak`);
+        await ports.fs.unlink(`${targetPath}.bak`);
       } catch (cleanupError) {
         await logger.warn('self-update', 'update succeeded but .bak cleanup failed; backup kept', {
-          enginePath,
+          enginePath: targetPath,
           detail: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
         });
       }
-      const toVersion = await this.installedVersion();
+      const toVersion = await this.installedVersion(targetPath);
       await logger.info('self-update', 'component updated', {
         component: this.label(), fromVersion, toVersion, channel,
       });

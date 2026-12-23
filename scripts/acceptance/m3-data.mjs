@@ -302,6 +302,8 @@ export const M3_TEST_FILE_MAP = {
   'auth-provider-sites.test.ts': ['A-D348'],
   // D-349 · 公共后缀边界、播放列表票据账号、取消登录清理。
   'auth-cookie-public-suffix.test.ts': ['A-D349'],
+  // D-366 · 运行时覆盖分层 + 0.3.7 存量引擎 carry-over。
+  'runtime-overrides.test.ts': ['A-D366'],
 };
 
 /** Honest, separately-listed deviations (never reported as PASS assertions). */

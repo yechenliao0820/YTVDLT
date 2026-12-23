@@ -109,6 +109,38 @@ function sha256(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
+function sha256Buffer(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** D-366: 0.3.7 left an in-app updated engine in <install>\resources\runtime. */
+function seedLegacyEngine(
+  source: string,
+  options: { bytes?: Buffer; sha256?: string; sizeBytes?: number; version?: string; omitRuntime?: boolean; corruptState?: boolean } = {},
+): { bytes: Buffer; sha256: string } {
+  const bytes = options.bytes ?? Buffer.concat([Buffer.from([0x4d, 0x5a]), Buffer.from('legacy-engine-2026.11.23', 'utf8')]);
+  const digest = options.sha256 ?? sha256Buffer(bytes);
+  if (options.omitRuntime !== true) put(source, 'resources/runtime/yt-dlp.exe', bytes);
+  if (options.corruptState === true) {
+    put(source, 'runtime-state.json', '{ broken state\n');
+  } else {
+    const state = {
+      schemaVersion: 1,
+      entries: {
+        'yt-dlp.exe': {
+          sha256: digest,
+          sizeBytes: options.sizeBytes ?? bytes.length,
+          version: options.version ?? '2026.11.23',
+          source: 'component-update',
+          updatedAt: '2026-12-19T00:00:00.000Z',
+        },
+      },
+    };
+    put(source, 'runtime-state.json', `${JSON.stringify(state, null, 2)}\n`);
+  }
+  return { bytes, sha256: digest };
+}
+
 function snapshot(root: string): Record<string, string> {
   const result: Record<string, string> = {};
   if (!existsSync(root)) return result;
@@ -504,5 +536,141 @@ windowsOnly('D-358 · migrate-user-data.ps1', () => {
     expect(res.status).toBe(0);
     expect(existsSync(fx.target)).toBe(false);
     expect(readLog(fx)).toContain('nothing to migrate');
+  });
+});
+
+windowsOnly('D-366 · 0.3.7 legacy engine carry-over into runtime-overrides', () => {
+  it('copies a verified old runtime yt-dlp.exe to target runtime-overrides and leaves the source untouched', () => {
+    const fx = makeFixture();
+    seedSource(fx.source);
+    const engine = seedLegacyEngine(fx.source);
+    const sourceBefore = snapshot(fx.source);
+
+    const res = runMigration(fx);
+    expect(res.status).toBe(0);
+    const targetOverride = join(fx.target, 'runtime-overrides', 'yt-dlp.exe');
+    expect(readFileSync(targetOverride).equals(engine.bytes)).toBe(true);
+    expect(sha256(targetOverride)).toBe(engine.sha256);
+    expect(snapshot(fx.source)).toEqual(sourceBefore);
+    expect(JSON.parse(readFileSync(join(fx.target, 'runtime-state.json'), 'utf8'))
+      .entries['yt-dlp.exe'].sha256).toBe(engine.sha256);
+    expect(readLog(fx)).toContain('engine carry-over copied');
+
+    // Idempotent re-run: identical override is accepted, nothing rewritten.
+    const afterFirst = snapshot(fx.target);
+    const rerun = runMigration(fx);
+    expect(rerun.status).toBe(0);
+    expect(snapshot(fx.target)).toEqual(afterFirst);
+    expect(readLog(fx)).toContain('already present');
+  });
+
+  it('warns and skips on a size/SHA mismatch without aborting migration', () => {
+    for (const variant of [
+      { sha256: 'a'.repeat(64) },
+      { sizeBytes: 7 },
+    ]) {
+      const fx = makeFixture();
+      seedSource(fx.source);
+      seedLegacyEngine(fx.source, variant);
+      const res = runMigration(fx);
+      expect(res.status).toBe(0);
+      expect(existsSync(join(fx.target, 'runtime-overrides', 'yt-dlp.exe'))).toBe(false);
+      expect(existsSync(join(fx.target, 'config/config.json'))).toBe(true);
+      const log = readLog(fx);
+      expect(log).toContain('WARN');
+      expect(log).toContain('engine carry-over skipped');
+    }
+  });
+
+  it('warns and skips when the old runtime file or runtime-state is missing/corrupt', () => {
+    for (const variant of [
+      { omitRuntime: true },
+      { corruptState: true },
+    ]) {
+      const fx = makeFixture();
+      seedSource(fx.source);
+      seedLegacyEngine(fx.source, variant);
+      const res = runMigration(fx);
+      expect(res.status).toBe(0);
+      expect(existsSync(join(fx.target, 'runtime-overrides', 'yt-dlp.exe'))).toBe(false);
+      expect(existsSync(join(fx.target, 'config/config.json'))).toBe(true);
+      expect(readLog(fx)).toContain('engine carry-over skipped');
+    }
+  });
+
+  it('carries the engine even when the source has no config/auth user data', () => {
+    const fx = makeFixture();
+    const engine = seedLegacyEngine(fx.source);
+    const res = runMigration(fx);
+    expect(res.status).toBe(0);
+    expect(readFileSync(join(fx.target, 'runtime-overrides', 'yt-dlp.exe')).equals(engine.bytes)).toBe(true);
+    expect(readLog(fx)).toContain('engine carry-over copied');
+  });
+
+  it('keeps an existing different target override and only warns', () => {
+    const fx = makeFixture();
+    seedSource(fx.source);
+    seedLegacyEngine(fx.source);
+    const existing = Buffer.from('different-target-override', 'utf8');
+    put(fx.target, 'runtime-overrides/yt-dlp.exe', existing);
+    const res = runMigration(fx);
+    expect(res.status).toBe(0);
+    expect(readFileSync(join(fx.target, 'runtime-overrides', 'yt-dlp.exe')).equals(existing)).toBe(true);
+    expect(readLog(fx)).toContain('has different bytes');
+  });
+});
+
+windowsOnly('D-367 · 真实 0.3.7 布局：runtime-state.json 在目标 AppData', () => {
+  const engineBytes = (): Buffer =>
+    Buffer.concat([Buffer.from([0x4d, 0x5a]), Buffer.from('legacy-engine-2026.11.23', 'utf8')]);
+
+  const stateJson = (sha: string, sizeBytes: number): string => `${JSON.stringify({
+    schemaVersion: 1,
+    entries: {
+      'yt-dlp.exe': {
+        sha256: sha,
+        sizeBytes,
+        version: '2026.11.23',
+        source: 'component-update',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      },
+    },
+  }, null, 2)}\n`;
+
+  it('state 只在 target 时仍完成 carry-over（旧 exe 在安装目录）', () => {
+    const fx = makeFixture();
+    const bytes = engineBytes();
+    put(fx.source, 'resources/runtime/yt-dlp.exe', bytes);
+    put(fx.target, 'runtime-state.json', stateJson(sha256Buffer(bytes), bytes.length));
+
+    const res = runMigration(fx);
+    expect(res.status).toBe(0);
+    const targetOverride = join(fx.target, 'runtime-overrides', 'yt-dlp.exe');
+    expect(readFileSync(targetOverride).equals(bytes)).toBe(true);
+    expect(readLog(fx)).toContain('engine carry-over copied');
+  });
+
+  it('target state 与旧 exe 不匹配时只 WARN 跳过，不中止安装', () => {
+    const fx = makeFixture();
+    const bytes = engineBytes();
+    put(fx.source, 'resources/runtime/yt-dlp.exe', bytes);
+    put(fx.target, 'runtime-state.json', stateJson('a'.repeat(64), bytes.length));
+
+    const res = runMigration(fx);
+    expect(res.status).toBe(0);
+    expect(existsSync(join(fx.target, 'runtime-overrides', 'yt-dlp.exe'))).toBe(false);
+    expect(readLog(fx)).toContain('engine carry-over skipped');
+  });
+
+  it('source 与 target 都有 state 时以 source 为准', () => {
+    const fx = makeFixture();
+    const engine = seedLegacyEngine(fx.source);
+    // target 里的 state 没有 yt-dlp.exe 条目：若被优先读取就会跳过。
+    put(fx.target, 'runtime-state.json', '{"schemaVersion":1,"entries":{}}\n');
+
+    const res = runMigration(fx);
+    expect(res.status).toBe(0);
+    expect(readFileSync(join(fx.target, 'runtime-overrides', 'yt-dlp.exe')).equals(engine.bytes)).toBe(true);
+    expect(readLog(fx)).toContain('engine carry-over copied');
   });
 });

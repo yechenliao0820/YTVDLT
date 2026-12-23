@@ -45,8 +45,16 @@ export interface ComponentSpec {
   readonly label: string;
   /** File name inside the feed and in the runtime directory. */
   readonly fileName: string;
-  /** Absolute path of the installed copy. */
+  /** Absolute path of the installed copy (effective engine for probes). */
   readonly path: string;
+  /**
+   * D-367: re-resolvable effective path. When present it WINS over `path` at
+   * every status / check / run, so an in-app update that lands in
+   * `<dataDir>/runtime-overrides` is reflected in the running session.
+   */
+  readonly pathProvider?: () => string;
+  /** D-366: write target for swaps (defaults to `path`; yt-dlp uses dataDir override). */
+  readonly targetPath?: string;
   /**
    * Feed directory for THIS component. `null`/absent falls back to the global
    * `baseUrl`; both empty means "not updatable in this build".
@@ -122,6 +130,12 @@ export interface ComponentUpdaterDeps {
    * Absent (offline unit tests) keeps `ports.http` exactly as before.
    */
   readonly updateHttp?: HttpPort;
+  /**
+   * D-367: called after a component swap actually changed the binary, so the
+   * host can re-resolve the effective engine path in the running session.
+   * Optional; a throwing hook is logged and never fails the update.
+   */
+  readonly onComponentChanged?: (id: string) => Promise<void> | void;
   readonly channel?: 'stable' | 'nightly';
 }
 
@@ -130,6 +144,11 @@ export const normalizeVersion = normalizeToolVersion;
 
 function isHttpUrl(value: string | null | undefined): value is string {
   return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
+}
+
+/** D-367: the path a component must be probed / swapped from right now. */
+function pathOf(component: ComponentSpec): string {
+  return component.pathProvider?.() ?? component.path;
 }
 
 /**
@@ -283,8 +302,9 @@ export function createComponentUpdater(deps: ComponentUpdaterDeps): ComponentUpd
   };
 
   const buildState = async (component: ComponentSpec): Promise<ComponentState> => {
-    const installed = await ports.fs.exists(component.path);
-    const version = installed ? await installedVersion(component.path) : '';
+    const path = pathOf(component);
+    const installed = await ports.fs.exists(path);
+    const version = installed ? await installedVersion(path) : '';
     const latestVersion = latestKnown.get(component.id) ?? null;
     return {
       id: component.id,
@@ -313,7 +333,7 @@ export function createComponentUpdater(deps: ComponentUpdaterDeps): ComponentUpd
       const results: ComponentVersionCheck[] = [];
       const http = updateHttp;
       for (const component of components) {
-        const installed = await installedVersion(component.path);
+        const installed = await installedVersion(pathOf(component));
         const apiUrl = isHttpUrl(component.versionApiUrl) ? component.versionApiUrl.trim() : '';
         if (http === undefined || apiUrl === '') {
           results.push({
@@ -415,7 +435,8 @@ export function createComponentUpdater(deps: ComponentUpdaterDeps): ComponentUpd
             logger,
             source,
             intakeGate,
-            enginePath: component.path,
+            enginePath: pathOf(component),
+            targetPath: component.targetPath ?? pathOf(component),
             channel: deps.channel ?? 'stable',
             componentFileName: component.fileName,
             componentLabel: component.label,
@@ -432,6 +453,19 @@ export function createComponentUpdater(deps: ComponentUpdaterDeps): ComponentUpd
               reason: result.reason ?? null,
               error: null,
             });
+            // D-367: a real swap changes the effective engine — let the host
+            // re-resolve it. A failing hook may never turn a verified update
+            // into a failure.
+            if (result.changed && deps.onComponentChanged !== undefined) {
+              try {
+                await deps.onComponentChanged(component.id);
+              } catch (hookError) {
+                await logger.warn('component-update', 'post-update refresh failed', {
+                  component: component.id,
+                  detail: hookError instanceof Error ? hookError.message : String(hookError),
+                });
+              }
+            }
           } catch (error) {
             // One component failing must not stop the next one.
             results.push({

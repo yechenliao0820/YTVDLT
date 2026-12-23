@@ -5,14 +5,16 @@
 # 为什么不进常规 CI：打包约 5 分钟（手册 §0 铁律 9「默认只打安装版，
 # 业主说『打包』才跑」），且产物安装包属业主点名项。
 #
-# 命令来源：docs/BUILD.md §4 的实测打包命令（含三个必带参数，缺一不可）。
-# 与本机打包的两点差异：
-#   - 不设 ELECTRON_BUILDER_BINARIES_MIRROR（那是国内镜像，GitHub runner
-#     直连官方源更快）；
-#   - electron-builder 会就地改写根 package.json（手册 §9 坑 2）—— 在 CI
-#     runner 上是临时环境、不会回流仓库，无需还原；本机打包才必须手工还原。
-# 输出目录：显式指定 dist/（根 .gitignore 已忽略）；需要按版本留档时把
-#   --config.directories.output=dist 改成 dist-<version>（BUILD.md §4）。
+# D-367：打包编排只有**一个**入口 —— `node scripts/pack-desktop.mjs`
+# （fetch → finalize → check-runtime → verify-pack-runtime → build-desktop →
+# electron-builder，任一步非零即停）。本 workflow 不再逐步复制命令：两套编排
+# 会漂移，CI 也就可能绕过唯一入口。命令与参数的唯一出处是
+# scripts/pack-desktop.mjs 与 docs/BUILD.md §4。
+# 与本机打包的差异：不设 ELECTRON_BUILDER_BINARIES_MIRROR（那是国内镜像，
+# GitHub runner 直连官方源更快）；pack-desktop 会还原被 electron-builder
+# 就地改写的根 package.json（手册 §9 坑 2），CI runner 上不会回流仓库。
+# 输出目录：显式指定 dist/（根 .gitignore 已忽略）；需要按版本留档时改成
+#   dist-<version>（BUILD.md §4）。
 
 name: Desktop pack (manual only)
 
@@ -54,43 +56,14 @@ jobs:
       # 属架构 §2.7 / O-05）。干净 checkout 上 extraResources 的 from 目录
       # 并不存在，electron-builder 只会安静地打出一个不含 yt-dlp / node /
       # ffmpeg 的安装包——装完第一次下载就弹 runtime incomplete（D-313）。
-      # --finalize 必须单独一次执行：fetch-runtime 的 main() 看到 --finalize
-      # 就直接写 manifest 并 return，和 --only=all 写在同一条命令里不会下载。
-      - name: Fetch bundled runtime (yt-dlp / node / ffmpeg)
+      # D-322 / D-365：入口内部以 `--only=all --latest --require-latest` 取上游
+      # 最新 yt-dlp（解析失败即失败，不静默回落钉住版本），再 `--finalize`、
+      # `check-runtime`、`verify-pack-runtime`、`build-desktop`、electron-builder；
+      # 确切 tag / sha256 写进 `resources/runtime-lock.json`。
+      - name: Pack (single entry)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # D-322: `--latest` packs the newest yt-dlp instead of the pinned tag,
-        # so a fresh install is current out of the box. Any lookup failure
-        # falls back to the pin; the resolved tag + sha256 are written to
-        # `resources/runtime-lock.json` for after-the-fact traceability.
-        run: node scripts/fetch-runtime.mjs --only=all --latest
-
-      - name: Finalize runtime manifest
-        run: node scripts/fetch-runtime.mjs --finalize
-
-      # 同一份自检 CI 也跑（三条必带组件 + manifest 逐文件哈希）：清单与磁盘
-      # 一旦脱节，这里比安装后的用户更早发现。
-      - name: Verify bundled runtime
-        run: node scripts/check-runtime.mjs
-
-      # 手册 §9 坑 1：必须先 build-desktop 再 electron-builder，顺序反了
-      # asar 里就是旧前端。
-      - name: Build desktop bundle (esbuild)
-        run: node scripts/build-desktop.mjs
-
-      # BUILD.md §4 原命令；CSC_IDENTITY_AUTO_DISCOVERY=false 跳过签名探测
-      # （CI 无证书）。electron-builder.yml 的 publish 是 generic + .invalid
-      # 占位 URL，不会向 GitHub 发布，因此本步骤无需任何 secrets。
-      - name: Package NSIS installer
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: >
-          npx electron-builder
-          --config apps/desktop/electron-builder.yml
-          --config.directories.buildResources=apps/desktop/build
-          -c.extraMetadata.main=apps/desktop/dist/main/main.cjs
-          --config.directories.output=dist
-          --win ${{ inputs.targets }}
+        run: node scripts/pack-desktop.mjs --output=dist --win=${{ inputs.targets }}
 
       # 资产名一致性（手册 §9 坑 18）：latest.yml 的 url / path 必须指向
       # GitHub 归一化后的点号名。nsis.artifactName 已把本地名钉成点号
@@ -109,5 +82,8 @@ jobs:
             dist/*.exe
             dist/*.blockmap
             dist/latest.yml
+            resources/runtime-lock.json
+            resources/runtime/win-x64/runtime-manifest.json
+            resources/runtime/win-x64/SHA2-256SUMS
           if-no-files-found: error
           retention-days: 14

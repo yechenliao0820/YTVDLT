@@ -171,7 +171,12 @@ jobs:
       # `spawn ...\ffmpeg\ffprobe.exe ENOENT`. Same fetcher, same pinned asset
       # (with a pinned fallback + expected-size check) the local runtime was
       # built from — CI 补的是环境，不是放宽任何判据。
-      - name: Fetch bundled yt-dlp.exe for L2 tests
+      # D-365: fetch-runtime without --latest prefers the committed
+      # `resources/runtime-lock.json` tag (same release the committed manifest
+      # was built from); only when no lock exists does it fall back to the
+      # pinned YTDLP_TAG. It is a plain `--only=ytdlp` call because the lock
+      # preference is the default in the script itself.
+      - name: Fetch bundled yt-dlp.exe for L2 tests (lock tag first, pinned only without lock)
         run: node scripts/fetch-runtime.mjs --only=ytdlp
       - name: Fetch bundled node.exe for L2 tests
         run: node scripts/fetch-runtime.mjs --only=node

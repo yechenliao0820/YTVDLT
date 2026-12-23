@@ -21,6 +21,7 @@
 import { promises as fs } from 'node:fs';
 import { validateManifest } from '@ytvdlt/core';
 import type { RuntimeItem, RuntimeManifest } from '@ytvdlt/shared';
+import { isStrictlyNewerVersion } from './runtime-overrides.js';
 
 export const RUNTIME_STATE_FILENAME = 'runtime-state.json';
 export const RUNTIME_STATE_SCHEMA_VERSION = 1;
@@ -159,6 +160,10 @@ export function applyRuntimeState(
  * 启动被判 `HASH_MISMATCH`，且引擎更新器发现文件已是最新时不会重写 state，UI 无法自愈。
  * 反过来，被合法替换过的文件仍然认 state；被篡改的文件两头都对不上，照旧报错——
  * fail closed 不变，state 依旧不能新增条目、不能改 required / group。
+ *
+ * D-366: 合法替换还要求 state 版本**严格大于**包内清单的同项版本（逐段数字，
+ * 不可解析保守回退 bundle）。升级后的新 bundle 若同版/更新，旧 state 不再压过它；
+ * 只有版本确实更新的 override 仍生效。
  */
 export async function arbitrateRuntimeState(
   manifest: RuntimeManifest,
@@ -170,6 +175,7 @@ export async function arbitrateRuntimeState(
   for (const item of manifest.items) {
     const entry = state.entries[item.path];
     if (entry === undefined) continue;
+    if (!isStrictlyNewerVersion(entry.version, item.version)) continue;
     if (await matchesBundled(item)) continue;
     entries[item.path] = entry;
   }
