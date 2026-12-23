@@ -8,16 +8,26 @@
 
 | 文件 | 来源 | tag / 版本 | 许可证 |
 |---|---|---|---|
-| `yt-dlp.exe` | `https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe` | `2026.10.26` | Unlicense（standalone exe 含第三方组件，NOTICE 在 M5 补齐） |
-| `SHA2-256SUMS` | `https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/SHA2-256SUMS` | `2026.10.26` | — |
+| `yt-dlp.exe` | `https://github.com/yt-dlp/yt-dlp/releases/download/<tag>/yt-dlp.exe` | 确切 tag 见 `resources/runtime-lock.json` 的 `components.ytdlp.tag`（打包时取上游最新并写入 lock，D-365） | Unlicense（standalone exe 含第三方组件，NOTICE 在 M5 补齐） |
+| `SHA2-256SUMS` | `https://github.com/yt-dlp/yt-dlp/releases/download/<tag>/SHA2-256SUMS` | 同 `components.ytdlp.tag`（与 `yt-dlp.exe` 必须同一 tag，D-365） | — |
 | `node.exe` | `https://nodejs.org/dist/v24.22.2/node-v24.22.2-win-x64.zip` 内 `node.exe` | `v24.22.2` | MIT |
-| `ffmpeg/*` | `https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip` 整个 `bin/` 原样 | `latest`（n9.0 稳定线；脚本记录实际解析到的 asset/published_at） | LGPL（zip 内 `LICENSE.txt` 为 LGPLv3 文本，见 `FFMPEG-LICENSE.txt` 与 DECISIONS D-08） |
+| `ffmpeg/*` | `https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-08-12-40/ffmpeg-n9.1-15-gf808c539ae-win64-lgpl-shared-9.1.zip` 整个 `bin/` 原样 | 钉住的 dated tag `autobuild-2026-12-08-12-40`（n9.1 线；D-330 收口，常量在 `fetch-runtime.mjs` 的 `FFMPEG_TAG` / `FFMPEG_PINNED_ASSET` / `FFMPEG_PINNED_SIZE`） | LGPL（zip 内 `LICENSE.txt` 为 LGPLv3 文本，见 `FFMPEG-LICENSE.txt` 与 DECISIONS D-08） |
 | `FFMPEG-LICENSE.txt` | 同上 zip 内 `LICENSE.txt` | — | LGPLv3 全文 |
 | `aria2c.exe` | **不捆绑**，用户自备 | `1.37.x` | GPL-2.0-or-later |
 
-BtbN `latest` 是滚动 tag；如需完全可复现，改用
-`autobuild-2026-11-04-12-51/ffmpeg-n9.0.2-47-gb204e94e90-win64-lgpl-shared-9.0.zip`
-（`fetch-runtime.mjs` 内置该固定备选，选择理由见 `DECISIONS.md` D-06）。
+> **D-365 · yt-dlp 以 lock 为准**：打包（唯一入口，直接 `node scripts/pack-desktop.mjs --output=dist-<ver> --win=nsis`，不经 npm/pnpm script）用
+> `fetch-runtime.mjs --only=all --latest --require-latest` 取上游最新版；
+> 解析失败不会回退钉住版本（exit 3），`fallback:true` 的 lock 也不能通过正式打包。
+> `--finalize` 只从 `resources/runtime-lock.json` 读取 `version / sourceUrl /
+> releaseTag`，且要求 lock 的 `sha256 / sizeBytes` 与盘上 `yt-dlp.exe` 一致。
+> 下载缓存按 tag 隔离（`yt-dlp-<tag>.exe` / `yt-dlp-<tag>.SHA2-256SUMS`），
+> 保证二进制与官方校验文件同源。
+
+ffmpeg 的滚动 `latest` 指针已按 D-330 收口：`fetch-runtime.mjs` 钉 **dated autobuild tag**
+（`FFMPEG_TAG` / `FFMPEG_PINNED_ASSET` / `FFMPEG_PINNED_SIZE` 三常量，bump 四步写在脚本头），
+manifest 的 `sourceUrl` / `releaseTag` 指向不可变地址，上游重发 `latest` 不再让 CI 变红；
+上游按窗口清理旧 dated tag 时会 404——那是显式失败，按脚本头四步 bump 即可。
+`latest`（n9.0 那行）是收口前的旧写法，已随本表订正。
 
 ## 重建命令
 

@@ -16,6 +16,7 @@
  * 断点续传（yt-dlp 每周发版，续传的字节很快作废），但**不留下半截文件**。
  */
 import { promises as fs } from 'node:fs';
+import { dirname } from 'node:path';
 import type {
   ComponentVersionCheck, CorePorts, EngineUpdateActionResult, EngineUpdateState, QueueIntakeGate,
 } from '@ytvdlt/shared';
@@ -30,7 +31,25 @@ export type EngineIntakeGateLike = QueueIntakeGate;
 export interface EngineUpdateDeps {
   readonly ports: CorePorts;
   readonly logger: ILogger;
+  /** Effective engine path used for probes / checks (bundle or verified override). */
   readonly enginePath: string;
+  /**
+   * D-367: re-resolvable effective engine path. Wins over `enginePath` for the
+   * SelfUpdater's installed-version / up-to-date probes, so a second update in
+   * the same session sees the override the first one installed.
+   */
+  readonly enginePathProvider?: () => string;
+  /**
+   * D-367: called after a verified swap + bookkeeping, so the host can
+   * re-resolve the effective engine in the running session. Optional; a
+   * throwing hook is logged and never turns a verified update into a failure.
+   */
+  readonly onUpdated?: () => Promise<void> | void;
+  /**
+   * D-366: where the verified replacement (and its `.bak`) is written. Defaults
+   * to `enginePath`; production passes `<dataDir>/runtime-overrides/yt-dlp.exe`.
+   */
+  readonly targetPath?: string;
   /** `<dataDir>/runtime-state.json` — D-319 的有效运行时状态。 */
   readonly statePath: string;
   /** `<dataDir>/runtime-hash-cache.json` — 换件后同步缓存，省掉下次 279 MB 重算。 */
@@ -66,6 +85,8 @@ export interface EngineFileIo {
   readFile(path: string): Promise<Uint8Array>;
   stat(path: string): Promise<{ size: number; mtimeMs: number }>;
   remove(path: string): Promise<void>;
+  /** D-366: create the override directory before the first swap (optional test seam). */
+  mkdir?(dir: string): Promise<void>;
 }
 
 const nodeEngineFileIo: EngineFileIo = {
@@ -75,6 +96,7 @@ const nodeEngineFileIo: EngineFileIo = {
     return { size: info.size, mtimeMs: info.mtimeMs };
   },
   remove: (path: string) => fs.rm(path, { force: true }),
+  mkdir: (dir: string) => fs.mkdir(dir, { recursive: true }).then(() => undefined),
 };
 
 const MAX_ENGINE_BYTES = 96 * 1024 * 1024;
@@ -234,14 +256,20 @@ export class EngineUpdateService {
 
   private async runDownload(): Promise<EngineUpdateActionResult> {
     const { deps } = this;
+    // D-367: probes / up-to-date checks must run against the CURRENT effective
+    // engine, not the path captured at start-up.
+    const enginePath = deps.enginePathProvider?.() ?? deps.enginePath;
+    const targetPath = deps.targetPath ?? enginePath;
     const controller = new AbortController();
     this.controller = controller;
-    const stagingPath = `${deps.enginePath}.download`;
+    const stagingPath = `${targetPath}.download`;
     this.state = {
       ...this.state, phase: 'downloading', downloadedBytes: 0, totalBytes: null,
       message: '正在下载引擎…', canCancel: true,
     };
     try {
+      // D-366: the override directory may not exist yet — create it first.
+      await (deps.fileIo ?? nodeEngineFileIo).mkdir?.(dirname(targetPath));
       // 1) Checksums first: an update without a verifiable expectation must not
       //    even start (the binary is executable content).
       const sums = await deps.fetchChecksums();
@@ -287,7 +315,8 @@ export class EngineUpdateService {
           fetchEngineBinary: async () => new Uint8Array(bytes),
         },
         intakeGate: deps.intakeGate,
-        enginePath: deps.enginePath,
+        enginePath,
+        targetPath,
         channel: 'stable',
       });
       const result = await updater.update();
@@ -308,7 +337,7 @@ export class EngineUpdateService {
       // D-334: 引擎已经换好——记账失败只能降级告警，绝不能说成「下载失败」，
       // 也不能静默吞掉写不进去的 state（无条目时下次启动会误报损坏，且重试不自愈）。
       try {
-        const stat = await (deps.fileIo ?? nodeEngineFileIo).stat(deps.enginePath).catch(() => null);
+        const stat = await (deps.fileIo ?? nodeEngineFileIo).stat(targetPath).catch(() => null);
         if (stat === null) {
           await deps.logger.warn('engine-update', 'post-swap stat failed; runtime state not recorded');
         } else {
@@ -322,13 +351,24 @@ export class EngineUpdateService {
           if (!recorded) {
             await deps.logger.warn('engine-update', 'runtime state could not be written');
           }
-          await this.patchHashCache(deps.enginePath, stat.size, stat.mtimeMs, entry.sha256.toLowerCase());
+          await this.patchHashCache(targetPath, stat.size, stat.mtimeMs, entry.sha256.toLowerCase());
         }
         await deps.persistLatest(result.toVersion);
       } catch (error) {
         await deps.logger.warn('engine-update', 'post-swap bookkeeping failed', {
           detail: messageOf(error),
         });
+      }
+      // D-367: the effective engine just changed — let the host re-resolve it so
+      // the running session stops using the binary it started with.
+      if (deps.onUpdated !== undefined) {
+        try {
+          await deps.onUpdated();
+        } catch (hookError) {
+          await deps.logger.warn('engine-update', 'post-update refresh failed', {
+            detail: messageOf(hookError),
+          });
+        }
       }
       this.state = {
         ...this.state,

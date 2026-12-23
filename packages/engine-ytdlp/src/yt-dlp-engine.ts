@@ -60,6 +60,14 @@ export interface YtDlpEngineDeps {
   mapper: IErrorMapper;
   /** Absolute path of the bundled yt-dlp.exe. */
   enginePath: string;
+  /**
+   * D-367: re-resolvable effective path. When present it WINS over `enginePath`
+   * at every spawn, so an in-app update that lands in `<dataDir>/runtime-overrides`
+   * takes effect in the running session instead of waiting for the next start.
+   */
+  enginePathProvider?: () => string;
+  /** D-366: write target for in-app engine swaps (defaults to `enginePath`). */
+  targetPath?: string;
   /** Absolute path of the bundled node.exe (EJS runtime). */
   jsRuntimePath: string;
   appVersion: string;
@@ -92,6 +100,11 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
 
   constructor(deps: YtDlpEngineDeps) {
     this.deps = deps;
+  }
+
+  /** D-367: the binary to spawn RIGHT NOW — provider wins over the startup value. */
+  private enginePath(): string {
+    return this.deps.enginePathProvider?.() ?? this.deps.enginePath;
   }
 
   private contextOf(url: string, stderr: string, argv: readonly string[]): ErrorContext {
@@ -173,7 +186,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
     // D-245: even `--version` inherits default config loading; keep the
     // isolation prefix first (a broken user config must not break the probe).
     const result = await this.deps.ports.process.spawn(
-      this.deps.enginePath,
+      this.enginePath(),
       [...CONFIG_ISOLATION_FLAGS, '--version'],
       {
         ...this.spawnBase([this.ffmpegDir()]),
@@ -191,8 +204,8 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
   async probe(url: string, opts: ProbeOptions, control?: ProbeControl): Promise<MediaInfo> {
     let argv: string[];
     try {
-      assertAbsoluteRuntimePaths(this.deps.enginePath, opts.jsRuntimePath);
-      argv = build({ url, opts, enginePath: this.deps.enginePath });
+      assertAbsoluteRuntimePaths(this.enginePath(), opts.jsRuntimePath);
+      argv = build({ url, opts, enginePath: this.enginePath() });
     } catch (error) {
       const appError = error as Partial<AppError>;
       if (appError?.code === 'INVALID_URL') throw error;
@@ -219,7 +232,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
     };
     assertSafeSpawnOptions(spawnOptions);
 
-    const result = await this.deps.ports.process.spawn(this.deps.enginePath, argv, spawnOptions);
+    const result = await this.deps.ports.process.spawn(this.enginePath(), argv, spawnOptions);
     const raw: RawProbeResult = {
       exitCode: result.exitCode,
       stdout: result.stdout,
@@ -440,7 +453,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
       onEvent({ type: 'stage', taskId, stage });
     };
     const handle = this.deps.ports.process.spawnStreaming(
-      this.deps.enginePath,
+      this.enginePath(),
       argv,
       spawnOptions,
       (chunk) => {
@@ -692,11 +705,11 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
   async probePlaylist(url: string, opts: ProbeOptions): Promise<PlaylistInfo> {
     let argv: string[];
     try {
-      assertAbsoluteRuntimePaths(this.deps.enginePath, opts.jsRuntimePath);
+      assertAbsoluteRuntimePaths(this.enginePath(), opts.jsRuntimePath);
       argv = build({
         url,
         opts: { ...opts, noPlaylist: false, flatPlaylist: true },
-        enginePath: this.deps.enginePath,
+        enginePath: this.enginePath(),
       });
     } catch (error) {
       const appError = error as Partial<AppError>;
@@ -722,7 +735,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
     };
     assertSafeSpawnOptions(spawnOptions);
 
-    const result = await this.deps.ports.process.spawn(this.deps.enginePath, argv, spawnOptions);
+    const result = await this.deps.ports.process.spawn(this.enginePath(), argv, spawnOptions);
     const raw: RawProbeResult = {
       exitCode: result.exitCode,
       stdout: result.stdout,
@@ -807,7 +820,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
     };
     assertSafeSpawnOptions(spawnOptions);
 
-    const result = await this.deps.ports.process.spawn(this.deps.enginePath, argv, spawnOptions);
+    const result = await this.deps.ports.process.spawn(this.enginePath(), argv, spawnOptions);
 
     if (result.stderr.includes(OUTPUT_LIMIT_MARKER)) {
       await this.deps.logger.error('engine.listExtractors', 'output-limit-exceeded', {
@@ -853,7 +866,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
         // The engine's own version, so the cache identity is complete: a self
         // update swaps the binary and invalidates the list by construction.
         engineVersion: await this.version(),
-        enginePath: this.deps.enginePath,
+        enginePath: this.enginePath(),
         extractors: parsed.extractors,
         siteCount: parsed.siteCount,
         subExtractorCount: parsed.subExtractorCount,
@@ -895,7 +908,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
     const timeoutMs = opts.timeoutMs ?? URL_PRECHECK_TIMEOUT_MS;
     let argv: string[];
     try {
-      assertAbsoluteRuntimePaths(this.deps.enginePath, opts.jsRuntimePath);
+      assertAbsoluteRuntimePaths(this.enginePath(), opts.jsRuntimePath);
       argv = build({
         url,
         opts: {
@@ -906,7 +919,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
           ...(opts.cookiesFile === undefined ? {} : { cookiesFile: opts.cookiesFile }),
           ...(opts.userAgent === undefined ? {} : { userAgent: opts.userAgent }),
         },
-        enginePath: this.deps.enginePath,
+        enginePath: this.enginePath(),
       });
     } catch (error) {
       // An invalid url is knowable without asking the engine, and it is the one
@@ -931,7 +944,7 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
     };
     assertSafeSpawnOptions(spawnOptions);
 
-    const result = await this.deps.ports.process.spawn(this.deps.enginePath, argv, spawnOptions);
+    const result = await this.deps.ports.process.spawn(this.enginePath(), argv, spawnOptions);
 
     // T5: the caller cancelled while the pre-check was in flight. Checked FIRST
     // so an aborted run can never be reported as TIMEOUT (or anything else) —
@@ -1008,7 +1021,8 @@ export class YtDlpEngine implements DownloadEngine, SiteDiscovery {
       logger: this.deps.logger,
       source: updateSource,
       intakeGate: this.deps.intakeGate ?? null,
-      enginePath: this.deps.enginePath,
+      enginePath: this.enginePath(),
+      ...(this.deps.targetPath === undefined ? {} : { targetPath: this.deps.targetPath }),
       channel,
     });
     return updater.update();

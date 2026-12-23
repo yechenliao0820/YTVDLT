@@ -561,3 +561,26 @@ describe('D-247 · 版本探测 argv 的配置隔离前缀分支（D-245 补漏�
     expect(CONFIG_ISOLATION_FLAGS).toEqual(['--ignore-config', '--no-plugin-dirs']);
   });
 });
+
+describe('D-366 · component update writes the override target, not the bundle', () => {
+  it('run(): swaps bytes into targetPath while the probed bundle path stays untouched', async () => {
+    const { mem, ports, logger } = await setup();
+    const target = 'C:/data/runtime-overrides/yt-dlp.exe';
+    const updater = createComponentUpdater({
+      ports, logger, baseUrl: 'https://feed.example.org/c/', intakeGate: null,
+      components: [
+        {
+          id: 'yt-dlp', label: 'yt-dlp', fileName: 'yt-dlp.exe',
+          path: 'C:/runtime/yt-dlp.exe', targetPath: target,
+        },
+      ],
+    });
+    const result = await updater.run();
+    expect(result.ok).toBe(true);
+    expect(result.results[0]).toMatchObject({ id: 'yt-dlp', changed: true, error: null });
+    expect(new TextDecoder().decode(mem.state.bytes.get(target))).toBe('ytdlp-v2');
+    expect(new TextDecoder().decode(mem.state.bytes.get('C:/runtime/yt-dlp.exe'))).toBe('ytdlp-v1');
+    expect(mem.state.bytes.has(`${target}.bak`)).toBe(false);
+    expect(mem.state.bytes.has(`${target}.new`)).toBe(false);
+  });
+});

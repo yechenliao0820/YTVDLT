@@ -444,3 +444,147 @@ describe('D-169 follow-up · cache wired into Core checkRuntime()', () => {
     expect(persisted.schemaVersion).toBe(1); // rewritten healthy
   });
 });
+
+describe('D-366 · checkRuntime validates yt-dlp at the effective override path', () => {
+  const OVERRIDE_PATH = 'C:/data/runtime-overrides/yt-dlp.exe';
+  const OVERRIDE_CONTENT = 'override-binary-content';
+  const OVERRIDE_VERSION = '2026.11.23';
+
+  function overrideManifest(): RuntimeManifest {
+    const base = fakeManifest();
+    base.items = base.items.map((item) => (item.path === 'yt-dlp.exe'
+      ? {
+        ...item,
+        sha256: sha256Of(OVERRIDE_CONTENT),
+        sizeBytes: Buffer.byteLength(OVERRIDE_CONTENT, 'utf8'),
+        version: OVERRIDE_VERSION,
+      }
+      : item));
+    return base;
+  }
+
+  it('checks + probes yt-dlp at the override path while node/ffmpeg stay on the bundle', async () => {
+    const { ports, state } = seededPorts();
+    state.files.set(OVERRIDE_PATH, OVERRIDE_CONTENT);
+    state.spawnResults.delete('yt-dlp.exe');
+    state.spawnResults.set(OVERRIDE_PATH, {
+      exitCode: 0, stdout: `${OVERRIDE_VERSION}\n`, stderr: '', timedOut: false,
+    });
+    const report = await checkRuntime(ports, overrideManifest(), {
+      filePaths: { 'yt-dlp.exe': OVERRIDE_PATH },
+    });
+    expect(report.items.find((item) => item.kind === 'ytdlp')?.status).toBe('OK');
+    expect(report.items.find((item) => item.kind === 'ytdlp')?.version).toBe(OVERRIDE_VERSION);
+    expect(report.allRequiredOk).toBe(true);
+    expect(state.spawnCalls.find((call) => call.file === OVERRIDE_PATH)?.argv).toContain('--version');
+    expect(state.spawnCalls.find((call) => call.file.includes('node.exe'))?.file).toBe(`${RUNTIME}/node.exe`);
+    expect(state.spawnCalls.some((call) => call.file === `${RUNTIME}/yt-dlp.exe`)).toBe(false);
+    expect(resolvedEngineVersion(report)).toBe(OVERRIDE_VERSION);
+  });
+
+  it('keeps node/ffmpeg on the bundle: a missing bundled node still fails while override yt-dlp is OK', async () => {
+    const { ports, state } = seededPorts();
+    state.files.set(OVERRIDE_PATH, OVERRIDE_CONTENT);
+    state.files.delete(`${RUNTIME}/node.exe`);
+    state.spawnResults.delete('yt-dlp.exe');
+    state.spawnResults.set(OVERRIDE_PATH, {
+      exitCode: 0, stdout: `${OVERRIDE_VERSION}\n`, stderr: '', timedOut: false,
+    });
+    const report = await checkRuntime(ports, overrideManifest(), {
+      filePaths: { 'yt-dlp.exe': OVERRIDE_PATH },
+    });
+    expect(report.items.find((item) => item.kind === 'ytdlp')?.status).toBe('OK');
+    expect(report.items.find((item) => item.kind === 'node')?.status).toBe('MISSING');
+    expect(report.allRequiredOk).toBe(false);
+  });
+
+  it('fails closed when the override is missing or tampered even if the bundle yt-dlp exists', async () => {
+    const { ports, state } = seededPorts();
+    const missing = await checkRuntime(ports, overrideManifest(), {
+      filePaths: { 'yt-dlp.exe': OVERRIDE_PATH },
+    });
+    expect(missing.items.find((item) => item.kind === 'ytdlp')?.status).toBe('MISSING');
+    expect(missing.allRequiredOk).toBe(false);
+
+    state.files.set(OVERRIDE_PATH, 'tampered-override');
+    const tampered = await checkRuntime(ports, overrideManifest(), {
+      filePaths: { 'yt-dlp.exe': OVERRIDE_PATH },
+    });
+    expect(tampered.items.find((item) => item.kind === 'ytdlp')?.status).toBe('HASH_MISMATCH');
+    expect(tampered.allRequiredOk).toBe(false);
+  });
+});
+
+describe('D-367 · 覆盖生效时 yt-dlp 组报告真实目录', () => {
+  const OVERRIDE_PATH = 'C:/data/runtime-overrides/yt-dlp.exe';
+  const OVERRIDE_CONTENT = 'override-binary-content';
+
+  function overrideManifest(): RuntimeManifest {
+    const base = fakeManifest();
+    base.items = base.items.map((item) => (item.path === 'yt-dlp.exe'
+      ? {
+        ...item,
+        sha256: sha256Of(OVERRIDE_CONTENT),
+        sizeBytes: Buffer.byteLength(OVERRIDE_CONTENT, 'utf8'),
+        version: '2026.11.23',
+      }
+      : item));
+    return base;
+  }
+
+  it('absoluteDir 指向覆盖目录，node / ffmpeg 仍是随包目录', async () => {
+    const { ports, state } = seededPorts();
+    state.files.set(OVERRIDE_PATH, OVERRIDE_CONTENT);
+    state.spawnResults.delete('yt-dlp.exe');
+    state.spawnResults.set(OVERRIDE_PATH, {
+      exitCode: 0, stdout: '2026.11.23\n', stderr: '', timedOut: false,
+    });
+    const result = await checkRuntime(ports, overrideManifest(), {
+      filePaths: { 'yt-dlp.exe': OVERRIDE_PATH },
+    });
+    expect(result.items.find((item) => item.kind === 'ytdlp')?.absoluteDir)
+      .toBe('C:/data/runtime-overrides');
+    expect(result.items.find((item) => item.kind === 'node')?.absoluteDir).toBe(RUNTIME);
+    expect(result.items.find((item) => item.kind === 'ffmpeg')?.absoluteDir).toBe(`${RUNTIME}/ffmpeg`);
+  });
+
+  it('非绝对路径的覆盖一律忽略，回落随包引擎', async () => {
+    for (const candidate of ['yt-dlp.exe', 'C:yt-dlp.exe', '\\data\\yt-dlp.exe', '']) {
+      const { ports, state } = seededPorts();
+      const result = await checkRuntime(ports, fakeManifest(), {
+        filePaths: { 'yt-dlp.exe': candidate },
+      });
+      expect(result.items.find((item) => item.kind === 'ytdlp')?.absoluteDir, candidate).toBe(RUNTIME);
+      expect(state.spawnCalls.some((call) => call.file === `${RUNTIME}/yt-dlp.exe`), candidate).toBe(true);
+      expect(result.allRequiredOk, candidate).toBe(true);
+    }
+  });
+
+  it('UNC / 扩展长度 / POSIX 绝对路径按覆盖接受', async () => {
+    for (const [candidate, dir] of [
+      ['\\\\server\\share\\yt-dlp.exe', '\\\\server\\share'],
+      ['\\\\?\\C:\\data\\yt-dlp.exe', '\\\\?\\C:\\data'],
+      ['/posix/yt-dlp.exe', '/posix'],
+    ] as const) {
+      const { ports } = seededPorts();
+      const result = await checkRuntime(ports, fakeManifest(), {
+        filePaths: { 'yt-dlp.exe': candidate },
+      });
+      expect(result.items.find((item) => item.kind === 'ytdlp')?.absoluteDir, candidate).toBe(dir);
+    }
+  });
+
+  it('错误弹窗在覆盖目录与随包目录不同时补一行「Also checked」', () => {
+    const failed = report([
+      statusItem({
+        kind: 'ytdlp', label: 'yt-dlp.exe', status: 'MISSING', errorCode: 'ENGINE_MISSING',
+        absoluteDir: 'C:/data/runtime-overrides',
+      }),
+      statusItem({ kind: 'ffmpeg', label: 'ffmpeg.exe + ffprobe.exe + LGPL DLL' }),
+      statusItem({ kind: 'node', label: 'node.exe (EJS JS runtime)' }),
+    ]);
+    const text = runtimeCheckErrorMessage(failed);
+    expect(text).toContain('Also checked:\nC:/data/runtime-overrides');
+    expect(text).toContain('C:/Program Files/YTVDLT/resources/runtime');
+  });
+});

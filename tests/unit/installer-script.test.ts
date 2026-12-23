@@ -174,3 +174,24 @@ describe('D-358 · pre-uninstall user-data migration in the installer', () => {
     expect(MIGRATION_SCRIPT).not.toContain('Delete-Source');
   });
 });
+
+describe('D-366 · migration carries a verified legacy in-install engine', () => {
+  it('has the engine carry-over helper targeting runtime-overrides and stays PowerShell 5.1 ASCII', () => {
+    expect(MIGRATION_SCRIPT).toContain('function Copy-LegacyEngineOverride');
+    expect(MIGRATION_SCRIPT).toContain("Join-Under $Source 'runtime-state.json'");
+    expect(MIGRATION_SCRIPT).toContain("Join-Under $Source 'resources\\runtime\\yt-dlp.exe'");
+    expect(MIGRATION_SCRIPT).toContain("Join-Under $Target 'runtime-overrides\\yt-dlp.exe'");
+    expect(MIGRATION_SCRIPT).toContain("$ScriptVersion = '1.0.1'");
+    expect(MIGRATION_SCRIPT).toContain('engine carry-over skipped');
+    expect(/^[\x00-\x7F]*$/.test(MIGRATION_SCRIPT)).toBe(true);
+  });
+
+  it('only warns/skips on engine carry-over problems (never calls Fail)', () => {
+    const start = MIGRATION_SCRIPT.indexOf('function Copy-LegacyEngineOverride');
+    const end = MIGRATION_SCRIPT.indexOf('function Invoke-Migration');
+    const helper = MIGRATION_SCRIPT.slice(start, end);
+    expect(helper.length).toBeGreaterThan(0);
+    expect(helper).not.toContain('Fail ');
+    expect(helper).toContain("Write-Log 'WARN'");
+  });
+});

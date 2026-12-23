@@ -16,6 +16,10 @@ export interface EngineFactoryOptions {
   logger: ILogger;
   mapper: IErrorMapper;
   enginePath: string;
+  /** D-367: re-resolvable effective path (wins over `enginePath` at every spawn). */
+  enginePathProvider?: () => string;
+  /** D-366: write target for in-app engine swaps (defaults to `enginePath`). */
+  targetPath?: string;
   jsRuntimePath: string;
   fixturesDir: string;
   appVersion: string;
@@ -42,6 +46,8 @@ export function createEngine(
     logger: options.logger,
     mapper: options.mapper,
     enginePath: options.enginePath,
+    ...(options.enginePathProvider === undefined ? {} : { enginePathProvider: options.enginePathProvider }),
+    ...(options.targetPath === undefined ? {} : { targetPath: options.targetPath }),
     jsRuntimePath: options.jsRuntimePath,
     appVersion: options.appVersion,
     ...(options.updateSource === undefined ? {} : { updateSource: options.updateSource }),

@@ -93,19 +93,38 @@ node scripts/build-desktop.mjs
 node scripts/make-icon.mjs   # → apps/desktop/build/icon.ico（16/32/48/256）
 ```
 
-## 4. 打包
+## 4. 打包（唯一入口）
 
 ```bash
 export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
-CSC_IDENTITY_AUTO_DISCOVERY=false \
-  ./node_modules/.bin/electron-builder \
-    --config apps/desktop/electron-builder.yml \
-    --config.directories.buildResources=apps/desktop/build \
-    -c.extraMetadata.main=apps/desktop/dist/main/main.cjs \
-    --win nsis portable
+node scripts/pack-desktop.mjs --output=dist-0.3.8 --win=nsis
 ```
 
-三个关键参数的作用（都不是可选装饰）：
+> **唯一入口、直接 `node` 调用，不依赖 npm / pnpm script**：根 `package.json` 与 HEAD
+> 逐字节一致（frozen-gate R2 不允许改 `scripts`，D-365），仓库不提供 `pnpm pack` /
+> `npm run pack` / `verify:pack-runtime`。单独跑 lock 校验也是直接调用：
+> `node scripts/verify-pack-runtime.mjs`。`pack-desktop.mjs` 内部用
+> `child_process` 调 `verify-pack-runtime.mjs` / `check-runtime.mjs` 等步骤。
+
+`scripts/pack-desktop.mjs` 是**唯一打包入口**，按顺序执行以下步骤，任一步非零立即退出（D-365）：
+
+| 步骤 | 命令 | 作用 |
+|---|---|---|
+| 1 | `fetch-runtime.mjs --only=all --latest --require-latest` | 取上游最新 yt-dlp；解析失败直接 exit 3，绝不回退到钉住版本继续打包 |
+| 2 | `fetch-runtime.mjs --finalize` | 只按 `resources/runtime-lock.json` 写 manifest；lock 缺失 / `fallback:true` / 与盘上 yt-dlp 的 sha256、size 不一致都直接报错 |
+| 3 | `check-runtime.mjs` | 随包运行时自检（三条必带组件 + manifest 逐文件哈希） |
+| 4 | `verify-pack-runtime.mjs` | lock 与 manifest 的 yt-dlp 记录（sha / size / version / releaseTag / sourceUrl）逐项对账，FAIL exit 1 |
+| 5 | `build-desktop.mjs` | esbuild 主进程 / preload + 拷贝 UI（坑 1：必须先于 electron-builder） |
+| 6 | `electron-builder` | 参数等价于旧命令，见下表；`CSC_IDENTITY_AUTO_DISCOVERY` 默认 `false`，打包后自动还原被改写的根 `package.json` |
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--win=<targets>` | `nsis` | 透传 electron-builder `--win`；多个 target 用逗号或空格分隔（如 `--win=nsis,portable`）。默认只打安装版（铁律 9），便携版属点名项 |
+| `--output=<dir>` | 不传（electron-builder 默认 `dist/`） | 透传 `--config.directories.output=<dir>`；按版本留档写 `--output=dist-<version>` |
+
+脚本传给 electron-builder 的参数（与旧命令等价，三个必带参数缺一不可）：
 
 | 参数 | 为什么必须 |
 |---|---|
@@ -116,8 +135,8 @@ CSC_IDENTITY_AUTO_DISCOVERY=false \
 
 产物（`dist-<version>/`）：
 
-> 交付目录按版本留档，别覆盖上一版：命令里加一句
-> `--config.directories.output=dist-0.2.1`（0.2.1 起使用；不写就是 `dist/`）。
+> 交付目录按版本留档，别覆盖上一版：命令里加一句 `--output=dist-<version>`
+> （0.2.1 起使用；不写就是 electron-builder 默认 `dist/`）。
 
 | 文件 | 体积（实测） |
 |---|---|

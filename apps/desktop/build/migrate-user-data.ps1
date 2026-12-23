@@ -348,6 +348,174 @@ function Ensure-Directory {
     }
 }
 
+function Copy-LegacyEngineOverride {
+    param([string]$Source, [string]$Target)
+    # D-366: 0.3.7 carried an in-app updated engine in
+    # <install>\resources\runtime\yt-dlp.exe and recorded it in runtime-state.json.
+    # Carry it into <dataDir>\runtime-overrides\yt-dlp.exe ONLY when the recorded
+    # sha256/sizeBytes match the old file's real size + SHA-256. Every failure is
+    # a WARN + skip: engine carry-over must never abort the installer.
+    # D-367: a REAL 0.3.7 NSIS install already wrote runtime-state.json into
+    # %APPDATA%\YTVDLT (D-358), i.e. the TARGET, while the replaced binary is
+    # still in the install dir (SOURCE). Reading only $Source therefore skipped
+    # every real 0.3.7 user. The pair is verified exactly the same way; only the
+    # state file's location may differ. Source still wins when it has one.
+    $stagingRoot = $null
+    try {
+        $sourceStatePath = Join-Under $Source 'runtime-state.json'
+        $targetStatePath = Join-Under $Target 'runtime-state.json'
+        $statePath = $null
+        $stateOrigin = ''
+        if (Test-Path -LiteralPath $sourceStatePath) {
+            $statePath = $sourceStatePath
+            $stateOrigin = 'source'
+        } elseif (Test-Path -LiteralPath $targetStatePath) {
+            $statePath = $targetStatePath
+            $stateOrigin = 'target'
+        } else {
+            Write-Log 'WARN' 'engine carry-over skipped: runtime-state.json is missing in source and target'
+            return
+        }
+        try {
+            $stateItem = Get-Item -LiteralPath $statePath -Force -ErrorAction Stop
+            if ($stateItem.PSIsContainer) {
+                Write-Log 'WARN' ("engine carry-over skipped: {0} runtime-state.json is a directory" -f $stateOrigin)
+                return
+            }
+            if (($stateItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                Write-Log 'WARN' ("engine carry-over skipped: {0} runtime-state.json is a reparse point" -f $stateOrigin)
+                return
+            }
+            $rawState = [IO.File]::ReadAllText($statePath, [Text.Encoding]::UTF8)
+            $state = $rawState | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            Write-Log 'WARN' ("engine carry-over skipped: cannot read {0} runtime-state.json: {1}" -f $stateOrigin, $_.Exception.Message)
+            return
+        }
+        if ($null -eq $state -or $null -eq $state.entries) {
+            Write-Log 'WARN' 'engine carry-over skipped: runtime-state.json has no entries'
+            return
+        }
+        $entry = $null
+        foreach ($prop in @($state.entries.PSObject.Properties)) {
+            if ($prop.Name -ieq 'yt-dlp.exe') { $entry = $prop.Value; break }
+        }
+        if ($null -eq $entry) {
+            Write-Log 'WARN' 'engine carry-over skipped: runtime-state.json has no yt-dlp.exe entry'
+            return
+        }
+        $expectedSha = ''
+        $expectedSize = [int64]0
+        try {
+            $expectedSha = ([string]$entry.sha256).ToLowerInvariant()
+            $expectedSize = [int64]$entry.sizeBytes
+        } catch {
+            Write-Log 'WARN' 'engine carry-over skipped: yt-dlp.exe state entry is invalid'
+            return
+        }
+        if ($expectedSize -le 0 -or ($expectedSha -notmatch '^[0-9a-f]{64}$')) {
+            Write-Log 'WARN' 'engine carry-over skipped: yt-dlp.exe state entry is invalid'
+            return
+        }
+        $enginePath = Join-Under $Source 'resources\runtime\yt-dlp.exe'
+        if (-not (Test-Path -LiteralPath $enginePath)) {
+            Write-Log 'WARN' 'engine carry-over skipped: source resources\runtime\yt-dlp.exe is missing'
+            return
+        }
+        try {
+            $engineItem = Get-Item -LiteralPath $enginePath -Force -ErrorAction Stop
+            if ($engineItem.PSIsContainer) {
+                Write-Log 'WARN' 'engine carry-over skipped: source resources\runtime\yt-dlp.exe is a directory'
+                return
+            }
+            if (($engineItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                Write-Log 'WARN' 'engine carry-over skipped: source resources\runtime\yt-dlp.exe is a reparse point'
+                return
+            }
+            if ([int64]$engineItem.Length -ne $expectedSize) {
+                Write-Log 'WARN' ("engine carry-over skipped: source yt-dlp.exe size {0} != state size {1}" -f $engineItem.Length, $expectedSize)
+                return
+            }
+            $actualSha = Get-Sha256 -Path $enginePath
+        } catch {
+            Write-Log 'WARN' ("engine carry-over skipped: cannot read source yt-dlp.exe: {0}" -f $_.Exception.Message)
+            return
+        }
+        if (-not [string]::Equals($actualSha, $expectedSha, [StringComparison]::OrdinalIgnoreCase)) {
+            Write-Log 'WARN' 'engine carry-over skipped: source yt-dlp.exe SHA-256 does not match runtime-state.json'
+            return
+        }
+        $dest = Join-Under $Target 'runtime-overrides\yt-dlp.exe'
+        if (Test-Path -LiteralPath $dest) {
+            try {
+                $existingItem = Get-Item -LiteralPath $dest -Force -ErrorAction Stop
+                if ($existingItem.PSIsContainer -or (($existingItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                    Write-Log 'WARN' 'engine carry-over skipped: target runtime-overrides\yt-dlp.exe is not a regular file'
+                    return
+                }
+                $existingHash = Get-Sha256 -Path $dest
+            } catch {
+                Write-Log 'WARN' ("engine carry-over skipped: cannot read existing target override: {0}" -f $_.Exception.Message)
+                return
+            }
+            if ([string]::Equals($existingHash, $expectedSha, [StringComparison]::OrdinalIgnoreCase)) {
+                Write-Log 'INFO' 'engine carry-over: target runtime-overrides\yt-dlp.exe already present'
+            } else {
+                Write-Log 'WARN' 'engine carry-over skipped: target runtime-overrides\yt-dlp.exe has different bytes'
+            }
+            return
+        }
+        $overrideDir = Join-Path $Target 'runtime-overrides'
+        $stagingRoot = Join-Path $script:StagingPath 'legacy-engine'
+        try {
+            if (Test-Path -LiteralPath $Target) {
+                $targetItem = Get-Item -LiteralPath $Target -Force -ErrorAction Stop
+                if (-not $targetItem.PSIsContainer -or (($targetItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                    Write-Log 'WARN' 'engine carry-over skipped: target directory is not a regular directory'
+                    return
+                }
+            }
+            if (Test-Path -LiteralPath $overrideDir) {
+                $dirItem = Get-Item -LiteralPath $overrideDir -Force -ErrorAction Stop
+                if (-not $dirItem.PSIsContainer -or (($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                    Write-Log 'WARN' 'engine carry-over skipped: target runtime-overrides is not a regular directory'
+                    return
+                }
+            }
+            [void][IO.Directory]::CreateDirectory($overrideDir)
+            [void][IO.Directory]::CreateDirectory($stagingRoot)
+            $staged = Join-Path $stagingRoot 'yt-dlp.exe'
+            [IO.File]::Copy($enginePath, $staged, $false)
+            $stagedItem = Get-Item -LiteralPath $staged -Force -ErrorAction Stop
+            if ([int64]$stagedItem.Length -ne $expectedSize -or -not [string]::Equals((Get-Sha256 -Path $staged), $expectedSha, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'staged engine verification failed'
+            }
+            [IO.File]::Copy($staged, $dest, $false)
+            $destItem = Get-Item -LiteralPath $dest -Force -ErrorAction Stop
+            if ([int64]$destItem.Length -ne $expectedSize -or -not [string]::Equals((Get-Sha256 -Path $dest), $expectedSha, [StringComparison]::OrdinalIgnoreCase)) {
+                try { [IO.File]::Delete($dest) } catch { }
+                throw 'committed engine verification failed'
+            }
+            Write-Log 'INFO' ("engine carry-over copied: runtime-overrides\yt-dlp.exe version={0} size={1} sha256={2}" -f ([string]$entry.version), $expectedSize, $expectedSha)
+        } catch {
+            Write-Log 'WARN' ("engine carry-over skipped: {0}" -f $_.Exception.Message)
+        } finally {
+            if ($null -ne $stagingRoot -and (Test-Path -LiteralPath $stagingRoot)) {
+                try { [IO.Directory]::Delete($stagingRoot, $true) } catch { }
+            }
+            if ($null -ne $script:StagingPath -and (Test-Path -LiteralPath $script:StagingPath)) {
+                try {
+                    if (@(Get-ChildItem -LiteralPath $script:StagingPath -Force).Count -eq 0) {
+                        [IO.Directory]::Delete($script:StagingPath, $false)
+                    }
+                } catch { }
+            }
+        }
+    } catch {
+        Write-Log 'WARN' ("engine carry-over skipped: {0}" -f $_.Exception.Message)
+    }
+}
+
 function Invoke-Migration {
     $rawSource = $env:YTVDLT_MIGRATE_SOURCE
     $rawTarget = $env:YTVDLT_MIGRATE_TARGET
@@ -392,6 +560,7 @@ function Invoke-Migration {
 
     $sourceEntries = Get-WhitelistEntries -Root $source -Label 'source'
     if ($sourceEntries.Count -eq 0) {
+        Copy-LegacyEngineOverride -Source $source -Target $target
         Write-Log 'INFO' 'nothing to migrate: no whitelisted user data in source'
         Write-Log 'INFO' 'exit=0 result=nothing-to-migrate'
         return
@@ -400,6 +569,7 @@ function Invoke-Migration {
     $configEntries = @($sourceEntries | Where-Object { $_.rel.ToLowerInvariant().StartsWith('config\') })
     $authEntries = @($sourceEntries | Where-Object { $_.rel.ToLowerInvariant().StartsWith('auth\') })
     if ($configEntries.Count -eq 0 -and $authEntries.Count -eq 0) {
+        Copy-LegacyEngineOverride -Source $source -Target $target
         Write-Log 'INFO' 'nothing to migrate: source has no config/ or auth/ user data'
         Write-Log 'INFO' 'exit=0 result=nothing-to-migrate'
         return
@@ -439,6 +609,7 @@ function Invoke-Migration {
         $sourceEntries = $remaining
         $authEntries = @()
         if ($configEntries.Count -eq 0) {
+            Copy-LegacyEngineOverride -Source $source -Target $target
             Write-Log 'INFO' 'nothing to migrate after ignoring orphan auth vault entries'
             Write-Log 'INFO' 'exit=0 result=nothing-to-migrate'
             return
@@ -471,6 +642,7 @@ function Invoke-Migration {
         if (Test-SamePath ([string]$marker.source) $source) {
             # Marker is written only after full verification: the migration is
             # done. Re-running must not overwrite later user changes in target.
+            Copy-LegacyEngineOverride -Source $source -Target $target
             Write-Log 'INFO' 'already migrated from this source (completed marker); no changes'
             Write-Log 'INFO' 'exit=0 result=already-migrated'
             return
@@ -650,6 +822,7 @@ function Invoke-Migration {
     }
     $script:Committed = $true
     Remove-StagingBestEffort
+    Copy-LegacyEngineOverride -Source $source -Target $target
     Write-Log 'INFO' ("result=migrated files={0} bytes={1} marker={2}" -f $sourceEntries.Count, $totalBytes, $markerPath)
     Write-Log 'INFO' 'exit=0 result=migrated'
 }

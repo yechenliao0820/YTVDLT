@@ -47,8 +47,10 @@ import { realInstallerWaiter } from '../installer-waiter.js';
 import { sweepEmptyTempDirs, tempDirOf } from '../task-temp-cleanup.js';
 import { createWinStartup } from '../adapters/win-startup.js';
 import {
-  checkRuntimeForApp, missingRequiredLabels, resolvedEngineVersion, runtimeCheckErrorMessage,
+  inspectRuntimeForApp, missingRequiredLabels, resolvedEngineVersion, runtimeCheckErrorMessage,
 } from '../runtime-resolver.js';
+import { overridePathFor } from '../runtime-overrides.js';
+import { createEffectiveEngineRef } from '../effective-engine.js';
 import type { StartupEnvironment } from './environment.js';
 import { createQueueIntakeGate } from '../adapters/queue-intake-gate.js';
 import { LocalDirUpdateSource } from '../adapters/local-dir-update-source.js';
@@ -187,25 +189,26 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
     // the full report, and tell the user in their own words when a REQUIRED
     // component is missing. Deliberately non-fatal: the queue, history, settings
     // and cover cache still work, and refusing to start would be worse.
-    const runtimeReport = await checkRuntimeForApp(
+    const statePath = join(dataDir.dataDir, 'runtime-state.json');
+    const cachePath = join(dataDir.dataDir, 'runtime-hash-cache.json');
+    // D-366: ONE effective-engine resolution feeds the self-check, engine,
+    // component/engine updaters and the settings version display. The verified
+    // override lives under <dataDir>/runtime-overrides; bundle remains baseline.
+    const runtimeCheck = await inspectRuntimeForApp(
       { isPackaged: packaged, resourcesPath, appVersion },
       // D-169 follow-up: hash verdicts for the ~279 MB of required files are
       // cached by (path, size, mtimeMs) in the data dir, so a healthy install
       // re-hashes nothing before the first window; a corrupt cache degrades to
-      // hashing everything (fail closed).
-      // D-319: the state file carries the hashes of files an in-app component
-      // update legitimately replaced — without it the bundled (frozen) manifest
-      // would flag every engine update as damage on every start.
-      {
-        cachePath: join(dataDir.dataDir, 'runtime-hash-cache.json'),
-        statePath: join(dataDir.dataDir, 'runtime-state.json'),
-      },
+      // hashing everything (fail closed). D-319 / D-366: state + override file
+      // are passed explicitly; the data dir owns both.
+      { cachePath, statePath, dataDir: dataDir.dataDir },
     ).catch((error: unknown) => {
       void logger.warn('runtime', 'start-up check threw', {
         detail: error instanceof Error ? error.message : String(error),
       });
       return null;
     });
+    const runtimeReport = runtimeCheck === null ? null : runtimeCheck.report;
     if (runtimeReport !== null && runtimeReport.allRequiredOk) {
       await logger.info('runtime', 'start-up check ok', {
         runtimeDir: runtimeReport.runtimeDir,
@@ -226,11 +229,27 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
     // D-169 follow-up: the check above already probed `yt-dlp.exe --version`;
     // backfill it into the error report (and the engine's own error context)
     // instead of keeping a dead 'unknown (resolved at runtime …)' string.
+    // D-366: because the probe ran at the effective path, this is the override
+    // version when a newer verified override is active, else the bundle version.
     const engineVersion = resolvedEngineVersion(runtimeReport);
 
     const mapper = new ErrorMapper();
     const verifier = new ArtifactVerifier({ ports });
-    const enginePath = join(runtimeDir, 'yt-dlp.exe');
+    const enginePath = runtimeCheck === null
+      ? join(runtimeDir, 'yt-dlp.exe')
+      : runtimeCheck.effectiveEngine.path;
+    const overrideTargetPath = overridePathFor(dataDir.dataDir);
+    // D-367: the effective engine is re-resolved after every verified in-app
+    // update, so this session stops using the binary it started with.
+    const effectiveEngine = createEffectiveEngineRef(
+      { ports, runtimeDir, dataDir: dataDir.dataDir, statePath, logger },
+      {
+        path: enginePath,
+        version: engineVersion,
+        useOverride: runtimeCheck?.effectiveEngine.useOverride ?? false,
+        reason: runtimeCheck?.effectiveEngine.reason ?? 'startup-unresolved',
+      },
+    );
     const aria2cPath = join(runtimeDir, 'aria2c.exe');
 
     // The engine exists before the host, the queue exists inside the host:
@@ -243,6 +262,8 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       logger,
       mapper,
       enginePath,
+      enginePathProvider: () => effectiveEngine.path(),
+      targetPath: overrideTargetPath,
       jsRuntimePath: join(runtimeDir, 'node.exe'),
       fixturesDir: fixtureDir,
       appVersion,
@@ -554,6 +575,8 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
           label: 'yt-dlp',
           fileName: 'yt-dlp.exe',
           path: enginePath,
+          pathProvider: () => effectiveEngine.path(),
+          targetPath: overrideTargetPath,
           feedUrl: YTDLP_COMPONENT_FEED,
           versionApiUrl: YTDLP_VERSION_API,
         },
@@ -569,6 +592,8 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
         },
       ],
       baseUrl: resolveComponentFeed(host.m4.task.config),
+      // D-367: a legacy blocking swap must refresh the effective engine too.
+      onComponentChanged: async () => { await effectiveEngine.refresh(); },
       intakeGate,
     });
 
@@ -586,8 +611,12 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       ports: updatePorts,
       logger,
       enginePath,
-      statePath: join(dataDir.dataDir, 'runtime-state.json'),
-      cachePath: join(dataDir.dataDir, 'runtime-hash-cache.json'),
+      enginePathProvider: () => effectiveEngine.path(),
+      targetPath: overrideTargetPath,
+      // D-367: after a verified swap the host re-resolves the effective engine.
+      onUpdated: async () => { await effectiveEngine.refresh(); },
+      statePath,
+      cachePath,
       fetchChecksums: () => engineChecksumSource.fetchChecksums(),
       binaryUrl: `${YTDLP_COMPONENT_FEED}/yt-dlp.exe`,
       checkLatest: async () => {

@@ -10,7 +10,7 @@ import type {
   CorePorts, RuntimeManifest, RuntimeItem, RuntimeCheckReport,
   RuntimeStatus, RuntimeFileResult, RuntimeGroupKind, ErrorCode, AppError,
 } from '@ytvdlt/shared';
-import type { IRuntimeResolver, CheckRuntime } from '../ports.js';
+import type { IRuntimeResolver, CheckRuntime, RuntimeCheckOptions } from '../ports.js';
 import { validateManifest, validateManifestObject } from './manifest-loader.js';
 
 export interface RuntimeResolverDeps {
@@ -19,6 +19,8 @@ export interface RuntimeResolverDeps {
   manifestPath?: string;
   /** Pre-parsed manifest (used by L0 tests with in-memory ports). */
   manifest?: RuntimeManifest;
+  /** D-366: per-item absolute file paths (only `yt-dlp.exe` may point at the override). */
+  filePaths?: Readonly<Record<string, string>>;
 }
 
 interface GroupDefinition {
@@ -63,6 +65,19 @@ function joinRuntime(runtimeDir: string, relative: string): string {
   const clean = relative.replace(/^\/+/, '').replace(/\//g, separator);
   const root = runtimeDir.replace(/[\\/]+$/, '');
   return clean.length === 0 ? root : `${root}${separator}${clean}`;
+}
+
+/** D-366: only an absolute override path is honored; anything else falls back. */
+function isAbsoluteRuntimePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/');
+}
+
+/** Directory component of an absolute path (Core never imports node:path). */
+function directoryOfPath(filePath: string): string {
+  const index = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+  if (index <= 0) return filePath;
+  const dir = filePath.slice(0, index);
+  return /^[A-Za-z]:$/.test(dir) ? `${dir}\\` : dir;
 }
 
 function firstLine(text: string): string {
@@ -133,7 +148,7 @@ export class RuntimeResolver implements IRuntimeResolver {
     runtimeDir: string,
   ): Promise<RuntimeStatus> {
     const absoluteDir = definition.required
-      ? joinRuntime(runtimeDir, definition.absoluteSubdir)
+      ? this.groupDir(definition, runtimeDir)
       : '';
     const groupItems = manifest.items.filter((item) => item.group === definition.kind);
 
@@ -167,7 +182,7 @@ export class RuntimeResolver implements IRuntimeResolver {
     // Run the version probe only when every hash/size check passed.
     let version = '';
     if (status === 'OK' && definition.versionFile) {
-      const exe = joinRuntime(runtimeDir, definition.versionFile);
+      const exe = this.absolutePath(definition.versionFile, runtimeDir);
       try {
         const result = await this.ports.process.spawn(exe, definition.versionArgv, {
           shell: false,
@@ -210,8 +225,34 @@ export class RuntimeResolver implements IRuntimeResolver {
     };
   }
 
+  /**
+   * D-367: the directory a group's files are REALLY read from. An override
+   * engine lives outside the bundle, so reporting the bundle runtimeDir for it
+   * sends diagnostics ("missing or damaged in …") to the wrong place.
+   */
+  private groupDir(definition: GroupDefinition, runtimeDir: string): string {
+    const override = definition.versionFile === null ? null : this.overrideFor(definition.versionFile);
+    return override === null
+      ? joinRuntime(runtimeDir, definition.absoluteSubdir)
+      : directoryOfPath(override);
+  }
+
+  /** D-366: only yt-dlp participates in the override layer; node/ffmpeg stay on the bundle. */
+  private overrideFor(relative: string): string | null {
+    if (relative !== 'yt-dlp.exe') return null;
+    const override = this.deps.filePaths?.[relative];
+    return typeof override === 'string' && override.length > 0 && isAbsoluteRuntimePath(override)
+      ? override
+      : null;
+  }
+
+  /** D-366: manifest-relative path → verified absolute override when supplied. */
+  private absolutePath(relative: string, runtimeDir: string): string {
+    return this.overrideFor(relative) ?? joinRuntime(runtimeDir, relative);
+  }
+
   private async checkFile(item: RuntimeItem, runtimeDir: string): Promise<RuntimeFileResult> {
-    const absolute = joinRuntime(runtimeDir, item.path);
+    const absolute = this.absolutePath(item.path, runtimeDir);
     const result: RuntimeFileResult = {
       path: item.path,
       status: 'MISSING',
@@ -241,10 +282,11 @@ export class RuntimeResolver implements IRuntimeResolver {
 }
 
 /** Factory shared by check-runtime.mjs (file path) and Electron assembly (object). */
-export const checkRuntime: CheckRuntime = async (ports, manifestOrPath) => {
+export const checkRuntime: CheckRuntime = async (ports, manifestOrPath, options?: RuntimeCheckOptions) => {
+  const filePaths = options?.filePaths === undefined ? {} : { filePaths: options.filePaths };
   const resolver = typeof manifestOrPath === 'string'
-    ? new RuntimeResolver({ ports, manifestPath: manifestOrPath })
-    : new RuntimeResolver({ ports, manifest: validateManifestObject(manifestOrPath) });
+    ? new RuntimeResolver({ ports, manifestPath: manifestOrPath, ...filePaths })
+    : new RuntimeResolver({ ports, manifest: validateManifestObject(manifestOrPath), ...filePaths });
   return resolver.check();
 };
 

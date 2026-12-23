@@ -8,13 +8,19 @@
  * and everything below — dialog text, hash cache, version backfill — is
  * unit-tested.
  */
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { HashPort, RuntimeCheckReport } from '@ytvdlt/shared';
-import { checkRuntime } from '@ytvdlt/core';
+import { checkRuntime, validateManifest } from '@ytvdlt/core';
 import { createNodePorts } from './adapters/node-ports.js';
 import { resolveRuntimeDir } from './runtime-paths.js';
-import { resolveEffectiveManifest } from './runtime-state.js';
+import {
+  nodeRuntimeStateIo, readRuntimeState, type RuntimeStateIo, type RuntimeStateFile,
+} from './runtime-state.js';
+import {
+  overridePathFor, resolveEffectiveYtdlpEngine, YTDLP_MANIFEST_PATH,
+  type EffectiveYtdlpEngine,
+} from './runtime-overrides.js';
 
 /** The three `app.*` reads `checkRuntimeForApp` used to do itself. */
 export interface CheckRuntimeForAppEnv {
@@ -38,17 +44,30 @@ export interface CheckRuntimeForAppOptions {
    * manifest only (the pre-D-319 behaviour).
    */
   readonly statePath?: string;
+  /**
+   * D-366: data directory that owns `runtime-overrides/yt-dlp.exe`. Defaults to
+   * `dirname(statePath)` (or the legacy APPDATA fallback when no state is given).
+   */
+  readonly dataDir?: string;
+  /** Test seam for reading `runtime-state.json` (production uses nodeRuntimeStateIo). */
+  readonly stateIo?: RuntimeStateIo;
+}
+
+export interface RuntimeCheckOutcome {
+  readonly report: RuntimeCheckReport;
+  readonly effectiveEngine: EffectiveYtdlpEngine;
 }
 
 /**
- * D-319 / D-332: bundled manifest + verified replacements ⇒ the manifest the
- * check runs against; the state file only wins where the file on disk is no
- * longer the bundled one (see runtime-state.ts).
+ * D-366: ONE effective-runtime resolution shared by the self-check and host
+ * wiring. Bundled manifest + verified override ⇒ effective engine path and
+ * manifest; `checkRuntime` validates yt-dlp at that effective path and leaves
+ * node / ffmpeg on the bundle.
  */
-export async function checkRuntimeForApp(
+export async function inspectRuntimeForApp(
   env: CheckRuntimeForAppEnv,
   options: CheckRuntimeForAppOptions = {},
-): Promise<RuntimeCheckReport> {
+): Promise<RuntimeCheckOutcome> {
   const runtimeDir = resolveRuntimeDir({
     isPackaged: () => env.isPackaged,
     resourcesPath: () => env.resourcesPath,
@@ -79,10 +98,34 @@ export async function checkRuntimeForApp(
     };
 
   const manifestPath = join(runtimeDir, 'runtime-manifest.json');
-  const manifest = await resolveEffectiveManifest(
-    { fs: ports.fs, hash }, runtimeDir, manifestPath, options.statePath,
+  const dataDir = options.dataDir
+    ?? (options.statePath === undefined ? appDataDir : dirname(options.statePath));
+  const state: RuntimeStateFile = options.statePath === undefined
+    ? { schemaVersion: 1, entries: {} }
+    : await readRuntimeState(options.stateIo ?? nodeRuntimeStateIo, options.statePath);
+  const manifest = validateManifest(await ports.fs.readText(manifestPath));
+  const effectiveEngine = await resolveEffectiveYtdlpEngine({
+    manifest,
+    state,
+    bundlePath: join(runtimeDir, YTDLP_MANIFEST_PATH),
+    overridePath: overridePathFor(dataDir),
+    io: { fs: ports.fs, hash },
+  });
+  const report = await checkRuntime(
+    { ...ports, hash },
+    effectiveEngine.manifest,
+    effectiveEngine.useOverride
+      ? { filePaths: { [YTDLP_MANIFEST_PATH]: effectiveEngine.path } }
+      : undefined,
   );
-  return checkRuntime({ ...ports, hash }, manifest ?? manifestPath);
+  return { report, effectiveEngine };
+}
+
+export async function checkRuntimeForApp(
+  env: CheckRuntimeForAppEnv,
+  options: CheckRuntimeForAppOptions = {},
+): Promise<RuntimeCheckReport> {
+  return (await inspectRuntimeForApp(env, options)).report;
 }
 
 /** Comma-joined labels of the REQUIRED items that failed the check (D-169). */
@@ -99,9 +142,17 @@ export function missingRequiredLabels(report: RuntimeCheckReport): string {
  * user saw `in://nC:\...//n//n…`.
  */
 export function runtimeCheckErrorMessage(report: RuntimeCheckReport): string {
+  // D-367: a verified override engine lives OUTSIDE the bundle directory, so
+  // name the extra directory a failing group is really read from. Unchanged
+  // (single directory) whenever every failing group sits on the bundle.
+  const extraDirs = [...new Set(report.items
+    .filter((item) => item.required && item.status !== 'OK')
+    .map((item) => item.absoluteDir.trim())
+    .filter((dir) => dir !== '' && dir !== report.runtimeDir))];
   return [
     'These required components are missing or damaged in:',
     report.runtimeDir,
+    ...(extraDirs.length > 0 ? ['', 'Also checked:', ...extraDirs] : []),
     '',
     missingRequiredLabels(report),
     '',
