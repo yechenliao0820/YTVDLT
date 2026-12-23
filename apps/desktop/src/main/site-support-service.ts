@@ -165,6 +165,12 @@ export class SiteSupportService {
    * it for free from the catalog's own report.
    */
   private identitySlot: { value: string; atMs: number } | null = null;
+  /**
+   * D-369: bumped by `invalidate()`. Anything that started before the bump (an
+   * in-flight `--version` probe, catalog listing or URL check) must not write
+   * its old-engine answer back into the freshly cleared caches when it lands.
+   */
+  private generation = 0;
 
   constructor(options: SiteSupportServiceOptions) {
     this.options = options;
@@ -197,25 +203,31 @@ export class SiteSupportService {
     const enginePath = this.options.enginePath;
 
     if (!force && this.catalogSlot !== null) {
+      const slot = this.catalogSlot;
       const version = await this.identity();
-      const age = this.options.clock.nowEpochMs() - this.catalogSlot.fetchedAtMs;
-      // R1-02: the slot was WRITTEN with the path the engine reported, so the
-      // lookup must resolve the same way. Comparing the injected path against a
-      // slot keyed on a different string made the cache miss 100% of the time
-      // whenever those two differed — a fresh `--list-extractors` subprocess on
-      // every panel open, while every unit test (same path on both sides) passed.
-      const path = this.slotPath(enginePath);
-      if (this.catalogSlot.key === extractorCacheKey(path, version, this.plugins())
-        && isCatalogFresh(this.catalogSlot.catalog, path, version, age,
-          this.options.catalogTtlMs ?? EXTRACTOR_CACHE_TTL_MS, this.plugins())) {
-        // R1-06: `cached` is reported HERE, where the hit actually happened,
-        // instead of being inferred by the IPC layer from "did the caller ask
-        // for a refresh".
-        return { ok: true, catalog: this.catalogSlot.catalog, cached: true };
+      // D-369: `identity()` awaits a subprocess; an engine update + invalidate()
+      // can land in between and clear the slot. Re-check the same object.
+      if (this.catalogSlot === slot) {
+        const age = this.options.clock.nowEpochMs() - slot.fetchedAtMs;
+        // R1-02: the slot was WRITTEN with the path the engine reported, so the
+        // lookup must resolve the same way. Comparing the injected path against a
+        // slot keyed on a different string made the cache miss 100% of the time
+        // whenever those two differed — a fresh `--list-extractors` subprocess on
+        // every panel open, while every unit test (same path on both sides) passed.
+        const path = this.slotPath(slot, enginePath);
+        if (slot.key === extractorCacheKey(path, version, this.plugins())
+          && isCatalogFresh(slot.catalog, path, version, age,
+            this.options.catalogTtlMs ?? EXTRACTOR_CACHE_TTL_MS, this.plugins())) {
+          // R1-06: `cached` is reported HERE, where the hit actually happened,
+          // instead of being inferred by the IPC layer from "did the caller ask
+          // for a refresh".
+          return { ok: true, catalog: slot.catalog, cached: true };
+        }
       }
     }
 
     if (this.catalogInflight !== null) return this.catalogInflight;
+    const generation = this.generation;
     const pending = (async (): Promise<ExtractorCatalogResult> => {
       const result = await engine.listExtractors();
       if (!result.ok) {
@@ -229,6 +241,12 @@ export class SiteSupportService {
         return result;
       }
       const catalog = result.catalog;
+      if (generation !== this.generation) {
+        // D-369: an engine update invalidated the cache while this listing was
+        // running. Return the answer to the caller that asked, but never cache
+        // the old-engine list under the new generation.
+        return { ok: true, catalog, cached: false };
+      }
       // Trust the engine's own reported path/version for the slot key, falling
       // back to the injected path when it did not report one. This keeps the
       // cache identity tied to WHAT RAN rather than to what we intended to run.
@@ -254,8 +272,8 @@ export class SiteSupportService {
    * The path component to COMPARE with — the exact expression the slot key was
    * built from. Split out so "write" and "read" can never drift apart again.
    */
-  private slotPath(fallback: string): string {
-    const reported = this.catalogSlot?.catalog.enginePath ?? '';
+  private slotPath(slot: CatalogSlot, fallback: string): string {
+    const reported = slot.catalog.enginePath ?? '';
     return reported === '' ? fallback : reported;
   }
 
@@ -291,6 +309,7 @@ export class SiteSupportService {
     // T5: a caller that already cancelled gets the CANCELLED state without
     // touching the caches — "stop" must never be answered from memory.
     if (signalAborted()) return cancelledVerdict(url);
+    const generation = this.generation;
     const engine = this.capability();
     if (engine === null) {
       return {
@@ -370,7 +389,7 @@ export class SiteSupportService {
         // An UNKNOWN engine version also disables caching: we cannot name the
         // engine that produced the verdict, so we cannot tell later whether it
         // still applies.
-        if (isCacheableSupport(result.state) && version !== '') {
+        if (generation === this.generation && isCacheableSupport(result.state) && version !== '') {
           this.rememberVerdict(key, result);
         }
         return result;
@@ -405,6 +424,9 @@ export class SiteSupportService {
 
   /** Drop everything, including the identity: call after an engine self-update. */
   invalidate(): void {
+    // D-369: bump FIRST so in-flight probes/listings/checks that started against
+    // the old engine cannot repopulate the cleared caches when they resolve.
+    this.generation += 1;
     this.catalogSlot = null;
     this.identitySlot = null;
     this.verdicts.clear();
@@ -417,6 +439,7 @@ export class SiteSupportService {
     if (this.identitySlot !== null && now - this.identitySlot.atMs < ttl) {
       return this.identitySlot.value;
     }
+    const generation = this.generation;
     let value = '';
     try {
       const raw = await this.options.engineVersion?.();
@@ -427,7 +450,11 @@ export class SiteSupportService {
       // caching entirely.
       value = '';
     }
-    this.identitySlot = { value, atMs: now };
+    // D-369: an invalidate() that landed while `--version` was in flight wins;
+    // never write the pre-update version back into the cleared slot.
+    if (generation === this.generation) {
+      this.identitySlot = { value, atMs: now };
+    }
     return value;
   }
 

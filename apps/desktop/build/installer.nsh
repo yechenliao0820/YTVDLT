@@ -91,6 +91,16 @@
   StrCpy $R4 ""
   ReadRegStr $R4 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
   ${if} $R4 == ""
+    ; D-369 (P4-2): an old install registered under the OTHER elevation scope
+    ; is still the legacy data source (per-machine -> per-user or vice versa).
+    ; Read both roots explicitly; a stale/missing directory simply degrades to
+    ; the migration script's "nothing to migrate" exit (never a failed install).
+    ReadRegStr $R4 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${endif}
+  ${if} $R4 == ""
+    ReadRegStr $R4 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${endif}
+  ${if} $R4 == ""
     StrCpy $R4 "$INSTDIR"
   ${endif}
   System::Call 'Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_SOURCE", t "$R4")'

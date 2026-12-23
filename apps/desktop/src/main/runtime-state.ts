@@ -92,6 +92,7 @@ function validEntry(value: unknown): value is RuntimeStateEntry {
     && typeof candidate['sizeBytes'] === 'number' && Number.isFinite(candidate['sizeBytes'])
     && candidate['sizeBytes'] > 0
     && typeof candidate['version'] === 'string'
+    && candidate['version'].trim() !== ''
     && typeof candidate['source'] === 'string'
     && typeof candidate['updatedAt'] === 'string';
 }
@@ -233,6 +234,11 @@ export async function resolveEffectiveManifest(
  * Record one successful in-place install. Best effort: a read-only or full disk
  * must never turn a working engine into a failed update — the caller logs the
  * false return and the next start simply keeps reporting the bundled truth.
+ *
+ * D-369: an entry with an empty/blank `version` is never written — it could
+ * never activate an override (`version-unparsable` in the strictly-newer gate)
+ * and used to overwrite a good entry when the post-swap `--version` probe
+ * failed transiently. Returns false so the caller logs the bookkeeping miss.
  */
 export async function recordRuntimeState(
   io: RuntimeStateIo,
@@ -240,6 +246,7 @@ export async function recordRuntimeState(
   fileName: string,
   entry: RuntimeStateEntry,
 ): Promise<boolean> {
+  if (typeof entry.version !== 'string' || entry.version.trim() === '') return false;
   try {
     const current = await readRuntimeState(io, path);
     const next: RuntimeStateFile = {

@@ -85,6 +85,10 @@ async function setup(options: {
   hash?: Partial<CorePorts['hash']>;
   engineExists?: boolean;
   intakeGate?: QueueIntakeGate;
+  /** D-369: per-call spawn override (e.g. fail only the post-swap probe). */
+  spawn?: CorePorts['process']['spawn'];
+  expectedVersion?: string;
+  targetPath?: string;
 } = {}) {
   const mem = createInMemoryPorts();
   const bytes = options.bytes ?? NEW_BYTES;
@@ -98,6 +102,7 @@ async function setup(options: {
     ...mem.ports,
     fs: { ...mem.ports.fs, ...(options.fs ?? {}) },
     hash: { ...mem.ports.hash, ...(options.hash ?? {}) },
+    process: { ...mem.ports.process, ...(options.spawn === undefined ? {} : { spawn: options.spawn }) },
   };
   const logger = new Logger({ ports, appVersion: '0.1.0' });
   const gate = options.intakeGate ?? gateOf();
@@ -108,6 +113,8 @@ async function setup(options: {
     intakeGate: gate,
     enginePath: ENGINE,
     channel: 'stable',
+    ...(options.expectedVersion === undefined ? {} : { expectedVersion: options.expectedVersion }),
+    ...(options.targetPath === undefined ? {} : { targetPath: options.targetPath }),
   });
   return { mem, updater, gate, hash };
 }
@@ -315,5 +322,64 @@ describe('D-171 · queue idle gate (waitForIdle)', () => {
     expect(textOf(mem, ENGINE)).toBe('old-engine');
     expect(mem.state.bytes.has(`${ENGINE}.new`)).toBe(false);
     expect(mem.state.bytes.has(`${ENGINE}.bak`)).toBe(false);
+  });
+});
+
+describe('D-369 · post-swap --version failure never commits an empty version', () => {
+  it('falls back to the checked release version instead of returning toVersion ""', async () => {
+    const spawn = (async () => {
+      if (spawn.calls === 0) {
+        spawn.calls += 1;
+        return { exitCode: 0, stdout: '2026.10.26\n', stderr: '', timedOut: false };
+      }
+      spawn.calls += 1;
+      throw new Error('EBUSY: file locked by antivirus');
+    }) as CorePorts['process']['spawn'] & { calls: number };
+    spawn.calls = 0;
+    const { mem, updater } = await setup({ spawn, expectedVersion: '2026.11.23' });
+    const result = await updater.update();
+    expect(result.changed).toBe(true);
+    expect(result.toVersion).toBe('2026.11.23');
+    expect(textOf(mem, ENGINE)).toBe('new-engine');
+    expect(mem.state.bytes.has(`${ENGINE}.bak`)).toBe(false);
+  });
+
+  it('rolls back to .bak and reports version-unreadable when no fallback version exists', async () => {
+    const spawn = (async () => {
+      if (spawn.calls === 0) {
+        spawn.calls += 1;
+        return { exitCode: 0, stdout: '2026.10.26\n', stderr: '', timedOut: false };
+      }
+      spawn.calls += 1;
+      throw new Error('EBUSY: file locked by antivirus');
+    }) as CorePorts['process']['spawn'] & { calls: number };
+    spawn.calls = 0;
+    const { mem, updater } = await setup({ spawn });
+    const result = await updater.update();
+    expect(result.changed).toBe(false);
+    expect(result.reason).toBe('version-unreadable');
+    expect(result.rolledBack).toBe(true);
+    expect(textOf(mem, ENGINE)).toBe('old-engine');
+    expect(mem.state.bytes.has(`${ENGINE}.bak`)).toBe(false);
+  });
+
+  it('removes a first-ever override (no .bak) when its version stays unreadable', async () => {
+    const target = 'C:/data/runtime-overrides/yt-dlp.exe';
+    const spawn = (async () => {
+      if (spawn.calls === 0) {
+        spawn.calls += 1;
+        return { exitCode: 0, stdout: '2026.10.26\n', stderr: '', timedOut: false };
+      }
+      spawn.calls += 1;
+      throw new Error('EBUSY: file locked by antivirus');
+    }) as CorePorts['process']['spawn'] & { calls: number };
+    spawn.calls = 0;
+    const { mem, updater } = await setup({ spawn, targetPath: target });
+    const result = await updater.update();
+    expect(result.changed).toBe(false);
+    expect(result.reason).toBe('version-unreadable');
+    expect(result.rolledBack).toBe(true);
+    expect(mem.state.bytes.has(target)).toBe(false);
+    expect(textOf(mem, ENGINE)).toBe('old-engine');
   });
 });

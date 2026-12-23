@@ -78,6 +78,10 @@ describe('M5-5 · engine update · real filesystem (L2-local)', () => {
     const before = sha256(enginePath);
     const updater = new SelfUpdater({
       ports, logger, source, intakeGate: null, enginePath, channel: 'stable',
+      // D-369: the temp "engine" is plain text (not executable), so the
+      // post-swap `--version` probe cannot run; production passes the freshly
+      // checked release version for exactly this fallback.
+      expectedVersion: '2026.11.07',
     });
 
     const result = await updater.update();
@@ -178,6 +182,8 @@ describe('M5-5 · engine update · real filesystem (L2-local)', () => {
     const gate = createQueueIntakeGate(() => queue);
     const updater = new SelfUpdater({
       ports, logger, source, intakeGate: gate, enginePath, channel: 'stable',
+      // D-369: plain-text fixture cannot answer `--version`; see test 1.
+      expectedVersion: '2026.11.08',
     });
 
     const result = await updater.update();
