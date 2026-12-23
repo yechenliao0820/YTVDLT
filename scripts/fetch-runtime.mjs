@@ -69,11 +69,11 @@ const NODE_ZIP_ENTRY = `node-${NODE_TAG}-win-x64/node.exe`;
 //   4. `node scripts/fetch-runtime.mjs --only=ffmpeg` then `--finalize`,
 //      commit the manifest together with this file.
 const FFMPEG_REPO = 'FFmpeg-Builds/FFmpeg-Builds';
-const FFMPEG_TAG = 'autobuild-2026-12-08-12-40';
+const FFMPEG_TAG = 'autobuild-2026-12-22-12-44';
 const FFMPEG_RELEASE_API = `https://api.github.com/repos/${FFMPEG_REPO}/releases/tags/${FFMPEG_TAG}`;
 const FFMPEG_RELEASE_BASE = `https://github.com/${FFMPEG_REPO}/releases/download/${FFMPEG_TAG}`;
-const FFMPEG_PINNED_ASSET = 'ffmpeg-n9.1-15-gf808c539ae-win64-lgpl-shared-9.1.zip';
-const FFMPEG_PINNED_SIZE = 82_801_119;
+const FFMPEG_PINNED_ASSET = 'ffmpeg-n9.1-55-g7b14643730-win64-lgpl-shared-9.1.zip';
+const FFMPEG_PINNED_SIZE = 82_925_679;
 // Version-line builds carry a git hash in the name under a dated tag
 // (`…-n9.1-15-gf808c539ae-…`), the rolling tag spelled them `-n9.1-latest-…`;
 // both forms stay accepted so a half-updated constant pair fails loudly at the
