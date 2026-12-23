@@ -111,6 +111,21 @@ describe('D-358 · pre-uninstall user-data migration in the installer', () => {
     expect(SCRIPT).toContain('StrCpy $R4 "$INSTDIR"');
     expect(SCRIPT).toContain('Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_SOURCE", t "$R4")');
     expect(SCRIPT).toContain('Kernel32::SetEnvironmentVariable(t "YTVDLT_MIGRATE_TARGET", t "$APPDATA\\YTVDLT")');
+    // D-369 (P4-2): cross-scope upgrades (old per-machine, new per-user or the
+    // reverse) must still find the old InstallLocation: after the current
+    // SHELL_CONTEXT root, read BOTH explicit roots before falling back to $INSTDIR.
+    const migrateEnv = SCRIPT.slice(
+      SCRIPT.indexOf('!macro ytvdltSetMigrateEnv'),
+      SCRIPT.indexOf('!macro ytvdltMigrateUserData'),
+    );
+    const shell = migrateEnv.indexOf('ReadRegStr $R4 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation');
+    const hklm = migrateEnv.indexOf('ReadRegStr $R4 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation');
+    const hkcu = migrateEnv.indexOf('ReadRegStr $R4 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation');
+    const fallback = migrateEnv.indexOf('StrCpy $R4 "$INSTDIR"');
+    expect(shell).toBeGreaterThan(-1);
+    expect(hklm).toBeGreaterThan(shell);
+    expect(hkcu).toBeGreaterThan(hklm);
+    expect(fallback).toBeGreaterThan(hkcu);
     expect(existsSync(join(ROOT, 'apps/desktop/build/migrate-user-data.ps1'))).toBe(true);
     // Windows PowerShell 5.1 reads BOM-less files as ANSI: the script must be ASCII.
     expect(/^[\x00-\x7F]*$/.test(MIGRATION_SCRIPT)).toBe(true);

@@ -23,6 +23,7 @@ import type {
 import type { ILogger } from '@ytvdlt/core';
 import { SelfUpdater, parseChecksums } from '@ytvdlt/engine-ytdlp';
 import { downloadToFile, type DownloadRequest, type DownloadResult } from './adapters/http-download.js';
+import { parseNumericVersion } from './runtime-overrides.js';
 import { isPortableRuntime, nodeRuntimeStateIo, recordRuntimeState } from './runtime-state.js';
 
 /** Same shape `SelfUpdater` needs; kept structural so tests need no core ports. */
@@ -180,9 +181,20 @@ export class EngineUpdateService {
     }
     this.checking = true;
     this.state = { ...this.state, phase: 'checking', message: '', canCancel: false };
+    // D-369 (P4-1): a download may start while `checkLatest()` (or
+    // `persistLatest()`) is in flight — e.g. the panel was already `available`
+    // from the persisted hint. Once a download owns `state`, this check must
+    // never overwrite its downloading/installing/done phase with a stale answer.
+    const superseded = (): boolean => this.pending !== null || this.state.phase !== 'checking';
     try {
       const item = await this.deps.checkLatest();
       this.checking = false;
+      if (superseded()) {
+        await this.deps.logger.info('engine-update', 'check result superseded by an engine update task', {
+          phase: this.state.phase,
+        });
+        return this.result(true, 'check', this.state.message);
+      }
       if (item.error !== null) {
         this.state = {
           ...this.state, phase: 'error', canCancel: false,
@@ -192,6 +204,13 @@ export class EngineUpdateService {
       }
       const latest = item.latestVersion ?? '';
       if (latest !== '') await this.deps.persistLatest(latest);
+      // D-369: `persistLatest` is async too; re-check before touching `state`.
+      if (superseded()) {
+        await this.deps.logger.info('engine-update', 'check result superseded by an engine update task', {
+          phase: this.state.phase,
+        });
+        return this.result(true, 'check', this.state.message);
+      }
       this.state = {
         ...this.state,
         phase: item.updateAvailable ? 'available' : 'done',
@@ -212,6 +231,12 @@ export class EngineUpdateService {
       return this.result(true, 'check', this.state.message);
     } catch (error) {
       this.checking = false;
+      if (superseded()) {
+        await this.deps.logger.info('engine-update', 'check failure superseded by an engine update task', {
+          phase: this.state.phase, detail: messageOf(error),
+        });
+        return this.result(false, 'check', messageOf(error));
+      }
       this.state = { ...this.state, phase: 'error', canCancel: false, message: `检查失败：${messageOf(error)}` };
       return this.result(false, 'check', this.state.message);
     }
@@ -306,6 +331,13 @@ export class EngineUpdateService {
       // 3) Swap through SelfUpdater: pause intake → wait idle → .bak → rename →
       //    post-swap hash → rollback on any failure. Unchanged D-62/D-171/P3-1.
       const bytes = await (deps.fileIo ?? nodeEngineFileIo).readFile(stagingPath);
+      // D-369: only a version observed by a check in THIS session can stand in
+      // for a failed post-swap `--version` probe. A persisted hint from an older
+      // session may be older than the bytes just downloaded, so it is not used.
+      const checkedLatest = this.state.checkedAt === null ? null : this.state.latestVersion;
+      const expectedVersion = checkedLatest !== null && parseNumericVersion(checkedLatest) !== null
+        ? checkedLatest
+        : undefined;
       const updater = new SelfUpdater({
         ports: deps.ports,
         logger: deps.logger,
@@ -318,6 +350,7 @@ export class EngineUpdateService {
         enginePath,
         targetPath,
         channel: 'stable',
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
       });
       const result = await updater.update();
       await this.discard(stagingPath);
@@ -328,10 +361,20 @@ export class EngineUpdateService {
           canCancel: false,
           message: result.reason === 'up-to-date' ? '已是最新版本'
             : result.reason === 'queue-busy' ? '有下载任务正在进行，稍后再更新'
-              : `更新未完成（${result.reason ?? '未知原因'}）`,
+              : result.reason === 'version-unreadable'
+                ? (result.rolledBack === true
+                  ? '无法读取新引擎的版本号，已回滚到原引擎'
+                  : '无法读取新引擎的版本号，更新未完成')
+                : `更新未完成（${result.reason ?? '未知原因'}）`,
         };
         return this.result(result.reason === 'up-to-date', 'download', this.state.message);
       }
+
+      // D-369: SelfUpdater only returns changed:true with a non-empty version
+      // (probe -> checked release version -> rollback). Keep a defensive guard
+      // here so `''` can never reach runtime-state.json / persisted hints even
+      // if that contract regresses.
+      const toVersion = result.toVersion.trim();
 
       // 4) Record the verified replacement (D-319) + refresh the hash cache.
       // D-334: 引擎已经换好——记账失败只能降级告警，绝不能说成「下载失败」，
@@ -340,11 +383,13 @@ export class EngineUpdateService {
         const stat = await (deps.fileIo ?? nodeEngineFileIo).stat(targetPath).catch(() => null);
         if (stat === null) {
           await deps.logger.warn('engine-update', 'post-swap stat failed; runtime state not recorded');
+        } else if (toVersion === '') {
+          await deps.logger.warn('engine-update', 'updated engine reported no version; runtime state not recorded');
         } else {
           const recorded = await recordRuntimeState(nodeRuntimeStateIo, deps.statePath, 'yt-dlp.exe', {
             sha256: entry.sha256.toLowerCase(),
             sizeBytes: stat.size,
-            version: result.toVersion,
+            version: toVersion,
             source: 'component-update',
             updatedAt: new Date().toISOString(),
           });
@@ -353,7 +398,7 @@ export class EngineUpdateService {
           }
           await this.patchHashCache(targetPath, stat.size, stat.mtimeMs, entry.sha256.toLowerCase());
         }
-        await deps.persistLatest(result.toVersion);
+        if (toVersion !== '') await deps.persistLatest(toVersion);
       } catch (error) {
         await deps.logger.warn('engine-update', 'post-swap bookkeeping failed', {
           detail: messageOf(error),
@@ -373,14 +418,14 @@ export class EngineUpdateService {
       this.state = {
         ...this.state,
         phase: 'done',
-        installedVersion: result.toVersion,
-        latestVersion: result.toVersion,
+        installedVersion: toVersion === '' ? this.state.installedVersion : toVersion,
+        latestVersion: toVersion === '' ? this.state.latestVersion : toVersion,
         updateAvailable: false,
         canCancel: false,
-        message: `已更新到 ${result.toVersion}`,
+        message: toVersion === '' ? '引擎已更新，但版本号无法读取，请重新检查更新' : `已更新到 ${toVersion}`,
       };
       await deps.logger.info('engine-update', 'engine updated', {
-        from: result.fromVersion, to: result.toVersion,
+        from: result.fromVersion, to: toVersion,
       });
       return this.result(true, 'download', this.state.message);
     } catch (error) {

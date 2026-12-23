@@ -242,6 +242,12 @@ export interface SiteSupportPortLike {
   catalog(force?: boolean): Promise<ExtractorCatalogResult>;
   /** T5: the optional signal is the caller's cancellation (see SiteSupportService). */
   check(url: string, force?: boolean, signal?: SpawnAbortSignal): Promise<UrlSupportResult>;
+  /**
+   * D-369: drop the cached catalog / engine identity / verdicts after the
+   * engine binary changed in-session (verified in-app update). Optional so
+   * historical test doubles stay valid; the production service always has it.
+   */
+  invalidate?(): void;
 }
 
 /**

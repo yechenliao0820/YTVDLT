@@ -592,8 +592,12 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
         },
       ],
       baseUrl: resolveComponentFeed(host.m4.task.config),
-      // D-367: a legacy blocking swap must refresh the effective engine too.
-      onComponentChanged: async () => { await effectiveEngine.refresh(); },
+      // D-367/D-369: a legacy blocking swap must refresh the effective engine
+      // AND drop the site-support caches (the memoised `--version` /
+      // `--list-extractors` slot otherwise keeps answering for the old binary).
+      onComponentChanged: async () => {
+        try { await effectiveEngine.refresh(); } finally { host.siteSupport.invalidate(); }
+      },
       intakeGate,
     });
 
@@ -613,8 +617,13 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       enginePath,
       enginePathProvider: () => effectiveEngine.path(),
       targetPath: overrideTargetPath,
-      // D-367: after a verified swap the host re-resolves the effective engine.
-      onUpdated: async () => { await effectiveEngine.refresh(); },
+      // D-367/D-369: after a verified swap the host re-resolves the effective
+      // engine AND invalidates the site-support cache (identitySlot is memoised
+      // for the catalog TTL, so the old version would otherwise keep hitting
+      // the old catalog / verdicts for up to 10 minutes).
+      onUpdated: async () => {
+        try { await effectiveEngine.refresh(); } finally { host.siteSupport.invalidate(); }
+      },
       statePath,
       cachePath,
       fetchChecksums: () => engineChecksumSource.fetchChecksums(),

@@ -380,3 +380,29 @@ describe('D-366 · D-332 arbitration requires a strictly newer state version', (
     expect(applied.items[0]?.sha256).toBe(sha256Of(UPDATED));
   });
 });
+
+describe('D-369 · an empty recorded version is never trusted or written', () => {
+  const PATH = 'C:/data/runtime-state.json';
+
+  it('readRuntimeState drops entries whose version is empty or blank', async () => {
+    const { io } = fakeIo({
+      [PATH]: JSON.stringify({
+        schemaVersion: 1,
+        entries: {
+          'yt-dlp.exe': { ...entry(UPDATED), version: '' },
+          'node.exe': { ...entry(UPDATED), version: '   ' },
+        },
+      }),
+    });
+    const state = await readRuntimeState(io, PATH);
+    expect(state.entries).toEqual({});
+  });
+
+  it('recordRuntimeState refuses an empty version and leaves the existing file untouched', async () => {
+    const before = JSON.stringify(stateWith('yt-dlp.exe', entry(UPDATED, '2026.11.23')));
+    const { io, files } = fakeIo({ [PATH]: before });
+    await expect(recordRuntimeState(io, PATH, 'yt-dlp.exe', entry(UPDATED, ''))).resolves.toBe(false);
+    await expect(recordRuntimeState(io, PATH, 'yt-dlp.exe', entry(UPDATED, '   '))).resolves.toBe(false);
+    expect(files.get(PATH)).toBe(before);
+  });
+});

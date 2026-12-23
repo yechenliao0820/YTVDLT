@@ -489,6 +489,110 @@ describe('TASK-03 · SiteSupportService', () => {
     // The oldest entries are evicted; no crash, no unbounded growth.
     expect((await service.check('https://a.test/4')).cached).toBe(true);
   });
+
+  it('D-369: invalidate() drops the memoised identity, catalog and verdicts immediately', async () => {
+    let version = '2026.10.26';
+    let catalogCalls = 0;
+    let checks = 0;
+    const engine = {
+      async listExtractors() {
+        catalogCalls += 1;
+        return { ok: true as const, catalog: catalogOf({ engineVersion: version }), cached: false };
+      },
+      async checkUrlSupport(url: string) { checks += 1; return verdict('SUPPORTED', { url }); },
+      async version() { return version; },
+    };
+    const clock = clockAt();
+    const service = new SiteSupportService({
+      engine, enginePath: 'C:/rt/yt-dlp.exe',
+      engineVersion: async () => version, jsRuntimePath: 'C:/rt/node.exe', clock,
+    });
+    expect((await service.catalog()).ok).toBe(true);
+    expect((await service.check('https://a.test/1')).cached).toBe(false);
+    // Inside the TTL both are served from cache (the pre-D-369 behaviour).
+    const cachedCatalog = await service.catalog();
+    expect(cachedCatalog.ok && cachedCatalog.cached).toBe(true);
+    expect((await service.check('https://a.test/1')).cached).toBe(true);
+    expect(catalogCalls).toBe(1);
+    expect(checks).toBe(1);
+
+    // Engine self-update in the SAME session: path/version changed, caller
+    // invalidates the caches (D-369) instead of waiting out the 10-minute TTL.
+    version = '2026.11.01';
+    clock.advance(1_000);
+    service.invalidate();
+
+    const fresh = await service.catalog();
+    expect(catalogCalls).toBe(2);
+    expect(fresh.ok && fresh.cached).toBe(false);
+    expect(fresh.ok && fresh.catalog.engineVersion).toBe('2026.11.01');
+    const rechecked = await service.check('https://a.test/1');
+    expect(checks).toBe(2);
+    expect(rechecked.cached).toBe(false);
+  });
+
+  it('D-369: an identity probe in flight during invalidate() never writes the old version back', async () => {
+    let version = '2026.10.26';
+    let versionCalls = 0;
+    let releaseProbe: (() => void) | null = null;
+    const { engine } = fakeEngine({ catalog: catalogOf() });
+    const service = new SiteSupportService({
+      engine, enginePath: 'C:/rt/yt-dlp.exe',
+      engineVersion: async () => {
+        versionCalls += 1;
+        if (versionCalls === 1) {
+          await new Promise<void>((resolve) => { releaseProbe = resolve; });
+          return '2026.10.26';
+        }
+        return version;
+      },
+      jsRuntimePath: 'C:/rt/node.exe', clock: clockAt(),
+    });
+    const first = service.check('https://a.test/1');
+    await Promise.resolve();
+    version = '2026.11.01';
+    service.invalidate();
+    releaseProbe?.();
+    await first;
+    // Without the generation guard, the old '2026.10.26' would have been
+    // memoised for the TTL and the second call would never re-probe.
+    await service.check('https://a.test/1');
+    expect(versionCalls).toBe(2);
+  });
+
+  it('D-369: a catalog listing in flight during invalidate() is not cached after it lands', async () => {
+    let releases: Array<() => void> = [];
+    let calls = 0;
+    const engine = {
+      listExtractors() {
+        calls += 1;
+        const batch = calls;
+        const catalog = catalogOf({ engineVersion: batch === 1 ? '2026.10.26' : '2026.11.01' });
+        if (batch === 1) {
+          return new Promise<{ ok: true; catalog: ExtractorCatalog; cached: false }>((resolve) => {
+            releases.push(() => resolve({ ok: true, catalog, cached: false }));
+          });
+        }
+        return Promise.resolve({ ok: true as const, catalog, cached: false });
+      },
+      async checkUrlSupport(url: string) { return verdict('SUPPORTED', { url }); },
+      async version() { return '2026.11.01'; },
+    };
+    const service = new SiteSupportService({
+      engine, enginePath: 'C:/rt/yt-dlp.exe',
+      engineVersion: async () => '2026.11.01', jsRuntimePath: 'C:/rt/node.exe', clock: clockAt(),
+    });
+    const first = service.catalog();
+    // Let the first listing start, then invalidate before it resolves.
+    await Promise.resolve();
+    service.invalidate();
+    releases.forEach((release) => release());
+    const firstResult = await first;
+    expect(firstResult.ok).toBe(true);
+    const second = await service.catalog();
+    expect(calls).toBe(2);
+    expect(second.ok && second.cached).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

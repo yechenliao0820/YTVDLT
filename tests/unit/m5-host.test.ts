@@ -386,3 +386,12 @@ describe('m5 host · auth sign-in surface reaches the auth handlers (D-346)', ()
     bare.built.dispose();
   });
 });
+
+describe('D-369 · site-support service exposed for post-update cache invalidation', () => {
+  it('createM5Host returns the concrete SiteSupportService with invalidate()', async () => {
+    const { built } = await host();
+    expect(typeof built.siteSupport.invalidate).toBe('function');
+    expect(() => built.siteSupport.invalidate()).not.toThrow();
+    built.dispose();
+  });
+});

@@ -47,6 +47,14 @@ export interface SelfUpdaterDeps {
   readonly componentFileName?: string;
   /** Human label for logs, e.g. `yt-dlp`. Defaults to the file name. */
   readonly componentLabel?: string;
+  /**
+   * D-369: release version the caller verified this binary belongs to (the
+   * freshly checked `latestVersion`). Used ONLY when the post-swap `--version`
+   * probe returns `''`: the bytes already matched the release SHA-256 manifest,
+   * so recording the known release version keeps the override activatable
+   * instead of committing an empty version.
+   */
+  readonly expectedVersion?: string;
 }
 
 /** `SHA2-256SUMS` line: `<64 hex>  [*]<file>`. */
@@ -139,6 +147,31 @@ export class SelfUpdater {
 
   private targetPath(): string {
     return this.deps.targetPath ?? this.deps.enginePath;
+  }
+
+  /**
+   * D-369: undo a swap whose installed version could not be determined. With a
+   * prior target, restore `.bak` exactly like any other rollback; for a
+   * first-ever override there is no backup, so remove the inert file instead
+   * of leaving an unverifiable copy in runtime-overrides.
+   */
+  private async rollbackUnreadableVersion(targetPath: string, hadTarget: boolean): Promise<boolean> {
+    if (hadTarget) return this.rollback();
+    try {
+      if (await this.deps.ports.fs.exists(targetPath)) {
+        await this.deps.ports.fs.unlink(targetPath);
+      }
+      await this.deps.logger.warn('self-update', 'removed override with unreadable version (no prior target)', {
+        enginePath: targetPath,
+      });
+      return true;
+    } catch (error) {
+      await this.deps.logger.error('self-update', 'failed to remove override with unreadable version', {
+        enginePath: targetPath,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
   }
 
   /** Restore `<targetPath>.bak` over the target; returns true when it worked. */
@@ -260,7 +293,8 @@ export class SelfUpdater {
       // D-366: the override directory may not exist yet on first update.
       const targetDir = directoryOf(targetPath);
       if (targetDir !== '') await ports.fs.mkdir(targetDir);
-      if (await ports.fs.exists(targetPath)) {
+      const hadTarget = await ports.fs.exists(targetPath);
+      if (hadTarget) {
         await ports.fs.writeBytesAtomic(`${targetPath}.bak`, await ports.fs.readBytes(targetPath));
       }
       await ports.fs.writeBytesAtomic(`${targetPath}.new`, bytes);
@@ -274,6 +308,31 @@ export class SelfUpdater {
         });
         const rolledBack = await this.rollback();
         return this.result(fromVersion, fromVersion, false, 'checksum-mismatch', rolledBack);
+      }
+
+      // D-369: the override layer only activates a file whose recorded version
+      // is parseable AND strictly newer than the bundle. A transient AV/indexer
+      // lock can make the post-swap `--version` probe fail; fall back to the
+      // release version the caller just checked, and if that is absent too, roll
+      // back rather than commit an empty version (which would sit in
+      // runtime-state.json as `version: ''`, keep the override inert forever
+      // and print "已更新到 " with no version).
+      let toVersion = await this.installedVersion(targetPath);
+      if (toVersion === '') {
+        const expected = (this.deps.expectedVersion ?? '').trim();
+        if (expected !== '') {
+          toVersion = expected;
+          await logger.warn('self-update', 'version probe failed after swap; using checked release version', {
+            component: this.label(), version: expected,
+          });
+        }
+      }
+      if (toVersion === '') {
+        const rolledBack = await this.rollbackUnreadableVersion(targetPath, hadTarget);
+        await logger.error('self-update', 'post-swap version unreadable; update rolled back', {
+          component: this.label(), rolledBack,
+        });
+        return this.result(fromVersion, fromVersion, false, 'version-unreadable', rolledBack);
       }
 
       // P3-1: the swap and its post-swap hash check have already succeeded, so
@@ -290,7 +349,6 @@ export class SelfUpdater {
           detail: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
         });
       }
-      const toVersion = await this.installedVersion(targetPath);
       await logger.info('self-update', 'component updated', {
         component: this.label(), fromVersion, toVersion, channel,
       });

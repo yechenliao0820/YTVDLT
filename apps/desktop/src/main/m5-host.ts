@@ -32,7 +32,6 @@ import { randomUUID } from 'node:crypto';
 import { PlaylistPreviewService } from './playlist-preview-service.js';
 import { runWithPrecheckAuth } from './auth/auth-runtime.js';
 import { SiteSupportService, type SiteSupportAuthPort } from './site-support-service.js';
-import type { SiteSupportPortLike } from './m5-channels.js';
 import { createStarPromptService } from './star-prompt-service.js';
 import { createPowerOffService, type PowerOffService } from './power-off-service.js';
 import type { AuthLoginPortLike, AuthPortLike } from './m5-auth-handlers.js';
@@ -161,6 +160,11 @@ export interface M5Host {
   readonly channels: readonly string[];
   /** Main-process ticket store; cleared on `before-quit`. */
   readonly playlistPreview: PlaylistPreviewService;
+  /**
+   * D-369: supported-sites / URL-precheck service. Exposed so the startup host
+   * can `invalidate()` its caches after an in-app engine swap.
+   */
+  readonly siteSupport: SiteSupportService;
   readonly appearance: () => Promise<AppearanceDto>;
   /** Static About-box payload (M5-4). */
   readonly aboutInfo: () => AboutInfo;
@@ -329,7 +333,11 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
   // build the engine — the resolved absolute path and the version it reads —
   // so a self-update changes the cache key and invalidates the list by
   // construction (§3.2), without anyone remembering to clear a cache.
-  const siteSupport: SiteSupportPortLike = new SiteSupportService({
+  // D-369: concrete type (not just SiteSupportPortLike) so the startup host can
+  // call `invalidate()` after an in-app engine swap — the identity slot is
+  // memoised for the catalog TTL, so "the key changes by construction" only
+  // holds once somebody drops the memo.
+  const siteSupport = new SiteSupportService({
     engine: options.engine,
     // Required upstream (R1-02), so this can never silently become `''`.
     enginePath: options.enginePath,
@@ -466,6 +474,9 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     gateway,
     channels: M5_CHANNELS,
     playlistPreview,
+    // D-369: returned so the startup host can invalidate the site-support
+    // caches after an in-app engine swap (D-365/D-367 override path).
+    siteSupport,
     appearance: async () => gateway.dispatch(IPC_CHANNELS.SETTINGS_GET, {}) as Promise<AppearanceDto>,
     aboutInfo,
     taskDetail: m4.taskDetail,

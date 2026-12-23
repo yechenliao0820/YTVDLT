@@ -68,8 +68,17 @@ function setup(options: {
   persistThrows?: boolean;
   /** D-366: derive a separate override target path from the temp dataDir. */
   resolveTargetPath?: (dataDir: string) => string;
+  /** D-369: per-call spawn override (e.g. fail only the post-swap probe). */
+  spawn?: (file: string, argv: readonly string[], opts: any) => Promise<any>;
+  /** D-369: replace the default checkLatest answer (e.g. a deferred check). */
+  checkLatest?: () => Promise<any>;
+  /** D-369: seed the persisted hint so the panel starts `available`. */
+  persistedLatest?: string;
 } = {}): Setup {
-  const { ports, state } = createInMemoryPorts();
+  const { ports: basePorts, state } = createInMemoryPorts();
+  const ports = options.spawn === undefined
+    ? basePorts
+    : { ...basePorts, process: { ...basePorts.process, spawn: options.spawn } };
   state.files.set(ENGINE, OLD);
   state.spawnResults.set('yt-dlp.exe', {
     exitCode: 0, stdout: `${NEW_VERSION}\n`, stderr: '', timedOut: false,
@@ -100,14 +109,14 @@ function setup(options: {
     cachePath: join(dataDir, 'runtime-hash-cache.json'),
     fetchChecksums: async () => sums,
     binaryUrl: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe',
-    checkLatest: async () => ({
+    checkLatest: options.checkLatest ?? (async () => ({
       id: 'yt-dlp', label: 'yt-dlp',
       installedVersion: '2026.10.26',
       latestVersion: withUpdate ? NEW_VERSION : '2026.10.26',
       updateAvailable: withUpdate,
       error: null,
-    }),
-    readPersistedLatest: () => '',
+    })),
+    readPersistedLatest: () => options.persistedLatest ?? '',
     persistLatest: async (version: string) => {
       if (control.persistThrows) throw new Error('EACCES: read-only');
       persisted.push(version);
@@ -457,5 +466,72 @@ describe('D-366 · engine update writes the runtime override, never the bundle',
       mtimeMs: 1_000,
       sha256: sha256Of(NEW),
     });
+  });
+});
+
+describe('D-369 · post-swap version probe failure never commits an empty version', () => {
+  /** 1st spawn = fromVersion probe before the swap; every later probe fails. */
+  function spawnFirstOkThenFail() {
+    const fn = (async () => {
+      fn.calls += 1;
+      if (fn.calls === 1) return { exitCode: 0, stdout: '2026.10.26\n', stderr: '', timedOut: false };
+      throw new Error('EBUSY: file locked by antivirus');
+    }) as ((file: string, argv: readonly string[], opts: any) => Promise<any>) & { calls: number };
+    fn.calls = 0;
+    return fn;
+  }
+
+  it('uses the freshly checked release version when the post-swap probe fails', async () => {
+    const s = setup({ spawn: spawnFirstOkThenFail() });
+    await s.service.check();
+    const result = await s.service.download();
+    expect(result.ok).toBe(true);
+    expect(result.state.phase).toBe('done');
+    expect(result.state.installedVersion).toBe(NEW_VERSION);
+    expect(result.state.message).toBe(`已更新到 ${NEW_VERSION}`);
+    const recorded = JSON.parse(readFileSync(join(s.dataDir, 'runtime-state.json'), 'utf8'));
+    expect(recorded.entries['yt-dlp.exe'].version).toBe(NEW_VERSION);
+    expect(s.persisted).toContain(NEW_VERSION);
+  });
+
+  it('without a fresh check version, rolls back and never writes version:"" or persists ""', async () => {
+    const s = setup({ spawn: spawnFirstOkThenFail(), persistedLatest: NEW_VERSION });
+    const result = await s.service.download();
+    expect(result.ok).toBe(false);
+    expect(result.state.phase).toBe('error');
+    expect(result.message).toContain('无法读取新引擎的版本号');
+    expect(engineContent(s)).toBe(OLD);
+    expect(s.persisted).toEqual([]);
+    expect(existsSync(join(s.dataDir, 'runtime-state.json'))).toBe(false);
+  });
+});
+
+describe('D-369 (P4-1) · a download started during check() keeps ownership of state', () => {
+  it('the late check answer never overwrites downloading/installing', async () => {
+    let releaseCheck: (item: any) => void = () => undefined;
+    const gate = deferred();
+    const s = setup({
+      persistedLatest: NEW_VERSION,
+      holdAtInstall: gate.promise,
+      checkLatest: () => new Promise((resolve) => { releaseCheck = resolve; }),
+    });
+    const checking = s.service.check();
+    expect(s.service.stateOf().phase).toBe('checking');
+    const downloading = s.service.download();
+    await waitFor(() => s.service.stateOf().phase === 'installing');
+
+    releaseCheck({
+      id: 'yt-dlp', label: 'yt-dlp', installedVersion: '2026.10.26',
+      latestVersion: NEW_VERSION, updateAvailable: true, error: null,
+    });
+    const checkResult = await checking;
+    expect(checkResult.state.phase).toBe('installing');
+    expect(s.service.stateOf().phase).toBe('installing');
+
+    gate.release();
+    const downloadResult = await downloading;
+    expect(downloadResult.ok).toBe(true);
+    expect(downloadResult.state.phase).toBe('done');
+    expect(downloadResult.state.installedVersion).toBe(NEW_VERSION);
   });
 });
