@@ -62,8 +62,15 @@ export function createNodeProbePort(): ProbePort {
       } finally {
         await handle.close();
       }
-      await fs.rm(path, { force: true });
-      await fs.rename(tmp, path);
+      // D-370: rename-over-existing is atomic on this platform (same primitive
+      // as runtime-state.ts). Removing the target first left a window where a
+      // failed rename lost the old file and stranded the .tmp beside it.
+      try {
+        await fs.rename(tmp, path);
+      } catch (error) {
+        await fs.rm(tmp, { force: true }).catch(() => undefined);
+        throw error;
+      }
     },
     async unlink(path: string): Promise<void> {
       await fs.rm(path, { force: true });

@@ -821,16 +821,21 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     }
   }
 
-  async function skipCurrentVersion(): Promise<AppUpdateState> {
+  async function applySkipCurrentVersion(): Promise<{ ok: boolean; state: AppUpdateState }> {
     const version = latest?.version ?? '';
-    if (version === '') return state();
+    if (version === '') return { ok: true, state: state() };
     try {
       await config.setDomain(APP_UPDATE_CONFIG.domain, { [APP_UPDATE_CONFIG.skippedKey]: version });
       message = `已忽略 ${version}，下个版本发布后会再提示`;
+      return { ok: true, state: state() };
     } catch (error) {
       message = `无法保存忽略设置：${messageOf(error)}`;
+      return { ok: false, state: state() };
     }
-    return state();
+  }
+
+  async function skipCurrentVersion(): Promise<AppUpdateState> {
+    return (await applySkipCurrentVersion()).state;
   }
 
   function dismiss(): AppUpdateState {
@@ -866,8 +871,10 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       case 'open-page':
         return openPage();
       case 'skip-version': {
-        const next = await skipCurrentVersion();
-        return { ok: true, action, message: next.message, state: next };
+        // D-370: propagate the save outcome — a failed config write used to be
+        // reported as ok:true with only a message string.
+        const next = await applySkipCurrentVersion();
+        return { ok: next.ok, action, message: next.state.message, state: next.state };
       }
       case 'dismiss':
         return { ok: true, action, message: '', state: dismiss() };

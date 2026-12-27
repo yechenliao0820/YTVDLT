@@ -278,7 +278,17 @@ export function createAuthLoginService(deps: {
       // later `complete` would export somebody else's session as their own.
       // Clearing keeps "cancel" honest; the vault is untouched (nothing was
       // saved yet), so an existing profile for this provider still works.
-      await deps.session.clear(active.partition).catch(() => undefined);
+      //
+      // D-370: a failed clear is NOT a successful cancel. Swallowing it (the
+      // pre-fix behaviour) reported "已取消登录" while the persist: partition
+      // still held the previous user's cookies; keep `active` so the user can
+      // retry, and report the stable code instead.
+      try {
+        const cleared = await deps.session.clear(active.partition);
+        if (!cleared.ok) return { ok: false, code: cleared.code };
+      } catch {
+        return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' };
+      }
       active = null;
       return { ok: true, value: null };
     },

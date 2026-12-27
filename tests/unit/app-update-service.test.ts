@@ -69,6 +69,8 @@ function harness(options: {
   stageInstaller?: AppUpdateServiceDeps['stageInstaller'];
   /** D-357 legacy-upgrade guard seam (default: the real CIM-backed guard). */
   legacyUpgradeGuard?: AppUpdateServiceDeps['legacyUpgradeGuard'];
+  /** D-370: make `config.setDomain` reject, so save-failure paths are testable. */
+  failConfigSet?: boolean;
 } = {}): Harness {
   const base = createInMemoryPorts();
   const single = options.response ?? (async () => releaseJson());
@@ -88,6 +90,7 @@ function harness(options: {
   const config = {
     get: (domain: string, key: string) => values.get(`${domain}.${key}`),
     setDomain: async (domain: string, patch: Record<string, unknown>) => {
+      if (options.failConfigSet === true) throw new Error('disk full');
       for (const [key, value] of Object.entries(patch)) values.set(`${domain}.${key}`, value);
     },
   } as unknown as IConfigStore;
@@ -582,6 +585,15 @@ describe('app update service · suppression', () => {
     const state = await h.service.skipCurrentVersion();
     expect(state.skippedVersion).toBe('0.2.1');
     expect(h.values.get(`advanced.${APP_UPDATE_CONFIG.skippedKey}`)).toBe('0.2.1');
+  });
+
+  it('D-370: skip-version reports ok:false when the preference cannot be saved', async () => {
+    const h = harness({ failConfigSet: true });
+    await h.service.check({ manual: true });
+    const result = await h.service.perform('skip-version');
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('无法保存忽略设置');
+    expect(result.state.skippedVersion).toBe('');
   });
 
   it('keeps the dialog state available after dismiss (renderer owns the session flag)', async () => {

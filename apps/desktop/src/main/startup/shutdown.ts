@@ -217,10 +217,20 @@ export function installShutdownPipeline(deps: {
       // exits. The 3 s race is the SAME bound as before D-257 (a hung purge
       // must not wedge the quit); the gate resumes the exit the moment this
       // settles, so the budget semantics are byte-for-byte unchanged.
-      await Promise.race([
-        clearPrivateHistory(),
-        new Promise<void>((resolve) => { setTimeout(resolve, 3000); }),
-      ]);
+      let purgeTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          clearPrivateHistory(),
+          new Promise<void>((resolve) => {
+            purgeTimer = setTimeout(resolve, 3000);
+            // D-370: never hold the event loop open for the remaining budget
+            // once the purge has already finished.
+            purgeTimer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (purgeTimer !== undefined) clearTimeout(purgeTimer);
+      }
     }
   });
 
