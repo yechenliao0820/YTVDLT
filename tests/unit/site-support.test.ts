@@ -593,6 +593,72 @@ describe('TASK-03 · SiteSupportService', () => {
     expect(calls).toBe(2);
     expect(second.ok && second.cached).toBe(false);
   });
+
+  it('D-370: catalog() after invalidate() never joins the old engine in-flight listing', async () => {
+    const releases: Array<() => void> = [];
+    let calls = 0;
+    const engine = {
+      listExtractors() {
+        calls += 1;
+        const batch = calls;
+        const catalog = catalogOf({ engineVersion: batch === 1 ? '2026.10.26' : '2026.11.01' });
+        if (batch === 1) {
+          return new Promise<{ ok: true; catalog: ExtractorCatalog; cached: false }>((resolve) => {
+            releases.push(() => resolve({ ok: true, catalog, cached: false }));
+          });
+        }
+        return Promise.resolve({ ok: true as const, catalog, cached: false });
+      },
+      async checkUrlSupport(url: string) { return verdict('SUPPORTED', { url }); },
+      async version() { return '2026.11.01'; },
+    };
+    const service = new SiteSupportService({
+      engine, enginePath: 'C:/rt/yt-dlp.exe',
+      engineVersion: async () => '2026.11.01', jsRuntimePath: 'C:/rt/node.exe', clock: clockAt(),
+    });
+    const first = service.catalog();
+    await Promise.resolve();
+    service.invalidate();
+    // The old-engine listing is still pending here; the new request must not
+    // be handed that promise (D-369 only stopped it from being cached).
+    const second = await service.catalog();
+    expect(calls).toBe(2);
+    expect(second.ok && second.catalog.engineVersion).toBe('2026.11.01');
+    releases.forEach((release) => release());
+    const firstResult = await first;
+    expect(firstResult.ok && firstResult.catalog.engineVersion).toBe('2026.10.26');
+    await Promise.resolve();
+    // The old finally must not clear the slot used by a newer in-flight fetch.
+    const cached = await service.catalog();
+    expect(calls).toBe(2);
+    expect(cached.ok && cached.catalog.engineVersion).toBe('2026.11.01');
+  });
+
+  it('D-370: a catalog() sharing an in-flight fetch still shares it within one generation', async () => {
+    let release: (() => void) | null = null;
+    let calls = 0;
+    const engine = {
+      listExtractors() {
+        calls += 1;
+        const catalog = catalogOf({ engineVersion: '2026.11.01' });
+        return new Promise<{ ok: true; catalog: ExtractorCatalog; cached: false }>((resolve) => {
+          release = () => resolve({ ok: true, catalog, cached: false });
+        });
+      },
+      async checkUrlSupport(url: string) { return verdict('SUPPORTED', { url }); },
+      async version() { return '2026.11.01'; },
+    };
+    const service = new SiteSupportService({
+      engine, enginePath: 'C:/rt/yt-dlp.exe',
+      engineVersion: async () => '2026.11.01', jsRuntimePath: 'C:/rt/node.exe', clock: clockAt(),
+    });
+    const first = service.catalog();
+    const second = service.catalog();
+    expect(calls).toBe(1);
+    release?.();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.ok && b.ok).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -152,9 +152,11 @@ export class SiteSupportService {
   private readonly options: SiteSupportServiceOptions;
   private catalogSlot: CatalogSlot | null = null;
   /** One in-flight catalog fetch is shared; a second click must not spawn again. */
-  private catalogInflight: Promise<ExtractorCatalogResult> | null = null;
+  private catalogInflight: { readonly generation: number; readonly promise: Promise<ExtractorCatalogResult> } | null = null;
   private readonly verdicts = new Map<string, VerdictSlot>();
-  private readonly verdictInflight = new Map<string, Promise<UrlSupportResult>>();
+  private readonly verdictInflight = new Map<
+    string, { readonly generation: number; readonly promise: Promise<UrlSupportResult> }
+  >();
   /**
    * Memoised engine version.
    *
@@ -226,7 +228,12 @@ export class SiteSupportService {
       }
     }
 
-    if (this.catalogInflight !== null) return this.catalogInflight;
+    // D-370: an in-flight listing started under an older generation belongs to
+    // the old engine and must not be handed to a request made after
+    // invalidate(); only a same-generation request may join it.
+    if (this.catalogInflight !== null && this.catalogInflight.generation === this.generation) {
+      return this.catalogInflight.promise;
+    }
     const generation = this.generation;
     const pending = (async (): Promise<ExtractorCatalogResult> => {
       const result = await engine.listExtractors();
@@ -258,8 +265,13 @@ export class SiteSupportService {
         fetchedAtMs: this.options.clock.nowEpochMs(),
       };
       return { ok: true, catalog, cached: false };
-    })().finally(() => { this.catalogInflight = null; });
-    this.catalogInflight = pending;
+    })();
+    const entry = { generation, promise: pending };
+    this.catalogInflight = entry;
+    // D-370: clear only our own entry. An invalidate() + new catalog() may
+    // already have installed a newer in-flight fetch while this one resolved.
+    const release = (): void => { if (this.catalogInflight === entry) this.catalogInflight = null; };
+    void pending.then(release, release);
     return pending;
   }
 
@@ -351,7 +363,7 @@ export class SiteSupportService {
     // is a worse failure than one duplicate engine spawn for the same URL.
     if (signal === undefined) {
       const pending = this.verdictInflight.get(key);
-      if (pending !== undefined) return pending;
+      if (pending !== undefined && pending.generation === generation) return pending.promise;
     }
 
     // A2: only now — an engine run is really about to happen — is a short-lived
@@ -409,11 +421,19 @@ export class SiteSupportService {
         };
       })
       .finally(() => {
-        this.verdictInflight.delete(key);
         // A2: the short-lived lease dies with the check, whatever its outcome.
         if (leased !== null) void leased.release().catch(() => undefined);
       });
-    if (signal === undefined) this.verdictInflight.set(key, task);
+    if (signal === undefined) {
+      const entryKey = key;
+      const release = (): void => {
+        // D-370: only delete our own entry — a later generation may have
+        // superseded it under the same key.
+        if (this.verdictInflight.get(entryKey)?.promise === task) this.verdictInflight.delete(entryKey);
+      };
+      void task.then(release, release);
+      this.verdictInflight.set(key, { generation, promise: task });
+    }
     return task;
   }
 
@@ -428,8 +448,10 @@ export class SiteSupportService {
     // the old engine cannot repopulate the cleared caches when they resolve.
     this.generation += 1;
     this.catalogSlot = null;
+    this.catalogInflight = null;
     this.identitySlot = null;
     this.verdicts.clear();
+    this.verdictInflight.clear();
   }
 
   /** Memoised `--version` of the live engine; `''` means "cannot be read". */

@@ -62,11 +62,17 @@ function failure(code: AuthCode): AuthResult<null> {
 
 export function createElectronAuthSessionPort(log?: AuthSessionLog): AuthLoginSessionPort {
   const windows = new Map<string, BrowserWindow>();
+  // D-370: `harden` is idempotent per Session. Re-registering `will-download`
+  // on every open() accumulated one listener per login (and eventually tripped
+  // MaxListenersExceededWarning), because close() only destroys the window.
+  const hardened = new WeakSet<Session>();
 
   const sessionOf = (partition: string): Session => electronSession.fromPartition(partition, { cache: false });
 
   /** Deny everything a website could ask for, and anything it could write to disk. */
   const harden = (ses: Session): void => {
+    if (hardened.has(ses)) return;
+    hardened.add(ses);
     ses.setPermissionRequestHandler((_webContents, _permission, callback) => { callback(false); });
     ses.setPermissionCheckHandler(() => false);
     ses.on('will-download', (event) => { event.preventDefault(); });
