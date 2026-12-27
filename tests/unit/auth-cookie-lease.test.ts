@@ -281,6 +281,21 @@ describe('cookie task lease · 释放与清扫', () => {
     expect(fake.dirs.size).toBe(0);
   });
 
+  it('D-371: a pending lease whose directory vanished is forgotten without being counted as removed', async () => {
+    const { lease, fake } = build();
+    const result = await lease.acquire({ scopeId: 'task-A', profileId: PROFILE, host: 'example.com' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    fake.failRmdir = true;
+    await lease.release('task-A');
+    expect(lease.pendingCleanupCodes).toEqual(['AUTH_LEASE_CLEANUP_FAILED']);
+    // The directory vanished outside the app before the next sweep.
+    fake.dirs.clear();
+    fake.files.clear();
+    fake.failRmdir = false;
+    expect(await lease.sweep()).toBe(0);
+  });
+
   it('a sweep on a fresh install (no auth-work yet) removes nothing and throws nothing', async () => {
     const { lease } = build();
     await expect(lease.sweep()).resolves.toBe(0);

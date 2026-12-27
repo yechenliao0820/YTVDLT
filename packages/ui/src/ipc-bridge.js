@@ -62,7 +62,21 @@
     // §5 requires all THREE cable tables to agree; the settings panel calls the
     // wire strings directly today, and registering them here keeps a future
     // caller from being rejected with `command-not-allowed`.
-    'DOWNLOAD_CONTROL_GET', 'DOWNLOAD_CONTROL_SET'
+    'DOWNLOAD_CONTROL_GET', 'DOWNLOAD_CONTROL_SET',
+    // D-371: the remaining shared/src/ipc.ts constants. The renderer-side table
+    // had drifted to 32 of 63 entries; any YTVDLT.bridge.invoke() caller using
+    // one of the missing symbolic names was silently rejected. Keep this list
+    // in one-to-one sync with IPC_CHANNELS (ui-shell-family test pins it).
+    'DOWNLOAD_CANCEL', 'ENGINE_EVENT', 'RUNTIME_STATUS', 'ERROR_REPORT',
+    'DOWNLOAD_EVENT', 'TASK_STATE', 'HISTORY_QUERY', 'ARTIFACT_VERIFY',
+    'PLAYLIST_ENQUEUE', 'SETTINGS_GET', 'SETTINGS_SET',
+    'COMPONENT_STATUS', 'COMPONENT_UPDATE',
+    'APP_UPDATE_STATUS', 'APP_UPDATE_ACTION',
+    'COMPONENT_CHECK', 'COMPONENT_DOWNLOAD', 'COMPONENT_CANCEL',
+    'PATH_ACTION', 'THUMBNAIL_CACHE', 'WINDOW_FULLSCREEN', 'APP_INFO',
+    'AUTH_PROFILE_LIST', 'AUTH_PROFILE_IMPORT', 'AUTH_PROFILE_IMPORT_CONFIRM',
+    'AUTH_PROFILE_DELETE', 'AUTH_PROVIDER_LIST', 'AUTH_LOGIN_START',
+    'AUTH_LOGIN_COMPLETE', 'AUTH_LOGIN_CANCEL', 'AUTH_LOGOUT'
   ];
 
   function bridge() {
@@ -123,7 +137,39 @@
     POWER_OFF_ARM: 'ytvdlt:powerOff:arm',
     // D-327: exact wire strings from shared/src/ipc.ts (append-only).
     DOWNLOAD_CONTROL_GET: 'ytvdlt:downloadControl:get',
-    DOWNLOAD_CONTROL_SET: 'ytvdlt:downloadControl:set'
+    DOWNLOAD_CONTROL_SET: 'ytvdlt:downloadControl:set',
+    // D-371: complete the remaining IPC_CHANNELS mappings (same values).
+    DOWNLOAD_CANCEL: 'ytvdlt:download:cancel',
+    ENGINE_EVENT: 'ytvdlt:engine:event',
+    RUNTIME_STATUS: 'ytvdlt:runtime:status',
+    ERROR_REPORT: 'ytvdlt:error:report',
+    DOWNLOAD_EVENT: 'ytvdlt:download:event',
+    TASK_STATE: 'ytvdlt:task:state',
+    HISTORY_QUERY: 'ytvdlt:history:query',
+    ARTIFACT_VERIFY: 'ytvdlt:artifact:verify',
+    PLAYLIST_ENQUEUE: 'ytvdlt:playlist:enqueue',
+    SETTINGS_GET: 'ytvdlt:settings:get',
+    SETTINGS_SET: 'ytvdlt:settings:set',
+    COMPONENT_STATUS: 'ytvdlt:component:status',
+    COMPONENT_UPDATE: 'ytvdlt:component:update',
+    APP_UPDATE_STATUS: 'ytvdlt:appUpdate:status',
+    APP_UPDATE_ACTION: 'ytvdlt:appUpdate:action',
+    COMPONENT_CHECK: 'ytvdlt:component:check',
+    COMPONENT_DOWNLOAD: 'ytvdlt:component:download',
+    COMPONENT_CANCEL: 'ytvdlt:component:cancel',
+    PATH_ACTION: 'ytvdlt:path:action',
+    THUMBNAIL_CACHE: 'ytvdlt:thumbnail:cache',
+    WINDOW_FULLSCREEN: 'ytvdlt:window:fullscreen',
+    APP_INFO: 'ytvdlt:app:info',
+    AUTH_PROFILE_LIST: 'ytvdlt:auth:profile:list',
+    AUTH_PROFILE_IMPORT: 'ytvdlt:auth:profile:import',
+    AUTH_PROFILE_IMPORT_CONFIRM: 'ytvdlt:auth:profile:importConfirm',
+    AUTH_PROFILE_DELETE: 'ytvdlt:auth:profile:delete',
+    AUTH_PROVIDER_LIST: 'ytvdlt:auth:provider:list',
+    AUTH_LOGIN_START: 'ytvdlt:auth:login:start',
+    AUTH_LOGIN_COMPLETE: 'ytvdlt:auth:login:complete',
+    AUTH_LOGIN_CANCEL: 'ytvdlt:auth:login:cancel',
+    AUTH_LOGOUT: 'ytvdlt:auth:logout'
   };
 
   /** Whitelisted, synchronous-safe command dispatch. Never builds a command. */

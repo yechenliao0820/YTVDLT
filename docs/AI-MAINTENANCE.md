@@ -313,7 +313,7 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 - `packages/ui/src/pages/task-detail/task-detail.js::CABLE`
 - `packages/ui/src/ipc-bridge.js::CHANNEL_STRINGS`
 
-通道常量定义在 `packages/shared/src/ipc.ts`（append-only）；主进程 M5 handler 实现在 `m5-contracts.ts` 与 `m5-{task,download,site,settings}-handlers.ts`，经组合根 `m5-channels.ts` 注册；M3 fixture handler 在 `ipc-gateway.ts`。
+通道常量定义在 `packages/shared/src/ipc.ts`（append-only；当前共 63 项）；`packages/ui/src/ipc-bridge.js` 的 `ALLOWED_COMMANDS` / `CHANNEL_STRINGS` 必须与 `IPC_CHANNELS` **全集**一一对应，不得只按当前页面用到逐条追加——`ui-shell-family.test.ts` 以集合相等断言钉住（D-371）。主进程 M5 handler 实现在 `m5-contracts.ts` 与 `m5-{task,download,site,settings}-handlers.ts`，经组合根 `m5-channels.ts` 注册；M3 fixture handler 在 `ipc-gateway.ts`。
 
 约束：
 
@@ -701,6 +701,10 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 83. **「更新成功」不等于「当前会话已切换」**（D-367）：覆盖层落盘 + `runtime-state.json` 记账只让**下一次启动**认这次更新。engine / ComponentUpdater / EngineUpdateService 若在启动时把有效路径当常量传死，同会话的下载仍跑旧 bundle、`check()` 会把旧版本当成 `installedVersion` 再报一次 `updateAvailable`（设置页回显旧版本）。因此有效路径必须经可重解析的提供器取值（`effective-engine.ts` + `enginePathProvider` / `pathProvider`），并在换件成功的回调里刷新；**刷新失败保持原值**（fail-safe），绝不把会话切到没验证过的路径。反过来，刷新解析出的答案仍由 `runtime-overrides.ts` 的纯判定给出——覆盖文件缺失/篡改/同版/旧版一律回退 bundle，不因为「刚更新过」就信任它。
 
 84. **在途共享必须带代际，旧请求的清理与失败都不能碰新代状态**（D-370）：`SiteSupportService.invalidate()` 清缓存只让「迟到的旧结果不写回」，并不取消在途 Promise；`catalogInflight` 若仍是裸 Promise，更新后新请求会原样拿到旧引擎的结果。也不能只在 `invalidate()` 里置空——旧 Promise 的 `finally` 仍会无条件清槽、把新请求的在途槽一起删。正确形态：在途槽存 `{generation, promise}`，只允许同代共享；完成/失败清理按对象身份比对（`this.catalogInflight === entry`）才清；旧代失败分支也不得把 `catalogSlot` 置空（否则会抹掉新代已成功写入的有效缓存）。这类测试必须用手动 deferred Promise 控制完成顺序，不得靠 sleep 或延长超时。
+
+85. **主进程改了失败语义，渲染层必须同步兑现**（D-371）：单项修复只在主进程改返回值、渲染层仍按旧假设走，等于没修。D-370 的三个失败返回都必须在 UI 侧落地——`auth-login-view.js::cancelLogin()` 仅在 `result.ok === true` 时 `hideBox()`，失败/reject/无桥都保留登录框与 `loginProviderId` 供重试（主进程 `dirtyPartitions` 同时保证脏 `persist:` 分区在 `start()` 开窗前必须先清成功）；`update-dialog.js::act()` 在 `result.ok === false && closeAfter`（`skip-version`）时不 `hide()`，用 `actionError` 在提示条展示错误并保留到下一次动作或关闭（非 `closeAfter` 的 install 失败仍按既有 `paint()` 语义）；`auth-panel.js::onRemove()` 对 `profileRemoved === true` 复用 `settings.auth.logoutPartial`，`ERROR_KEYS` 补齐 `AUTH_SESSION_CLEAR_FAILED`。以后给 `AUTH_*` / `APP_UPDATE_*` 增加新的失败形状时，主进程、i18n 键、UI 错误映射三处一起改。
+
+86. **`ipc-bridge.js` 的白名单必须等于 `IPC_CHANNELS` 全集**（D-371）：渲染端白名单是靠人工追加的，只登记「当前页面用到」会漏掉 31 项，调用方走 `YTVDLT.bridge.invoke('SETTINGS_GET')` / 认证 / 应用更新等符号名时被静默 `command-not-allowed`（与「按钮点了没反应」同一类故障）。两表（`ALLOWED_COMMANDS` + `CHANNEL_STRINGS`）必须与 `shared/src/ipc.ts` 的 63 项一一对应，wire 串逐字相等；`ui-shell-family.test.ts` 既有全集相等断言，也有逐条 invoke 的 wire 串断言，新增共享通道时同步加两表（不要只改 shared）。
 
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 

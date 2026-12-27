@@ -421,6 +421,11 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
       sawActive = false;
       reason = '';
       phase = 'idle';
+      // D-371: a disarm() during the OS confirmation window leaves
+      // `cancelWanted` set; re-arming is a new intent and must not let the old
+      // cancel issue `/a` against the new arm once the OS confirms.
+      cancelWanted = false;
+      cancelReason = 'user';
       evaluate();
       return status();
     },

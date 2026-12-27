@@ -297,6 +297,32 @@ describe('auth panel · 两步删除', () => {
     expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.deleted');
   });
 
+  it('D-371: says the credentials are gone when deleting an embedded account fails to clear its session', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [PROFILE] },
+      [CHANNELS.remove]: { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED', profileRemoved: true },
+    });
+    for (let round = 0; round < 2; round += 1) {
+      const row = find(section, 'settings-auth-list').children[0];
+      row.children[row.children.length - 1].click();
+      await flush();
+    }
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.logoutPartial');
+  });
+
+  it('maps a session-clear failure code to its specific sentence when nothing was removed', async () => {
+    const { section } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [PROFILE] },
+      [CHANNELS.remove]: { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' },
+    });
+    for (let round = 0; round < 2; round += 1) {
+      const row = find(section, 'settings-auth-list').children[0];
+      row.children[row.children.length - 1].click();
+      await flush();
+    }
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.sessionClear');
+  });
+
   it('reports a failed delete', async () => {
     const { section } = await setup({
       [CHANNELS.list]: { available: true, profiles: [PROFILE] },
@@ -547,6 +573,35 @@ describe('auth panel · A3 应用内登录', () => {
     await flush();
     expect(calls.find((call) => call.channel === CHANNELS.loginCancel)?.payload)
       .toEqual({ providerId: 'demo-site' });
+    expect(find(section, 'settings-auth-login-box').getAttribute('hidden')).toBe('true');
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.loginCanceled');
+  });
+
+  it('D-371: keeps the login box open when cancel fails so the user can retry', async () => {
+    let cancelAttempt = 0;
+    const { section, calls } = await setup({
+      [CHANNELS.list]: { available: true, profiles: [] },
+      [CHANNELS.providers]: { available: true, providers: PROVIDERS },
+      [CHANNELS.loginStart]: { ok: true, provider: PROVIDERS[0] },
+      [CHANNELS.loginCancel]: () => {
+        cancelAttempt += 1;
+        return cancelAttempt === 1
+          ? { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' }
+          : { ok: true };
+      },
+    });
+    findAll(section, 'data-auth-login')[0].click();
+    await flush();
+    expect(find(section, 'settings-auth-login-box').getAttribute('hidden')).toBe('false');
+    find(section, 'settings-auth-login-cancel').click();
+    await flush();
+    // The failed clear is not a successful cancel: box stays, error is shown.
+    expect(find(section, 'settings-auth-login-box').getAttribute('hidden')).toBe('false');
+    expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.error.sessionClear');
+    // Retry uses the same provider id and this time closes the box.
+    find(section, 'settings-auth-login-cancel').click();
+    await flush();
+    expect(calls.filter((call) => call.channel === CHANNELS.loginCancel)).toHaveLength(2);
     expect(find(section, 'settings-auth-login-box').getAttribute('hidden')).toBe('true');
     expect(textOf(find(section, 'settings-auth-note'))).toContain('settings.auth.loginCanceled');
   });

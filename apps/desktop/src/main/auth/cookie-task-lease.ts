@@ -163,21 +163,27 @@ export function createCookieTaskLease(deps: {
 
   const sweep = async (): Promise<number> => {
     const owned = new Set([...active.values()].map((entry) => entry.leaseId));
-    let candidates: string[];
+    let existing: readonly string[];
     try {
-      candidates = [...await deps.io.readdir(root)];
+      existing = await deps.io.readdir(root);
     } catch {
       // No auth-work yet (A1 never writes one) — nothing to sweep.
-      candidates = [];
+      existing = [];
     }
-    for (const leaseId of pending) candidates.push(leaseId);
+    const present = new Set(existing);
     let removed = 0;
     const seen = new Set<string>();
-    for (const leaseId of candidates) {
+    for (const leaseId of [...existing, ...pending]) {
       if (seen.has(leaseId)) continue;
       seen.add(leaseId);
       // A lease a live scope owns is never touched, however old it looks.
       if (owned.has(leaseId)) continue;
+      // D-371: a pending id whose directory already vanished is forgotten
+      // without consuming the removal budget or inflating the removed count.
+      if (!present.has(leaseId)) {
+        pending.delete(leaseId);
+        continue;
+      }
       if (removed >= AUTH_MAX_LEASE_REMOVALS) break;
       if (await removeLeaseDir(leaseId)) {
         pending.delete(leaseId);
