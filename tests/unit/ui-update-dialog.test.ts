@@ -534,6 +534,22 @@ describe('D-187 · 稍后 / 跳过版本 / 会话抑制（D-93）', () => {
     expect(visible()).toBe(true); // 抑制是版本限定的：新版本照常弹
   });
 
+  it('D-371: failed skip-version keeps the dialog open and shows the save error', async () => {
+    updateDialog!.__apply(availableState());
+    skipBox().checked = true;
+    holdAction = true;
+    laterBtn().dispatch('click');
+    expect(callsOn(CH_ACTION).at(-1)?.payload).toEqual({ action: 'skip-version' });
+    const message = '无法保存忽略设置：disk full';
+    await settleAt(CH_ACTION, 0, { ok: false, message, state: availableState() });
+    expect(visible()).toBe(true);
+    expect(hint().textContent).toContain(message);
+    // A later poll repaints the same state without clearing the failure text.
+    updateDialog!.__apply(availableState());
+    expect(visible()).toBe(true);
+    expect(hint().textContent).toContain(message);
+  });
+
   it('遮罩点击：点在内容上不关；点在遮罩上等同「稍后」；勾选时转 skip-version', async () => {
     updateDialog!.__apply(availableState());
     backdrop()!.dispatch('click', { target: notesBox() }); // 内容 → 不关

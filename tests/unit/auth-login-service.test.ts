@@ -371,6 +371,40 @@ describe('auth login · 取消、退出与删除', () => {
     expect(h.cleared).toHaveLength(2);
   });
 
+  it('D-371: start() clears a dirty partition before reusing it, and refuses while cleanup still fails', async () => {
+    const h = build();
+    await h.service.start('demo-site');
+    h.failClear = true;
+    expect(await h.service.cancel('demo-site')).toEqual({
+      ok: false, code: 'AUTH_SESSION_CLEAR_FAILED',
+    });
+    expect(h.opened).toHaveLength(1);
+    // The previous cancel failed: re-clicking sign-in must not open a window on
+    // the dirty persist: partition while clear is still failing.
+    expect(await h.service.start('demo-site')).toEqual({
+      ok: false, code: 'AUTH_SESSION_CLEAR_FAILED',
+    });
+    expect(h.opened).toHaveLength(1);
+    h.failClear = false;
+    expect(await h.service.start('demo-site')).toEqual({
+      ok: true, value: expect.objectContaining({ providerId: 'demo-site' }),
+    });
+    expect(h.opened).toHaveLength(2);
+    expect(h.cleared).toHaveLength(3); // cancel fail, start fail, start success
+  });
+
+  it('D-371: logout keeps the login handle when the session cleanup fails, so cancel can retry', async () => {
+    const h = build({ profiles: [embedded] });
+    await h.service.start('demo-site');
+    h.failClear = true;
+    expect(await h.service.logout(PROFILE_ID)).toEqual({
+      ok: false, code: 'AUTH_SESSION_CLEAR_FAILED', profileRemoved: true,
+    });
+    h.failClear = false;
+    expect(await h.service.cancel('demo-site')).toEqual({ ok: true, value: null });
+    expect(h.cleared).toHaveLength(2);
+  });
+
   it('signs out by deleting the credentials AND the site session', async () => {
     const h = build({ profiles: [embedded] });
     expect(await h.service.logout(PROFILE_ID)).toEqual({ ok: true });

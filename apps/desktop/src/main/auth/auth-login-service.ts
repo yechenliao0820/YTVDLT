@@ -106,6 +106,12 @@ export function createAuthLoginService(deps: {
   readonly nowEpochSec: () => number;
 }): AuthLoginService {
   let active: { readonly providerId: string; readonly partition: string } | null = null;
+  /**
+   * D-371: partitions whose clear failed. A dirty persist: partition must be
+   * emptied successfully before `start()` may open another login window on it,
+   * otherwise a retry would silently reuse the previous user's session.
+   */
+  const dirtyPartitions = new Set<string>();
 
   const embeddable = (
     providerId: string,
@@ -141,15 +147,22 @@ export function createAuthLoginService(deps: {
     if (profile.source !== 'embedded-login') return { ok: true };
 
     // A signed-out account must not leave its site session behind in the app.
+    const partition = partitionFor(profile.providerId);
     try {
-      const partition = partitionFor(profile.providerId);
       if (active !== null && active.partition === partition) {
         await deps.session.close(partition).catch(() => undefined);
-        active = null;
       }
       const cleared = await deps.session.clear(partition);
-      if (!cleared.ok) return { ok: false, code: cleared.code, profileRemoved: true };
+      if (!cleared.ok) {
+        // D-371: keep `active` and mark the partition dirty so cancel() and
+        // start() can still retry the cleanup instead of leaving no handle.
+        dirtyPartitions.add(partition);
+        return { ok: false, code: cleared.code, profileRemoved: true };
+      }
+      dirtyPartitions.delete(partition);
+      if (active !== null && active.partition === partition) active = null;
     } catch {
+      dirtyPartitions.add(partition);
       return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED', profileRemoved: true };
     }
     return { ok: true };
@@ -163,6 +176,19 @@ export function createAuthLoginService(deps: {
       if (!found.ok) return found;
       const provider = found.value;
       const partition = partitionFor(provider.providerId);
+
+      // D-371: never open a login window on a partition whose last cleanup
+      // failed — clear it first (or report the same stable failure code).
+      if (dirtyPartitions.has(partition)) {
+        try {
+          const cleared = await deps.session.clear(partition);
+          if (!cleared.ok) return { ok: false, code: cleared.code };
+        } catch {
+          return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' };
+        }
+        dirtyPartitions.delete(partition);
+        if (active !== null && active.partition === partition) active = null;
+      }
 
       if (active !== null) {
         // One login window at a time: a second window could only confuse which
@@ -285,10 +311,15 @@ export function createAuthLoginService(deps: {
       // retry, and report the stable code instead.
       try {
         const cleared = await deps.session.clear(active.partition);
-        if (!cleared.ok) return { ok: false, code: cleared.code };
+        if (!cleared.ok) {
+          dirtyPartitions.add(active.partition);
+          return { ok: false, code: cleared.code };
+        }
       } catch {
+        dirtyPartitions.add(active.partition);
         return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' };
       }
+      dirtyPartitions.delete(active.partition);
       active = null;
       return { ok: true, value: null };
     },

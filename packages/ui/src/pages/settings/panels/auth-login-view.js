@@ -283,19 +283,21 @@
       var providerId = loginProviderId;
       var pending = call(CHANNELS.loginCancel, { providerId: providerId });
       if (pending === null) {
-        hideBox();
+        // D-371: the cancel did NOT happen — keep the box and the provider id
+        // so the user can retry instead of stranding a dirty persist: session.
         report(errorText('AUTH_UNAVAILABLE'), 'error');
         return;
       }
       Promise.resolve(pending).then(function (result) {
-        hideBox();
         if (result === null || typeof result !== 'object' || result.ok !== true) {
+          // D-370/D-371: main keeps `active` when the partition clear fails;
+          // the UI must mirror that by leaving the retry entry in place.
           report(errorText(codeOf(result)), 'error');
           return;
         }
+        hideBox();
         report(t('settings.auth.loginCanceled'));
       }).catch(function () {
-        hideBox();
         report(errorText('AUTH_UNAVAILABLE'), 'error');
       });
     }

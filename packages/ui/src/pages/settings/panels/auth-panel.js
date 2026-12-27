@@ -51,7 +51,8 @@
       AUTH_VAULT_CORRUPT: 'settings.auth.error.corrupt',
       AUTH_PROFILE_NOT_FOUND: 'settings.auth.error.notFound',
       AUTH_WRITE_FAILED: 'settings.auth.error.writeFailed',
-      AUTH_FILE_NOT_FOUND: 'settings.auth.error.notFound'
+      AUTH_FILE_NOT_FOUND: 'settings.auth.error.notFound',
+      AUTH_SESSION_CLEAR_FAILED: 'settings.auth.error.sessionClear'
     };
 
     var STATUS_KEYS = {
@@ -395,7 +396,14 @@
       }
       Promise.resolve(pending).then(function (result) {
         if (result === null || typeof result !== 'object' || result.ok !== true) {
-          note(errorText(codeOf(result)), 'error');
+          // D-371: same honesty rule as logout (D-346) — credentials are gone
+          // when the session cleanup failed, and the user must be told so
+          // instead of seeing only the generic failure sentence.
+          if (result && result.profileRemoved === true) {
+            note(t('settings.auth.logoutPartial'), 'error');
+          } else {
+            note(errorText(codeOf(result)), 'error');
+          }
           refresh();
           return;
         }

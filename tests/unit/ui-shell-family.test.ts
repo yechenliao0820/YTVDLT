@@ -323,10 +323,15 @@ describe('D-187 · ipc-bridge：通道白名单是渲染端唯一主权', () => 
     }
   });
 
+  it('D-371: ALLOWED_COMMANDS covers every shared IPC_CHANNELS key (no silent gaps)', () => {
+    const bridge = win().YTVDLT.bridge;
+    expect([...bridge.ALLOWED_COMMANDS].sort()).toEqual(Object.keys(IPC_CHANNELS).sort());
+  });
+
   it('越界命令拒绝：command-not-allowed，桥完全不被触碰', () => {
     const bridge = win().YTVDLT.bridge;
     const before = globals!.bridgeCalls.length;
-    for (const command of ['ENGINE_EVENT', 'task_list', 'PROBE ', '', 'DROP TABLE']) {
+    for (const command of ['UNKNOWN_CHANNEL', 'task_list', 'PROBE ', '', 'DROP TABLE']) {
       expect(bridge.invoke(command)).toEqual({
         ok: false, reason: 'command-not-allowed', command,
       });

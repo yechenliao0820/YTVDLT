@@ -26,6 +26,8 @@
   var downloadPending = false;
   var cancelling = false;
   var actionVersion = 0;
+  /** D-371: last action failure text; kept until the next action or close. */
+  var actionError = '';
 
   function t(key, params) {
     return global.YTVDLT && global.YTVDLT.i18n ? global.YTVDLT.i18n.t(key, params) : key;
@@ -230,6 +232,7 @@
 
   function hide() {
     if (nodes === null) return;
+    actionError = '';
     // Inline `display` as well as the attribute: the dialog also runs on pages
     // whose stylesheet has no `[hidden="true"]` rule, and an inline
     // `display:flex` would otherwise beat the UA `[hidden]` style.
@@ -363,7 +366,13 @@
       }) + ' · ' + percent.toFixed(1) + '%';
     }
 
-    if (state.phase === 'error') {
+    if (actionError !== '') {
+      // D-371: an action that failed (e.g. skip-version could not be saved)
+      // must stay visible: closing the dialog and discarding the message made
+      // the user believe "don't remind me again" had taken effect.
+      nodes.hint.textContent = actionError;
+      nodes.hint.style.color = 'var(--danger,#b4232f)';
+    } else if (state.phase === 'error') {
       nodes.hint.textContent = t('update.error', { reason: state.message || '—' });
       nodes.hint.style.color = 'var(--danger,#b4232f)';
     } else if (ready) {
@@ -419,6 +428,7 @@
     var version = ++actionVersion;
     if (action === 'download') downloadPending = true;
     if (action === 'cancel-download') cancelling = true;
+    actionError = '';
     busy = true;
     paint();
     var pending;
@@ -438,6 +448,16 @@
       downloadPending = false;
       cancelling = false;
       busy = false;
+      if (result && result.ok === false && closeAfter) {
+        // D-371: propagate the main-process failure for close-after actions
+        // (skip-version). Do NOT close; show the message and stay retryable.
+        actionError = typeof result.message === 'string' && result.message !== ''
+          ? result.message
+          : t('update.error', { reason: '—' });
+        if (result.state) apply(result.state); else paint();
+        if (nodes !== null && nodes.backdrop.getAttribute('hidden') === 'false') paint();
+        return;
+      }
       if (result && result.state) apply(result.state);
       else paint();
       if (closeAfter) hide();

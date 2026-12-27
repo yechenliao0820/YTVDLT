@@ -353,6 +353,17 @@ describe('D-350 · 关机所有权以 exit code 为准，不以 spawn 成功为�
     expect(shutdownCalls(spawns)).toBe(1);
   });
 
+  it('D-371: disarming then re-arming inside the confirmation window clears the old cancel intent', () => {
+    const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    expect(service.disarm().armed).toBe(false);
+    service.arm();
+    exit(0);
+    expect(aborts(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ phase: 'counting', armed: true });
+  });
+
   it('确认期间用户取消：确认成功后立刻 /a（此时它确实是我们的）', () => {
     const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
     service.arm();
