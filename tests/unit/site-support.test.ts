@@ -30,7 +30,9 @@ import {
   IPC_CHANNELS, blocksEnqueue, isCacheableSupport, extractorCacheKey, isCatalogFresh,
   supportCacheKey, normalizeUrlForKey, EXTRACTOR_CACHE_TTL_MS,
 } from '@ytvdlt/shared';
-import type { ExtractorCatalog, UrlSupportResult, UrlSupportState } from '@ytvdlt/shared';
+import type {
+  ExtractorCatalog, ExtractorCatalogResult, UrlSupportResult, UrlSupportState,
+} from '@ytvdlt/shared';
 import {
   parseExtractorList, classifySupportFailure, extractorClaimedUrl,
 } from '@ytvdlt/engine-ytdlp';
@@ -594,44 +596,188 @@ describe('TASK-03 · SiteSupportService', () => {
     expect(second.ok && second.cached).toBe(false);
   });
 
-  it('D-370: catalog() after invalidate() never joins the old engine in-flight listing', async () => {
-    const releases: Array<() => void> = [];
+  function pendingListing(version: string): {
+    readonly promise: Promise<ExtractorCatalogResult>;
+    resolveOk(): void;
+    resolveFail(): void;
+  } {
+    let resolve!: (value: ExtractorCatalogResult) => void;
+    const promise = new Promise<ExtractorCatalogResult>((res) => { resolve = res; });
+    return {
+      promise,
+      resolveOk: () => resolve({ ok: true, catalog: catalogOf({ engineVersion: version }), cached: false }),
+      resolveFail: () => resolve({ ok: false, reason: 'ENGINE_FAILED', detail: 'old engine listing failed' }),
+    };
+  }
+
+  function serviceWith(engine: {
+    listExtractors(): Promise<ExtractorCatalogResult>;
+  }): SiteSupportService {
+    return new SiteSupportService({
+      engine: {
+        ...engine,
+        async checkUrlSupport(url: string) { return verdict('SUPPORTED', { url }); },
+        async version() { return '2026.11.01'; },
+      },
+      enginePath: 'C:/rt/yt-dlp.exe',
+      engineVersion: async () => '2026.11.01',
+      jsRuntimePath: 'C:/rt/node.exe',
+      clock: clockAt(),
+    });
+  }
+
+  it('D-370: a catalog() after invalidate() starts a fresh engine listing instead of joining the old one', async () => {
+    const oldListing = pendingListing('2026.10.26');
     let calls = 0;
-    const engine = {
+    const service = serviceWith({
       listExtractors() {
         calls += 1;
-        const batch = calls;
-        const catalog = catalogOf({ engineVersion: batch === 1 ? '2026.10.26' : '2026.11.01' });
-        if (batch === 1) {
-          return new Promise<{ ok: true; catalog: ExtractorCatalog; cached: false }>((resolve) => {
-            releases.push(() => resolve({ ok: true, catalog, cached: false }));
-          });
-        }
-        return Promise.resolve({ ok: true as const, catalog, cached: false });
+        if (calls === 1) return oldListing.promise;
+        return Promise.resolve({ ok: true as const, catalog: catalogOf({ engineVersion: '2026.11.01' }), cached: false });
       },
-      async checkUrlSupport(url: string) { return verdict('SUPPORTED', { url }); },
-      async version() { return '2026.11.01'; },
-    };
-    const service = new SiteSupportService({
-      engine, enginePath: 'C:/rt/yt-dlp.exe',
-      engineVersion: async () => '2026.11.01', jsRuntimePath: 'C:/rt/node.exe', clock: clockAt(),
     });
     const first = service.catalog();
-    await Promise.resolve();
+    expect(calls).toBe(1);
     service.invalidate();
-    // The old-engine listing is still pending here; the new request must not
-    // be handed that promise (D-369 only stopped it from being cached).
+    // The old-engine listing is still pending: the new request must spawn its
+    // own engine query rather than be handed the old Promise.
     const second = await service.catalog();
     expect(calls).toBe(2);
+    expect(second.ok && second.cached).toBe(false);
     expect(second.ok && second.catalog.engineVersion).toBe('2026.11.01');
-    releases.forEach((release) => release());
+    oldListing.resolveOk();
     const firstResult = await first;
     expect(firstResult.ok && firstResult.catalog.engineVersion).toBe('2026.10.26');
-    await Promise.resolve();
-    // The old finally must not clear the slot used by a newer in-flight fetch.
+  });
+
+  it('D-370: an old request finishing first still lets the next catalog() use the new engine', async () => {
+    const oldListing = pendingListing('2026.10.26');
+    let calls = 0;
+    const service = serviceWith({
+      listExtractors() {
+        calls += 1;
+        if (calls === 1) return oldListing.promise;
+        return Promise.resolve({ ok: true as const, catalog: catalogOf({ engineVersion: '2026.11.01' }), cached: false });
+      },
+    });
+    const first = service.catalog();
+    service.invalidate();
+    oldListing.resolveOk();
+    const firstResult = await first;
+    expect(firstResult.ok && firstResult.catalog.engineVersion).toBe('2026.10.26');
+    const second = await service.catalog();
+    expect(calls).toBe(2);
+    expect(second.ok && second.cached).toBe(false);
+    expect(second.ok && second.catalog.engineVersion).toBe('2026.11.01');
+  });
+
+  it('D-370: when the new request finishes first, the old request settling later leaves the new cache intact', async () => {
+    const oldListing = pendingListing('2026.10.26');
+    let calls = 0;
+    const service = serviceWith({
+      listExtractors() {
+        calls += 1;
+        if (calls === 1) return oldListing.promise;
+        return Promise.resolve({ ok: true as const, catalog: catalogOf({ engineVersion: '2026.11.01' }), cached: false });
+      },
+    });
+    const first = service.catalog();
+    service.invalidate();
+    const second = await service.catalog();
+    expect(second.ok && second.catalog.engineVersion).toBe('2026.11.01');
+    oldListing.resolveOk();
+    const firstResult = await first;
+    expect(firstResult.ok && firstResult.catalog.engineVersion).toBe('2026.10.26');
     const cached = await service.catalog();
     expect(calls).toBe(2);
+    expect(cached.ok && cached.cached).toBe(true);
     expect(cached.ok && cached.catalog.engineVersion).toBe('2026.11.01');
+  });
+
+  it('D-370: an old request settling while a new request is in flight leaves the new slot intact', async () => {
+    const oldListing = pendingListing('2026.10.26');
+    const newListing = pendingListing('2026.11.01');
+    let calls = 0;
+    const service = serviceWith({
+      listExtractors() {
+        calls += 1;
+        return calls === 1 ? oldListing.promise : newListing.promise;
+      },
+    });
+    const first = service.catalog();
+    service.invalidate();
+    const second = service.catalog();
+    expect(calls).toBe(2);
+    const third = service.catalog();
+    expect(calls).toBe(2); // same generation still shares the in-flight fetch
+    oldListing.resolveOk();
+    await first;
+    // The old promise's cleanup must not clear the slot owned by `second`.
+    const fourth = service.catalog();
+    expect(calls).toBe(2);
+    newListing.resolveOk();
+    const results = await Promise.all([second, third, fourth]);
+    for (const result of results) {
+      expect(result.ok && result.cached).toBe(false);
+      expect(result.ok && result.catalog.engineVersion).toBe('2026.11.01');
+    }
+  });
+
+  it('D-370: an old request failing must not clear the new generation valid cache', async () => {
+    const oldListing = pendingListing('2026.10.26');
+    let calls = 0;
+    const service = serviceWith({
+      listExtractors() {
+        calls += 1;
+        if (calls === 1) return oldListing.promise;
+        return Promise.resolve({ ok: true as const, catalog: catalogOf({ engineVersion: '2026.11.01' }), cached: false });
+      },
+    });
+    const first = service.catalog();
+    service.invalidate();
+    const second = await service.catalog();
+    expect(second.ok && second.catalog.engineVersion).toBe('2026.11.01');
+    expect(calls).toBe(2);
+    oldListing.resolveFail();
+    const firstResult = await first;
+    expect(firstResult.ok).toBe(false);
+    // New generation cache must survive the old-engine failure.
+    const cached = await service.catalog();
+    expect(calls).toBe(2);
+    expect(cached.ok && cached.cached).toBe(true);
+    expect(cached.ok && cached.catalog.engineVersion).toBe('2026.11.01');
+  });
+
+  it('D-370: repeated invalidate() calls keep the service state consistent', async () => {
+    const oldListing = pendingListing('2026.10.26');
+    let calls = 0;
+    const service = serviceWith({
+      listExtractors() {
+        calls += 1;
+        if (calls === 1) return oldListing.promise;
+        return Promise.resolve({ ok: true as const, catalog: catalogOf({ engineVersion: '2026.11.01' }), cached: false });
+      },
+    });
+    const first = service.catalog();
+    service.invalidate();
+    service.invalidate();
+    service.invalidate();
+    const second = await service.catalog();
+    expect(calls).toBe(2);
+    expect(second.ok && second.cached).toBe(false);
+    expect(second.ok && second.catalog.engineVersion).toBe('2026.11.01');
+    oldListing.resolveOk();
+    const firstResult = await first;
+    expect(firstResult.ok && firstResult.catalog.engineVersion).toBe('2026.10.26');
+    const cached = await service.catalog();
+    expect(calls).toBe(2);
+    expect(cached.ok && cached.cached).toBe(true);
+    service.invalidate();
+    service.invalidate();
+    const third = await service.catalog();
+    expect(calls).toBe(3);
+    expect(third.ok && third.cached).toBe(false);
+    expect(third.ok && third.catalog.engineVersion).toBe('2026.11.01');
   });
 
   it('D-370: a catalog() sharing an in-flight fetch still shares it within one generation', async () => {

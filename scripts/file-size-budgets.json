@@ -70,7 +70,7 @@
     "packages/core/src/task-detail/task-detail.ts": 384,
     "packages/core/src/command-template/store.ts": 378,
     "apps/desktop/src/main/local-file-status.ts": 376,
-    "apps/desktop/src/main/site-support-service.ts": 493,
+    "apps/desktop/src/main/site-support-service.ts": 497,
     "apps/desktop/src/main/txt-import-service.ts": 374,
     "apps/desktop/src/main/adapters/process-streaming.ts": 373,
     "packages/ui/src/pages/queue/index.html": 376,

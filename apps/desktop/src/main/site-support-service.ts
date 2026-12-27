@@ -241,7 +241,11 @@ export class SiteSupportService {
         // A failed-but-fresh fetch DROPS the previous catalog rather than
         // serving it: once we cannot re-confirm the list, presenting the old one
         // as current would be the stale-list failure the requirement forbids.
-        this.catalogSlot = null;
+        //
+        // D-370: only the CURRENT generation may drop the slot. A listing that
+        // started before invalidate() and failed afterwards says nothing about
+        // the new engine's valid cache, so it must not wipe it.
+        if (generation === this.generation) this.catalogSlot = null;
         await this.options.logger?.warn('sites.catalog', 'listing failed', {
           reason: result.reason,
         });
