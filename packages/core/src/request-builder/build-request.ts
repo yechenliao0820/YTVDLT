@@ -32,7 +32,7 @@ export interface BuildRequestInput {
   readonly privateMode?: boolean;
 }
 
-const FORMAT_DEFAULTS: FormatDomain = {
+export const FORMAT_DEFAULTS: FormatDomain = {
   quality: 'best', videoCodecPref: 'auto', formatId: null, sortingFields: null,
   extractAudio: false, audioQuality: 'best', audioCodecPref: 'auto',
   audioFormat: null, audioMultistreams: false,

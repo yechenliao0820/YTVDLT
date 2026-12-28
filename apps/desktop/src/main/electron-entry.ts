@@ -27,6 +27,7 @@ import { cleanupCompletedUpdate, createUpdateCleanupFiles, sweepLegacyInstallers
 import type { M5Host } from './m5-host.js';
 import type { ThumbnailCache } from './thumbnail-cache.js';
 import type { SubtitlePreviewService } from './subtitle-preview-service.js';
+import type { FormatPreviewService } from './format-preview-service.js';
 import { bootstrap, type BootstrapHandle, type ElectronLike } from './bootstrap.js';
 import { resolveStartupEnvironment } from './startup/environment.js';
 import { installShutdownPipeline } from './startup/shutdown.js';
@@ -118,15 +119,13 @@ export async function startApplication(options: StartOptions): Promise<Bootstrap
   // set by the time the tray logger can fire; before that it degrades to
   // console via `forwardLog` below.
   //
-  // P7B (D-305): the five mutable holders stay in THIS function scope (never
-  // module-level globals, per the task book) and are passed explicitly to the
-  // startup modules below — the original five `let` declarations became one
-  // holder object with identical semantics.
+  // P7B (D-305): mutable holders stay in THIS function scope, never module globals.
   const refs = {
     hostRef: null as M5Host | null,
     configRef: null as IConfigStore | null,
     thumbnailsRef: null as ThumbnailCache | null,
     subtitlePreviewRef: null as SubtitlePreviewService | null,
+    formatPreviewRef: null as FormatPreviewService | null,
     loggerRef: null as Logger | null,
   };
 

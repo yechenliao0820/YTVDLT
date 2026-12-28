@@ -1,29 +1,11 @@
 /**
  * startup/host — the createHost assembly of electron-entry (P7 7B, D-305).
- *
- * Moved VERBATIM from `electron-entry.ts::startApplication`: the whole
- * `createHost` body (ports, update network, logger, runtime check, engine,
- * subtitle preview, thumbnail cache, M5 host, component/app updaters, cover
- * pipeline, temp-dir sweep) plus the three assembly helpers it calls
- * (`scheduleInstallerAfterExit`, `resolveEngineUpdateSource`,
- * `resolveComponentFeed`) and the feed constants they consume.
- *
- * The module stays free of runtime `electron` imports: the Electron objects
- * the assembly touches (`shell` / `clipboard` / `nativeTheme` / `dialog` /
- * `app.quit`, and the D-214 update-network surface factory) are injected by
- * the composition root as the structural slices in `HostElectronSurface` —
- * the same seam style as `ElectronShellLike` and `QuitGateApp`, so offline
- * unit tests can fake them without loading the Electron binary (B1/D-39).
- *
- * The mutable holders (`refs` — hostRef / configRef / thumbnailsRef /
- * subtitlePreviewRef / loggerRef) are OWNED by electron-entry: they are
- * created per `startApplication` call (never module-level globals, per the
- * P7 task book), passed in here, and filled by the assembly exactly at the
- * points the original inline assignments ran.
- *
- * `createHostFactory(deps)` RETURNS the original `createHost` async function;
- * electron-entry hands that function to `bootstrap()` unchanged, so the
- * assembly runs at the same moment and in the same order as before.
+ * Moved from `electron-entry.ts::startApplication`: ports, update network,
+ * logger, runtime check, engine, previews, M5 host, updaters and helpers.
+ * No runtime `electron` imports: Electron objects are injected via
+ * `HostElectronSurface` so offline unit tests can fake them (B1/D-39).
+ * `refs` holders are owned by electron-entry; `createHostFactory(deps)`
+ * returns the original async `createHost` unchanged.
  */
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -80,6 +62,7 @@ import { createAuthValidationProbe } from '../adapters/auth-validation-probe.js'
 import { createAuthLoginService } from '../auth/auth-login-service.js';
 import { AUTH_PROVIDERS, createAuthProviderRegistry } from '../auth/auth-provider-registry.js';
 import { createSubtitlePreviewService, type SubtitlePreviewService } from '../subtitle-preview-service.js';
+import { createEngineFormatPreviewService, type FormatPreviewService } from '../format-preview-service.js';
 import type { AppUpdatePortLike } from '../m5-channels.js';
 
 /** The public repository the updater reads (D-93). */
@@ -100,6 +83,7 @@ export interface HostRefs {
   configRef: IConfigStore | null;
   thumbnailsRef: ThumbnailCache | null;
   subtitlePreviewRef: SubtitlePreviewService | null;
+  formatPreviewRef: FormatPreviewService | null;
   loggerRef: Logger | null;
 }
 
@@ -314,6 +298,14 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       logger,
     });
     refs.subtitlePreviewRef = subtitlePreview;
+
+    // Task 3: own ticket cache, same account-bound probe seam.
+    const formatPreview = createEngineFormatPreviewService({
+      engine, jsRuntimePath: join(runtimeDir, 'node.exe'),
+      withAuth: (url, run) => runWithPrecheckAuth(precheckAuth, url, run),
+      profileOf, clock: ports.clock, newId: () => randomUUID(), logger,
+    });
+    refs.formatPreviewRef = formatPreview;
 
     // D-67: the updater needs the host's ConfigStore, the host needs the
     // updater for its IPC surface — a mutable holder breaks the cycle, exactly
@@ -545,6 +537,8 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
       // Subtitle preview (stage 2): live probe behind an opaque, short-lived,
       // single-use ticket bound to the target URL.
       subtitlePreview,
+      formatPreview,
+      profileOf,
       // TXT batch import: native .txt picker + bounded read stay in main.
       txtImportFile: createTxtFilePicker(),
       // D-148: the SAME `shell.openExternal` seam the app updater uses below —

@@ -86,6 +86,8 @@ const PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
     // `subtitle: {...}` object would smuggle unvalidated fields past it.
     'previewId', 'subtitleLanguages', 'subtitleAutoCaptions',
     'subtitleConvertTo', 'subtitleEmbed', 'subtitleKeepFile',
+    // Task 3: format ticket + structured selection (never a raw `-f` expression).
+    'formatPreviewId', 'videoFormatId', 'audioFormatIds',
   ],
   // D-103: the renderer may read occupancy, ask for a manual prune, or change
   // two policy values. It can NEVER pass a file path to this channel.
@@ -98,6 +100,9 @@ const PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
   // it. `previousPreviewId` only releases the superseded ticket.
   [IPC_CHANNELS.SUBTITLE_PREVIEW]: ['url', 'previousPreviewId'],
   [IPC_CHANNELS.SUBTITLE_PREVIEW_CANCEL]: ['previewId'],
+  // Task 3: URL + superseded ticket only; never mediaInfo, formats, paths or argv.
+  [IPC_CHANNELS.FORMAT_PREVIEW]: ['url', 'previousPreviewId'],
+  [IPC_CHANNELS.FORMAT_PREVIEW_CANCEL]: ['previewId'],
   // TXT import: PICK accepts NOTHING (no path, ever). ENQUEUE accepts an opaque
   // single-use id plus the three download enums — never a URL or a file name.
   [IPC_CHANNELS.TXT_IMPORT_PICK]: [],
@@ -120,18 +125,11 @@ const PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
   // selection, an extractor name — none of them are the renderer's to choose.
   [IPC_CHANNELS.SUPPORTED_SITES]: ['refresh'],
   [IPC_CHANNELS.URL_SUPPORT_CHECK]: ['url', 'refresh', 'operationId'],
-  // D-160: CANCEL / STATUS take ONE opaque `operationId` — the id the renderer
-  // minted for its own submission. It is NOT a batch id, URL list or preview
-  // ticket: the main process only ever cancels / reports the controllers it
-  // registered under that exact id, so two live dialogs can no longer stop
-  // each other. Omitting the id keeps the LEGACY scope (pre-D-160 callers):
-  // such a cancel can only reach controllers that were also registered
-  // without an id — never an isolated submission.
+  // D-160: CANCEL / STATUS take ONE opaque `operationId` (the renderer's own
+  // submission scope). Omitting it keeps the LEGACY scope, never an isolated one.
   [IPC_CHANNELS.URL_SUPPORT_CHECK_CANCEL]: ['operationId'],
   [IPC_CHANNELS.URL_SUPPORT_CHECK_STATUS]: ['operationId'],
-  // D-148: CHECK takes NOTHING (same zero-input rule as APP_INFO) so the page
-  // cannot forge a frequency decision; ACTION takes ONLY the action enum —
-  // never a URL (the repo page is resolved inside the main process).
+  // D-148: CHECK takes NOTHING; ACTION takes ONLY the action enum (no URL).
   [IPC_CHANNELS.STAR_PROMPT_CHECK]: [],
   [IPC_CHANNELS.STAR_PROMPT_ACTION]: ['action'],
   // D-173: exactly ONE key, `text`, and nothing else — no paths, no argv, no
@@ -142,10 +140,8 @@ const PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
   // command, no argv, no free-form delay ever reaches this channel.
   [IPC_CHANNELS.POWER_OFF_STATUS]: [],
   [IPC_CHANNELS.POWER_OFF_ARM]: ['armed', 'seconds'],
-  // D-327: GET takes NOTHING (a pure read of the running queue + config), and
-  // SET takes exactly the four control values. `concurrency` is the queue slot
-  // limit, not a task id; no path, argv, proxy or cookie field exists here —
-  // the network domain's sensitive keys stay unreachable by construction.
+  // D-327: GET takes NOTHING; SET takes the four control values only (no path,
+  // argv, proxy or cookie field — network domain stays unreachable).
   [IPC_CHANNELS.DOWNLOAD_CONTROL_GET]: [],
   [IPC_CHANNELS.DOWNLOAD_CONTROL_SET]: [
     'maxRate', 'concurrency', 'concurrentFragments', 'ipv4Only',
@@ -464,6 +460,9 @@ export const M5_CHANNELS: readonly string[] = [
   // Subtitle preview (stage 2, append-only; the fixture PROBE is untouched).
   IPC_CHANNELS.SUBTITLE_PREVIEW,
   IPC_CHANNELS.SUBTITLE_PREVIEW_CANCEL,
+  // Task 3: live format preview (append-only).
+  IPC_CHANNELS.FORMAT_PREVIEW,
+  IPC_CHANNELS.FORMAT_PREVIEW_CANCEL,
   // TXT batch import (append-only).
   IPC_CHANNELS.TXT_IMPORT_PICK,
   IPC_CHANNELS.TXT_IMPORT_ENQUEUE,

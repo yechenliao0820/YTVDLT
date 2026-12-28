@@ -1,22 +1,13 @@
 /**
- * M5 IPC surface (M5-0) — the channels the renderer needs beyond M3/M4.
- *
- * Why a separate file: `ipc-gateway.ts` is the M3 fixture-driven gateway
- * (PROBE / dialogs / path preview). M5 adds real services; bolting them into the
- * fixture gateway would couple recorded-JSON parsing with a live task queue.
- * `createM5Host()` composes both.
- *
- * Rules kept from M3:
- *   - every payload is validated against an explicit key whitelist;
- *   - nothing that leaves this layer contains a media/credential URL:
- *     `TASK_LIST` projects a DTO without `url`, `TASK_DETAIL` masks it with
- *     `maskUrlSecrets()` (same rule as the error report, D-32);
- *   - no `electron` / `node:*` import — the services arrive injected.
+ * M5 IPC surface (M5-0): real services beyond the M3 fixture gateway.
+ * Rules: explicit payload key whitelist; no media/credential URL in any DTO
+ * (`TASK_LIST` omits `url`, `TASK_DETAIL` masks it, D-32); no `electron` or
+ * `node:*` import — services arrive injected. `createM5Host()` composes both.
  */
 import type {
   AppUpdateAction, AppUpdateActionResult, AppUpdateState, DownloadKind, FormatDomain, TaskRecord,
   MediaInfo, SubtitleDomain, SubtitlePreviewConsumeResult, SubtitlePreviewResult,
-  ExtractorCatalogResult, UrlSupportResult,
+  FormatChoiceInput, ExtractorCatalogResult, UrlSupportResult,
   SpawnAbortSignal, ISystemStartupPort,
 } from '@ytvdlt/shared';
 import type {
@@ -28,6 +19,8 @@ import type { LocalFileStatusPort } from './local-file-status.js';
 import type { TempDirIo } from './task-temp-cleanup.js';
 import type { TxtImportServicePort } from './txt-import-service.js';
 import type { PlaylistPreviewPortLike } from './playlist-preview-service.js';
+import type { ProfileIdLookup } from './auth/auth-runtime.js';
+import type { FormatPreviewPortLike } from './format-preview-service.js';
 import type { PlaylistBatchReport, PlaylistEnqueueInput } from './m4-host.js';
 import type { StarPromptPort } from './star-prompt-service.js';
 // Task-3 pure-logic extraction (2026-11-15): the payload whitelist, the M5
@@ -314,6 +307,12 @@ export interface SingleDownloadInput {
 export interface SingleEnqueueRequest extends SingleDownloadInput {
   readonly subtitlePatch?: Partial<SubtitleDomain>;
   readonly mediaInfo?: MediaInfo;
+  /** D-348 + Task 3: account the consumed preview probed under. */
+  readonly mediaInfoProfileId?: string | null;
+  /** Task 3: validated structured selection; main process owns assembly. */
+  readonly formatChoice?: FormatChoiceInput;
+  /** Task 3: `selectFormats()` result, passed from handler to intake. */
+  readonly formatPatch?: Partial<FormatDomain>;
 }
 
 export interface M5ChannelDeps {
@@ -321,11 +320,7 @@ export interface M5ChannelDeps {
   readonly taskDetail: TaskDetailPort;
   readonly templates: CommandTemplateStore;
   readonly config: IConfigStore;
-  /**
-   * D-324: "shut down when this queue finishes". Absent = the two channels
-   * answer `supported:false` (unit harnesses, non-Windows builds) instead of
-   * silently accepting an arm that nothing will honour.
-   */
+  /** D-324: shutdown-on-finish; absent = the two channels answer supported:false. */
   readonly powerOff?: PowerOffPort;
   readonly systemAppearance: SystemAppearancePort;
   /** D-166: absent on non-Windows / test builds; SETTINGS_SET then refuses. */
@@ -375,6 +370,10 @@ export interface M5ChannelDeps {
    * this layer only validates the wire input and forwards it.
    */
   readonly subtitlePreview?: SubtitlePreviewPortLike;
+  /** Task 3: live format preview + ticket store; absent = stable code, never fixture. */
+  readonly formatPreview?: FormatPreviewPortLike;
+  /** Task 3: lease-free account lookup for format-ticket account consistency. */
+  readonly profileOf?: (url: string) => Promise<ProfileIdLookup>;
   /**
    * TXT batch import. Absent = both channels answer TXT_IMPORT_UNAVAILABLE
    * instead of falling back to any renderer-side file access.

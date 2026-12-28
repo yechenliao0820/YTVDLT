@@ -63,6 +63,9 @@
     /** D-134: the supported-sites panel; same live-only reason as above. */
     var supportedSites = null;
     var supportedSitesLoading = false;
+    /** Task 3: live format picker — loaded only in live mode (frozen baselines). */
+    var formatPicker = null;
+    var formatLoading = false;
 
     // ---- Stage 5: subtitle picker wiring -----------------------------------
     // The picker lives in its own zero-dependency browser script. It is loaded
@@ -244,7 +247,56 @@
       else supportedSitesLoading = false;
     }
 
+    // ---- Task 3: live format picker wiring --------------------------------
+    // Same lazy, live-only contract as the subtitle picker: ZERO nodes and
+    // ZERO probes in a static file:// preview, so all 31 baselines stay intact.
+    function mountFormatPicker(factory) {
+      if (formatPicker !== null || !factory || typeof factory.create !== 'function') return;
+      var anchor = doc.getElementById('queue-paste-form');
+      if (anchor === null) return;
+      formatPicker = factory.create({
+        doc: doc,
+        t: t,
+        call: call,
+        notify: notify,
+        getUrl: subtitleUrl
+      });
+      formatPicker.mount(anchor, '../../styles/format-picker.css', doc.getElementById('queue-paste'));
+      var field = doc.getElementById('queue-url');
+      if (field !== null) {
+        field.addEventListener('input', function () {
+          if (formatPicker !== null) formatPicker.onUrlChanged(subtitleUrl());
+        });
+      }
+    }
+
+    function ensureFormatPicker() {
+      if (formatPicker !== null || formatLoading) return;
+      var force = param('format', '') === '1';
+      if (!live.active && !force) return;
+      var existing = global.YTVDLT && global.YTVDLT.formats;
+      if (existing) { mountFormatPicker(existing); return; }
+      formatLoading = true;
+      function loadScript(src, done) {
+        var tag = doc.createElement('script');
+        tag.setAttribute('src', src);
+        tag.addEventListener('load', done);
+        tag.addEventListener('error', function () { formatLoading = false; });
+        if (doc.head && typeof doc.head.appendChild === 'function') doc.head.appendChild(tag);
+        else formatLoading = false;
+      }
+      loadScript('../../formats/format-picker-dom.js', function () {
+        loadScript('../../formats/format-picker.js', function () {
+          formatLoading = false;
+          mountFormatPicker(global.YTVDLT && global.YTVDLT.formats);
+        });
+      });
+    }
+
     return {
+      mountFormatPicker: mountFormatPicker,
+      ensureFormatPicker: ensureFormatPicker,
+      getFormatPicker: function () { return formatPicker; },
       mountSubtitlePicker: mountSubtitlePicker,
       ensureSubtitlePicker: ensureSubtitlePicker,
       getSubtitlePicker: function () { return subtitlePicker; },
@@ -259,6 +311,7 @@
       // without firing an `input` event; that is the only outside caller.
       notifyUrlChanged: function () {
         if (subtitlePicker !== null) subtitlePicker.onUrlChanged(subtitleUrl());
+        if (formatPicker !== null) formatPicker.onUrlChanged(subtitleUrl());
       }
     };
   };

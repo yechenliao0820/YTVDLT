@@ -371,9 +371,16 @@ unverified. Expiry is decided by the site, never guessed by the app.
 Stated plainly rather than glossed over:
 
 - The live playlist batch flow (probe → preview → select all by default → one
-  confirmation → N independent tasks) is wired to the real engine. The legacy
-  M3 playlist picker and the per-format picker remain fixture-driven previews
-  and are not part of the production batch path.
+  confirmation → N independent tasks) is wired to the real engine. The queue's
+  live format selector (video-only / audio-only / merged streams, structured
+  selection → `DownloadRequest.format.formatId` → `-f`) is wired too; the legacy
+  M3 playlist picker and M3 format dialog remain fixture-driven previews kept
+  as frozen baselines and are not part of the production path. The format
+  selector is covered by automated tests (the real handler → request → argv
+  chain) and by offline `--simulate` runs of the bundled yt-dlp; it has **not**
+  yet been clicked through in a packaged window against a real site. Picking a
+  video-only stream with no audio is allowed and produces a file without sound
+  (the panel states this in its summary).
 - The installer is unsigned; `Engine: unknown` can still appear in an error
   report; post-processing stages have no speed / ETA because the engine does
   not report one.

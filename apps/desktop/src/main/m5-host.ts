@@ -35,6 +35,8 @@ import { SiteSupportService, type SiteSupportAuthPort } from './site-support-ser
 import { createStarPromptService } from './star-prompt-service.js';
 import { createPowerOffService, type PowerOffService } from './power-off-service.js';
 import type { AuthLoginPortLike, AuthPortLike } from './m5-auth-handlers.js';
+import type { ProfileIdLookup } from './auth/auth-runtime.js';
+import type { FormatPreviewPortLike } from './format-preview-service.js';
 
 export interface M5HostOptions extends M4HostOptions {
   /** OS probe (nativeTheme + registry accent); injected so tests stay offline. */
@@ -67,6 +69,10 @@ export interface M5HostOptions extends M4HostOptions {
   readonly tempDirIo?: TempDirIo;
   /** Subtitle preview (stage 2): live probe + ticket store; absent = disabled. */
   readonly subtitlePreview?: SubtitlePreviewPortLike;
+  /** Task 3: live format preview + ticket store; absent = disabled. */
+  readonly formatPreview?: FormatPreviewPortLike;
+  /** Task 3: lease-free account lookup for format-ticket consistency. */
+  readonly profileOf?: (url: string) => Promise<ProfileIdLookup>;
   /**
    * TXT batch import: the native picker/read adapter. Absent = both channels
    * report TXT_IMPORT_UNAVAILABLE (unit-test builds stay offline).
@@ -325,18 +331,9 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     newId: () => randomUUID(),
   });
 
-  // D-134: supported-site discovery + the per-URL pre-check. Constructing it
-  // costs nothing (no engine is spawned until the page or a submission asks),
-  // so a user who never opens the panel pays no extra subprocess.
-  //
-  // The ENGINE IDENTITY comes from the same two values the bootstrap used to
-  // build the engine — the resolved absolute path and the version it reads —
-  // so a self-update changes the cache key and invalidates the list by
-  // construction (§3.2), without anyone remembering to clear a cache.
-  // D-369: concrete type (not just SiteSupportPortLike) so the startup host can
-  // call `invalidate()` after an in-app engine swap — the identity slot is
-  // memoised for the catalog TTL, so "the key changes by construction" only
-  // holds once somebody drops the memo.
+  // D-134 / D-369: supported-site discovery + per-URL pre-check. No engine is
+  // spawned until asked. Engine identity (path + live version) changes the cache
+  // key by construction; concrete type lets startup call `invalidate()` on swap.
   const siteSupport = new SiteSupportService({
     engine: options.engine,
     // Required upstream (R1-02), so this can never silently become `''`.
@@ -403,6 +400,8 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     ...(options.fileStatus === undefined ? {} : { fileStatus: options.fileStatus }),
     ...(options.tempDirIo === undefined ? {} : { tempDirIo: options.tempDirIo }),
     ...(options.subtitlePreview === undefined ? {} : { subtitlePreview: options.subtitlePreview }),
+    ...(options.formatPreview === undefined ? {} : { formatPreview: options.formatPreview }),
+    ...(options.profileOf === undefined ? {} : { profileOf: options.profileOf }),
     // D-114: the authoritative build identity. Sourced from the same
     // `app.getVersion()` the package metadata carries, never from a literal.
     appInfo: {

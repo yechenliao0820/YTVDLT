@@ -1,5 +1,5 @@
 /** Request builder barrel (M4 assembly seam). */
 export {
-  buildDownloadRequest,
+  buildDownloadRequest, FORMAT_DEFAULTS,
   type BuildRequestInput, type RequestDefaults,
 } from './build-request.js';

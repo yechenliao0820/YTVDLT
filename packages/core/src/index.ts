@@ -7,8 +7,7 @@ export * from './config-store/index.js';
 export * from './logger/index.js';
 export * from './error-mapper/index.js';
 export * from './runtime-resolver/index.js';
-// M2 additions (append-only).
-export * from './shell-commands.js';
+export * from './shell-commands.js'; // M2 additions (append-only)
 export * from './download-flags.js';
 export * from './artifact-verifier/index.js';
 export * from './task-queue/index.js';
@@ -49,6 +48,7 @@ export * from './failure-summary/index.js';
 // Subtitle preview (append-only, stage 2): source-aware projection + bounded,
 // single-use ticket cache. No probe, no spawn, no disk.
 export * from './subtitle-preview/index.js';
+export * from './format-preview/index.js'; // Task 3: pure whitelist projection + ticket store
 // Stage 4 (append-only): one artifact extension table, subtitle↔media links and
 // the requested-vs-produced verdict. Pure, no I/O.
 export * from './artifact-classify/index.js';

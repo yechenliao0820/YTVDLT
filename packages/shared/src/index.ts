@@ -14,16 +14,14 @@ export * from './runtime.js';
 export * from './engine.js';
 export * from './ipc.js';
 export * from './ports.js';
-// M2 additions (append-only).
-export * from './progress.js';
+export * from './progress.js'; // M2 additions (append-only)
 export * from './verification.js';
 export * from './task.js';
 export * from './history.js';
 // M3 additions (append-only): independent types, five frozen domains untouched.
 export * from './download-plan.js';
 export * from './dialog-dto.js';
-// M5 additions (append-only): update domain types, no I/O.
-export * from './update.js';
+export * from './update.js'; // M5 additions: update domain types, no I/O
 // 0.2.1 (append-only): GitHub-release app update + component version lookup.
 export * from './app-update.js';
 // Subtitle preview (append-only, separate from the frozen `request.ts`): the
@@ -40,3 +38,5 @@ export * from './engine-limits.js';
 // TASK-03 (append-only): "what can this engine parse" + the six-state URL
 // pre-check vocabulary. Types and constants only; no list of sites lives here.
 export * from './site-support.js';
+// Task 3 (append-only): format-preview DTO + structured selection types.
+export * from './format-preview.js';

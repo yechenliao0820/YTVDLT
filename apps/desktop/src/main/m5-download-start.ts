@@ -6,7 +6,9 @@
  * once by `createM5Handlers` (D-160).
  */
 import { IPC_CHANNELS, blocksEnqueue } from '@ytvdlt/shared';
-import type { DownloadKind, SubtitleDomain } from '@ytvdlt/shared';
+import type {
+  DownloadKind, FormatChoiceInput, FormatDomain, MediaInfo, SubtitleDomain,
+} from '@ytvdlt/shared';
 import { mergeSubtitleChoice } from '@ytvdlt/core';
 import { assertPreviewId, MAX_URL_CHARS, validateM5Payload } from './m5-contracts.js';
 import type { M5HandlerContext, M5HandlerMap } from './m5-channels.js';
@@ -16,11 +18,13 @@ import { authRefusalCode } from './auth/auth-refusal.js';
 import {
   AUDIO_FORMAT_VALUES,
   AUDIO_QUALITY_VALUES,
+  FORMAT_REJECT_REASONS,
   readSubtitleChoice,
   readSubtitleDefaults,
   SUBTITLE_REJECT_REASONS,
   VIDEO_QUALITY_VALUES,
 } from './m5-download-shared.js';
+import { readFormatPayload, validateFormatSelection } from './format-selection.js';
 
 export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerContext): void {
   const deps = ctx.deps;
@@ -66,13 +70,14 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
     const rawPreviewId = record['previewId'];
     const previewId = rawPreviewId === undefined ? null : assertPreviewId(rawPreviewId);
     const choice = readSubtitleChoice(record);
+    const formatPayload = readFormatPayload(record);
 
     const reject = (code: string): Record<string, unknown> => ({
       accepted: false,
       enqueued: false,
       taskIds: [],
       code,
-      reason: SUBTITLE_REJECT_REASONS[code] ?? '字幕选择未被接受',
+      reason: SUBTITLE_REJECT_REASONS[code] ?? FORMAT_REJECT_REASONS[code] ?? '字幕选择未被接受',
     });
 
     // R3: audio mode can never embed — refuse before spending the ticket so the
@@ -148,6 +153,56 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
       }
     }
 
+    // ---- Task 3: format ticket + membership / combination gate --------------
+    // Runs AFTER the site gate (a refused URL never burns a ticket) and BEFORE
+    // the subtitle ticket (a bad format choice never burns subtitles either).
+    let formatConsumption: { readonly media: MediaInfo; readonly profileId: string | null } | null = null;
+    let derivedKind: DownloadKind = kind;
+    let formatChoice: FormatChoiceInput | undefined;
+    let formatPatch: FormatDomain | undefined;
+    if (formatPayload.hasFormatChoice) {
+      // An embed request combined with an audio-derived selection is refused
+      // BEFORE the format ticket is spent: the refusal is about subtitles, so
+      // the user can fix the choice and retry with the SAME format list (same
+      // rule as the raw-kind check above). `derivedKind` comes from the payload
+      // shape alone (video field empty + audio non-empty => audio), which is
+      // the exact rule validateFormatSelection applies after consumption.
+      const shapeChoice = formatPayload.choice;
+      if (choice !== null && choice.embed && shapeChoice !== null
+        && shapeChoice.videoFormatId === null && shapeChoice.audioFormatIds.length > 0) {
+        return reject('SUBTITLE_EMBED_UNSUPPORTED');
+      }
+      const previewIdForFormat = formatPayload.formatPreviewId;
+      if (previewIdForFormat === null) return reject('FORMAT_PREVIEW_REQUIRED');
+      if (deps.formatPreview === undefined) return reject('FORMAT_PREVIEW_UNAVAILABLE');
+      const consumedFormat = deps.formatPreview.consume(previewIdForFormat, url);
+      if (!consumedFormat.ok) return reject(consumedFormat.code);
+      formatConsumption = consumedFormat.consumption;
+      // D5: a format list is account-specific. A changed account must never
+      // reuse ids probed under a different (or anonymous) session.
+      if (deps.profileOf !== undefined) {
+        const current = await deps.profileOf(url).catch(() => ({ ok: false as const }));
+        if (!current.ok || current.profileId !== formatConsumption.profileId) {
+          return reject('FORMAT_PREVIEW_ACCOUNT_CHANGED');
+        }
+      }
+      const validated = validateFormatSelection({
+        choice: formatPayload.choice as FormatChoiceInput,
+        media: formatConsumption.media,
+        audioFormat: rawAudioFormat as AudioFormatChoice | undefined,
+        // D-83: the queue's audio-quality dropdown must survive an explicit
+        // format selection that also transcodes to mp3/m4a.
+        audioQuality: rawAudioQuality as AudioQualityChoice | undefined,
+      });
+      if (!validated.ok) return reject(validated.code);
+      derivedKind = validated.kind;
+      formatChoice = validated.choice;
+      formatPatch = validated.formatPatch;
+      if (choice !== null && choice.embed && derivedKind === 'audio') {
+        return reject('SUBTITLE_EMBED_UNSUPPORTED');
+      }
+    }
+
     // ---- Stage 3: spend the preview ticket exactly once ---------------------
     // The ticket is OPTIONAL for a plain download (it only saves the queue's own
     // probe). It is MANDATORY for a subtitle choice: the languages must be
@@ -170,7 +225,7 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
         choice,
         available: consumption.tracks,
         current: readSubtitleDefaults(deps),
-        mode: kind === 'audio' ? 'audio' : 'video',
+        mode: derivedKind === 'audio' ? 'audio' : 'video',
       });
       if (!merged.usable) return reject(merged.warnings.some((warning) => warning.code === 'SUBTITLE_NO_MANUAL_TRACK')
         ? 'SUBTITLE_NO_MANUAL_TRACK' : 'SUBTITLE_LANGUAGE_UNKNOWN');
@@ -186,22 +241,25 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
     try {
       taskIds = await deps.enqueueSingle({
         url,
-        kind,
+        kind: derivedKind,
         // A video resolution says nothing about an audio task (and vice versa),
         // so each field is only forwarded to the mode that consumes it.
-        ...(kind === 'video' && rawQuality !== undefined
+        ...(derivedKind === 'video' && rawQuality !== undefined
           ? { quality: rawQuality as VideoQualityChoice } : {}),
-        ...(kind === 'audio' && rawAudioQuality !== undefined
+        ...(derivedKind === 'audio' && rawAudioQuality !== undefined
           ? { audioQuality: rawAudioQuality as AudioQualityChoice } : {}),
-        ...(kind === 'audio' && rawAudioFormat !== undefined
+        ...(derivedKind === 'audio' && rawAudioFormat !== undefined
           ? { audioFormat: rawAudioFormat as AudioFormatChoice } : {}),
         ...(subtitlePatch === undefined ? {} : { subtitlePatch }),
-        // Requirement 13 (phase 2): the already-probed MediaInfo travels with the
-        // enqueue, so TaskQueue does NOT probe a second time — but only when the
-        // account it was probed under is still the one this task binds to (D-348).
-        ...(consumption === null ? {} : {
-          mediaInfo: consumption.media,
-          mediaInfoProfileId: consumption.profileId,
+        ...(formatChoice === undefined ? {} : { formatChoice }),
+        ...(formatPatch === undefined ? {} : { formatPatch }),
+        // Requirement 13 (phase 2) + Task 3: the already-probed MediaInfo
+        // travels with the enqueue, so TaskQueue does NOT probe a second time —
+        // but only when the account it was probed under is still the one this
+        // task binds to (D-348). The format ticket wins when both are present.
+        ...(formatConsumption === null && consumption === null ? {} : {
+          mediaInfo: (formatConsumption ?? consumption)!.media,
+          mediaInfoProfileId: (formatConsumption ?? consumption)!.profileId,
         }),
       });
     } catch (error) {

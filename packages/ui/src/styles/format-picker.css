@@ -1,0 +1,94 @@
+/**
+ * format-picker.css — Task 3 live format panel on the queue page.
+ *
+ * Scoped to `.format-*` / `#queue-formats-*` / `#format-modal`. Linked ONLY by
+ * the dynamically loaded `formats/format-picker.js` in live mode, so no frozen
+ * static screenshot baseline can be affected. All colours come from the shared
+ * theme variables.
+ */
+.format-entry {
+  height: 30px; padding: 0 12px; font-size: 13px; white-space: nowrap;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--ink); cursor: pointer;
+}
+.format-entry:hover { border-color: var(--accent); }
+.format-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 280px;
+  height: 26px; padding: 0 8px; border-radius: 13px; font-size: 11px;
+  background: var(--accent-soft); color: var(--accent); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.format-chip[hidden="true"] { display: none !important; }
+.format-chip button {
+  border: 0; background: transparent; color: inherit; cursor: pointer;
+  font-size: 13px; line-height: 1; padding: 0 2px;
+}
+
+#format-modal {
+  position: fixed; inset: 0; z-index: 90;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(12, 22, 34, .48);
+}
+#format-modal[hidden="true"] { display: none !important; }
+.modal.format-modal {
+  width: min(860px, 100%); max-height: min(86vh, 720px);
+  display: flex; flex-direction: column; padding: 18px 20px 16px; gap: 10px;
+}
+.modal.format-modal [hidden="true"] { display: none !important; }
+.format-head { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.format-head h2 { margin: 0; font-size: 17px; flex: 1 1 auto; }
+.format-icon-btn {
+  width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer;
+}
+.format-icon-btn:hover { color: var(--ink); border-color: var(--accent); }
+.format-media { margin: 0; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.format-alert {
+  padding: 8px 10px; border-radius: 6px; font-size: 12px;
+  background: var(--accent-soft); color: var(--ink);
+}
+.format-alert[data-tone="error"] { background: var(--warn-bg); color: var(--danger); }
+.format-search {
+  width: 100%; height: 32px; padding: 0 10px; box-sizing: border-box;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--ink); font-size: 13px;
+}
+.format-search:disabled { opacity: .55; }
+.format-body { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.format-group { display: flex; flex-direction: column; gap: 6px; }
+.format-group h3 { margin: 0; font-size: 13px; color: var(--ink); }
+.format-group-count { font-size: 11px; color: var(--muted); }
+.format-rows { display: flex; flex-direction: column; gap: 4px; }
+.format-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  width: 100%; text-align: left; padding: 7px 10px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--ink); font-size: 12px; cursor: pointer;
+}
+.format-row:hover { border-color: var(--accent); }
+.format-row.is-selected { border-color: var(--accent); background: var(--accent-soft); }
+.format-badge {
+  padding: 1px 6px; border-radius: 10px; font-size: 10px;
+  background: var(--accent); color: var(--panel);
+}
+.format-note-item { color: var(--muted); font-size: 11px; }
+.format-summary {
+  display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
+  padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px;
+}
+.format-summary-text { flex: 1 1 auto; color: var(--ink); }
+.format-recommend {
+  height: 28px; padding: 0 10px; font-size: 12px; white-space: nowrap;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--accent); cursor: pointer;
+}
+.format-recommend:disabled { opacity: .5; cursor: default; }
+.format-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.45; }
+.format-actions { display: flex; justify-content: flex-end; gap: 8px; flex: 0 0 auto; }
+.format-actions button {
+  height: 32px; padding: 0 14px; font-size: 13px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--ink); cursor: pointer;
+}
+.format-actions button.primary { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+.format-actions button:disabled { opacity: .5; cursor: default; }

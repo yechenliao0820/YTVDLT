@@ -33,6 +33,15 @@ export const SUBTITLE_REJECT_REASONS: Readonly<Record<string, string>> = {
   SUBTITLE_EMBED_UNSUPPORTED: '音频任务不能内嵌字幕',
 };
 
+/** Task 3: stable refusal fallback sentences for format selection. */
+export const FORMAT_REJECT_REASONS: Readonly<Record<string, string>> = {
+  FORMAT_PREVIEW_REQUIRED: '请先获取格式列表再选择格式',
+  FORMAT_PREVIEW_UNAVAILABLE: '当前构建未启用格式预览',
+  FORMAT_SELECTION_INVALID: '所选格式不在当前格式列表中，请重新获取格式列表',
+  FORMAT_PREVIEW_ACCOUNT_CHANGED: '账号已变化，请重新获取格式列表',
+  FORMAT_COMBO_UNSUPPORTED: '暂不支持多个音频流与音频转码同时使用',
+};
+
 /** Config defaults for the subtitle domain (partial: missing keys stay default). */
 export function readSubtitleDefaults(deps: Pick<M5ChannelDeps, 'config'>): Partial<SubtitleDomain> {
   return deps.config.getDomain('subtitle') as unknown as Partial<SubtitleDomain>;
