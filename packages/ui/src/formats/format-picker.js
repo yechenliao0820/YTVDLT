@@ -23,6 +23,7 @@
   var dom = YTVDLT.formatPickerDom;
   var ERROR_KEYS = dom && dom.ERROR_KEYS;
   var TICKET_DEAD = dom && dom.TICKET_DEAD;
+  var TICKET_SPENT_NON_FORMAT = dom && dom.TICKET_SPENT_NON_FORMAT;
   var MAX_AUDIO_FORMATS = dom && dom.MAX_AUDIO_FORMATS;
 
   function create(options) {
@@ -419,6 +420,19 @@
         return null;
       }
       var code = result && result.code;
+      // D-375 (audit P3-2): the main process spends the format ticket before
+      // subtitle merge and enqueue (directory / credential) checks. Those
+      // refusals are NOT format errors, but the ticket is already gone — clear
+      // the stale confirmation so the next submit does not hit PREVIEW_CONSUMED
+      // and blame "格式预览已过期"; return null so the page shows the real reason.
+      if (state.confirmed && TICKET_SPENT_NON_FORMAT && TICKET_SPENT_NON_FORMAT[code] === true) {
+        clearSelection();
+        state.preview = null;
+        state.phase = 'idle';
+        state.errorKey = null;
+        render();
+        return null;
+      }
       // ONLY a format-ticket refusal invalidates the confirmation. Any other
       // refusal (site gate, cancelled pre-check, subtitle picker, transport
       // error) leaves the still-valid selection alone and returns null, so the

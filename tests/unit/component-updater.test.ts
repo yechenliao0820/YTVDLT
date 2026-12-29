@@ -177,6 +177,28 @@ describe('D-67 · run', () => {
     expect(new TextDecoder().decode(mem.state.bytes.get('C:/runtime/aria2c.exe'))).toBe('aria2-v1');
   });
 
+  it('D-375: a legacy yt-dlp swap records runtime-state.json so the override takes effect', async () => {
+    const { mem, ports, logger, components } = await setup();
+    const statePath = 'C:/runtime-state.json';
+    const io = {
+      readText: async (path: string) => mem.state.files.get(path) ?? '',
+      writeTextAtomic: async (path: string, text: string) => { mem.state.files.set(path, text); },
+    };
+    const updater = createComponentUpdater({
+      ports, logger, components, baseUrl: 'https://feed.example.org/', intakeGate: null,
+      statePath, runtimeStateIo: io,
+    });
+    const result = await updater.run();
+    expect(result.ok).toBe(true);
+    const stateFile = JSON.parse(mem.state.files.get(statePath) ?? '{}');
+    const entry = stateFile.entries?.['yt-dlp.exe'];
+    expect(entry).toBeDefined();
+    expect(entry.sha256).toBe(await mem.ports.hash.sha256Bytes(YTDLP_BYTES));
+    expect(entry.sizeBytes).toBe(YTDLP_BYTES.byteLength);
+    expect(entry.version).toBe('2026.10.26');
+    expect(entry.source).toBe('component-update');
+  });
+
   it('never runs two rounds at once', async () => {
     const { ports, logger, components } = await setup({ delayMs: 30 });
     const updater = createComponentUpdater({

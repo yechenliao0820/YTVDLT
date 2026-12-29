@@ -25,8 +25,8 @@
     }
   },
   "budgets": {
-    "packages/ui/src/pages/queue/queue.js": 1367,
-    "packages/ui/src/pages/queue/queue-card.js": 386,
+    "packages/ui/src/pages/queue/queue.js": 1368,
+    "packages/ui/src/pages/queue/queue-card.js": 390,
     "packages/ui/src/pages/queue/queue-star-prompt.js": 221,
     "packages/ui/src/pages/queue/queue-task-actions.js": 347,
     "packages/ui/src/pages/queue/queue-download.js": 441,
@@ -61,7 +61,7 @@
     "packages/core/src/task-store/task-store.ts": 562,
     "packages/ui/src/updates/update-dialog.js": 522,
     "packages/ui/src/pages/settings/index.html": 498,
-    "apps/desktop/src/main/component-updater.ts": 502,
+    "apps/desktop/src/main/component-updater.ts": 568,
     "packages/core/src/artifact-verifier/criteria.ts": 462,
     "apps/desktop/src/main/m5-task-handlers.ts": 429,
     "packages/ui/src/txt-import/txt-import.js": 411,
@@ -73,7 +73,7 @@
     "apps/desktop/src/main/site-support-service.ts": 497,
     "apps/desktop/src/main/txt-import-service.ts": 374,
     "apps/desktop/src/main/adapters/process-streaming.ts": 373,
-    "packages/ui/src/pages/queue/index.html": 376,
+    "packages/ui/src/pages/queue/index.html": 378,
     "packages/ui/src/pages/task-detail/task-detail.js": 364,
     "packages/core/src/path-resolver/path-resolver.ts": 400,
     "packages/core/src/decision/download-plan.ts": 359,
@@ -98,7 +98,7 @@
     "apps/desktop/src/main/runtime-resolver.ts": 308,
     "apps/desktop/src/main/runtime-overrides.ts": 244,
     "apps/desktop/src/main/runtime-state.ts": 261,
-    "apps/desktop/src/main/engine-update-service.ts": 484,
+    "apps/desktop/src/main/engine-update-service.ts": 491,
     "apps/desktop/src/main/shutdown-cancel.ts": 237,
     "packages/engine-ytdlp/src/argv-builder-download.ts": 224,
     "packages/ui/src/styles/ytvdlt.css": 219,
@@ -288,12 +288,10 @@
     "packages/core/src/txt-import/index.ts": 2,
     "packages/core/src/star-prompt/index.ts": 1,
     "packages/core/src/thumbnail-cache-policy/index.ts": 1,
-    "packages/ui/src/pages/settings/panels/app-update-panel.js": 238,
+    "packages/ui/src/pages/settings/panels/app-update-panel.js": 291,
     "packages/ui/src/pages/settings/panels/cache-panel.js": 197,
     "packages/ui/src/pages/settings/panels/template-panel.js": 285,
     "packages/ui/src/pages/settings/panels/paths-panel.js": 91,
-    "packages/ui/src/pages/settings/panels/engine-panel.js": 250,
-    "scripts/pack-desktop.mjs": 150,
-    "scripts/verify-pack-runtime.mjs": 39
+    "packages/ui/src/pages/settings/panels/engine-panel.js": 250
   }
 }

@@ -35,6 +35,43 @@
       if (node !== null && node !== undefined) node.setAttribute('hidden', hidden ? 'true' : 'false');
     }
 
+    var manualFeedbackTimer = null;
+    /** D-376: explicit, localized confirmation next to the clicked button.
+     *  Live-only dynamic DOM (D-139), so static file:// baselines stay frozen;
+     *  auto-hides after 6 s to avoid leaving stale "up to date" text around. */
+    function showManualFeedback(text, tone) {
+      if (!text || typeof doc.createElement !== 'function') return;
+      var block = doc.getElementById('settings-app-block');
+      if (block === null || block === undefined) return;
+      var node = doc.getElementById('settings-app-feedback');
+      if (node === null || node === undefined) {
+        node = doc.createElement('p');
+        node.id = 'settings-app-feedback';
+        node.setAttribute('role', 'status');
+        var stateNode = doc.getElementById('settings-app-state');
+        if (stateNode !== null && stateNode !== undefined && stateNode.parentNode !== null
+            && stateNode.parentNode !== undefined
+            && typeof stateNode.parentNode.insertBefore === 'function') {
+          stateNode.parentNode.insertBefore(node, stateNode);
+        } else {
+          block.appendChild(node);
+        }
+      }
+      node.textContent = text;
+      node.setAttribute('data-tone', tone);
+      node.setAttribute('hidden', 'false');
+      if (node.style && typeof node.style === 'object') {
+        node.style.cssText = 'margin:6px 0 0;padding:6px 10px;border-radius:6px;font-size:12px;'
+          + 'border:1px solid var(--line);background:var(--accent-soft);'
+          + (tone === 'error' ? 'color:var(--danger);' : 'color:var(--ink);');
+      }
+      if (manualFeedbackTimer !== null) clearTimeout(manualFeedbackTimer);
+      manualFeedbackTimer = setTimeout(function () {
+        node.setAttribute('hidden', 'true');
+        manualFeedbackTimer = null;
+      }, 6000);
+    }
+
     /* --- 0.2.1 (D-93): 应用本体更新 --------------------------------------- */
 
     var APP_CHANNELS = {
@@ -132,11 +169,27 @@
         if (result && result.message && (result.ok === false || action === 'install')) {
           appFeedback = result.message;
         }
+        // D-376: a manual check must ALWAYS answer — including "already latest".
+        // The main process sets phase=idle with a Chinese message, so use the
+        // page's localized catalogue for the success states and its real
+        // message for failures.
+        if (action === 'check' && result) {
+          var nextPhase = result.state ? String(result.state.phase || 'idle') : '';
+          var feedback = result.ok === false
+            ? (result.message || t('settings.app.error', { reason: '—' }))
+            : nextPhase === 'available'
+              ? t('settings.app.available', {
+                version: (result.state.latest && result.state.latest.version) || ''
+              })
+              : t('settings.app.uptodate');
+          showManualFeedback(feedback, result.ok === false ? 'error' : 'info');
+        }
         if (result && result.state) paintApp(result.state);
         else readAppState();
       }).catch(function (error) {
         appBusy = false;
         appFeedback = t('settings.app.error', { reason: String(error) });
+        if (action === 'check') showManualFeedback(appFeedback, 'error');
         readAppState();
       });
     }

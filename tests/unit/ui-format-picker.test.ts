@@ -273,6 +273,24 @@ describe('format picker · invalidation, error states and ticket release', () =>
     }
   });
 
+  it('D-375: a refusal after the ticket was spent clears confirmation without claiming format expiry', async () => {
+    const h = harness();
+    for (const code of [
+      'SUBTITLE_NO_MANUAL_TRACK', 'SUBTITLE_LANGUAGE_UNKNOWN',
+      'PRIVATE_DIR_UNRESOLVABLE', 'DOWNLOAD_DIR_UNRESOLVABLE',
+      'AUTH_VAULT_CORRUPT', 'AUTH_PROFILE_NOT_FOUND', 'AUTH_DOMAIN_NOT_ALLOWED',
+    ]) {
+      h.picker.open();
+      await Promise.resolve();
+      findById(h.body, 'format-recommend')?.click();
+      expect(h.picker.onEnqueueResult({ accepted: false, code, enqueued: false })).toBeNull();
+      expect(h.picker.state.confirmed).toBeNull();
+      expect(h.picker.state.preview).toBeNull();
+      expect(h.picker.state.phase).toBe('idle');
+      expect(h.picker.getSelection()).toBeNull();
+    }
+  });
+
   it('FORMAT_COMBO_UNSUPPORTED is a dead-ticket refusal with its own sentence', async () => {
     const h = harness();
     h.picker.open();

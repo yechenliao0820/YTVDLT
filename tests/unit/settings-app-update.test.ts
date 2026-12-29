@@ -36,7 +36,7 @@ function harness(phase: string, ok = true) {
       return new Promise((resolve) => { complete = resolve; });
     },
   };
-  const section = source.slice(source.indexOf('    var APP_CHANNELS'), source.indexOf('    /* --- wiring (P2 D-297)'));
+  const section = source.slice(source.indexOf('    var manualFeedbackTimer = null;'), source.indexOf('    /* --- wiring (P2 D-297)'));
   const wire = source.slice(source.indexOf('      var appCheck ='), source.indexOf('      var appPage ='));
   runInNewContext(section + '\n' + wire + '\nthis.paint = paintApp;', context);
   context.paint(state);
@@ -171,5 +171,74 @@ describe('settings application update refresh gate', () => {
     expect(gate('available', false)).toBe(0);
     expect(gate('idle', false)).toBe(0);
     expect(gate('ready', false)).toBe(0);
+  });
+});
+
+/** D-376: manual "检查更新" must always give visible, localized feedback. */
+describe('settings manual check feedback', () => {
+  function checkHarness(response: unknown) {
+    const nodes = new Map<string, any>();
+    const make = (id: string) => ({
+      id, textContent: '', attributes: {} as Record<string, string>, style: {},
+      setAttribute(key: string, value: string) { this.attributes[key] = value; },
+      getAttribute(key: string) { return this.attributes[key] ?? null; },
+      removeAttribute() {},
+      addEventListener(_event: string, callback: () => void) { this.click = callback; },
+    });
+    const node = (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, make(id));
+      return nodes.get(id);
+    };
+    const parent = {
+      insertBefore(child: any) { child.parentNode = parent; nodes.set(child.id, child); },
+    };
+    node('settings-app-state').parentNode = parent;
+    node('settings-app-block');
+    const context: any = {
+      doc: {
+        getElementById: (id: string) => (id === 'settings-app-feedback' ? (nodes.get(id) ?? null) : node(id)),
+        createElement: (tag: string) => ({ ...make(''), tagName: tag }),
+      },
+      t: (key: string, vars?: Record<string, string>) => (
+        key === 'settings.app.available' ? `available:${vars?.version ?? ''}` : key
+      ),
+      setHidden() {},
+      invokeBridge: () => Promise.resolve(response),
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+    };
+    const section = source.slice(source.indexOf('    var manualFeedbackTimer = null;'), source.indexOf('    /* --- wiring (P2 D-297)'));
+    const wire = source.slice(source.indexOf('      var appCheck ='), source.indexOf('      var appPage ='));
+    runInNewContext(section + '\n' + wire, context);
+    node('settings-app-update').click();
+    return { feedback: () => nodes.get('settings-app-feedback') };
+  }
+
+  it('shows a localized up-to-date message even when the main process phase is idle', async () => {
+    const app = checkHarness({
+      ok: true, action: 'check', message: '已是最新版本（0.3.7）',
+      state: { phase: 'idle', currentVersion: '0.3.7' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(app.feedback()?.textContent).toBe('settings.app.uptodate');
+    expect(app.feedback()?.getAttribute('hidden')).toBe('false');
+    expect(app.feedback()?.getAttribute('data-tone')).toBe('info');
+  });
+
+  it('shows the discovered version or the real failure reason', async () => {
+    const found = checkHarness({
+      ok: true, action: 'check', message: '发现新版本 0.3.8',
+      state: { phase: 'available', latest: { version: '0.3.8' } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(found.feedback()?.textContent).toBe('available:0.3.8');
+
+    const failed = checkHarness({
+      ok: false, action: 'check', message: '检查更新失败：ECONNRESET',
+      state: { phase: 'error' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(failed.feedback()?.textContent).toBe('检查更新失败：ECONNRESET');
+    expect(failed.feedback()?.getAttribute('data-tone')).toBe('error');
   });
 });

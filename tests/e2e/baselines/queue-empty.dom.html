@@ -95,8 +95,13 @@
      错误代码右侧、进度条之上；纯行内文本，不牵动卡片高度。颜色用 --ink 而非
      --danger：红色已由徽标表达，这句是「解释」，不是第二个报警。 */
   .card-failure { color: var(--ink); font-weight: 700; }
-  /* 0.2.1 (D-95): numbers must not jitter while the queue polls every 1.2 s. */
-  .card-progress { font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 0.2.1 (D-95): numbers must not jitter while the queue polls every 1.2 s.
+     D-376: multi-stream progress carries size / speed / ETA at once; a single
+     nowrap+ellipsis line silently cut off size and remaining time on 420 px
+     cards. Wrap naturally (all figures visible without hovering) plus a native
+     `title` tooltip on the node for full text on hover. Card titles stay
+     single-line ellipsis — they are optional context, not live telemetry. */
+  .card-progress { font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
   .badge { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent); }
   .badge[data-state="Completed"] { background: #e3f7ec; color: var(--ok); }
   /* D-340: 取消徽标回到与「已完成 / 失败」完全相同的几何（11px、1px 8px、无边框）——

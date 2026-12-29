@@ -23,7 +23,7 @@ import type {
 import type { ILogger } from '@ytvdlt/core';
 import { SelfUpdater, parseChecksums } from '@ytvdlt/engine-ytdlp';
 import { downloadToFile, type DownloadRequest, type DownloadResult } from './adapters/http-download.js';
-import { parseNumericVersion } from './runtime-overrides.js';
+import { isStrictlyNewerVersion, parseNumericVersion } from './runtime-overrides.js';
 import { isPortableRuntime, nodeRuntimeStateIo, recordRuntimeState } from './runtime-state.js';
 
 /** Same shape `SelfUpdater` needs; kept structural so tests need no core ports. */
@@ -149,7 +149,14 @@ export class EngineUpdateService {
     // D-321: the start-up auto-check persists what it found, so a user who
     // never opens Settings still sees 「发现新版本 x」 the next time they do.
     const persisted = deps.readPersistedLatest();
-    if (persisted !== '' && persisted !== deps.installedVersion) {
+    // D-375 (audit P2-1): a persisted hint written by an earlier in-app engine
+    // swap survives the app upgrade that bundles a newer engine. Inequality
+    // alone would then offer the older override as "发现新版本" and trigger a
+    // pointless ~24 MB download. Only a strictly newer hint seeds `available`;
+    // an unknown installed version keeps the legacy hint behaviour.
+    const newer = persisted !== '' && persisted !== deps.installedVersion
+      && (deps.installedVersion === '' || isStrictlyNewerVersion(persisted, deps.installedVersion));
+    if (newer) {
       this.state = {
         ...this.state,
         phase: 'available',

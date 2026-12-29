@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "platform": "win-x64",
-  "generatedAt": "2026-12-23T07:51:19.658Z",
+  "generatedAt": "2026-12-29T08:38:58.382Z",
   "toolVersions": {
-    "node": "v24.22.2",
-    "npm": "unknown",
-    "pnpm": "unknown"
+    "node": "v22.23.4",
+    "npm": "10.9.9",
+    "pnpm": "9.15.9"
   },
   "items": [
     {
@@ -154,11 +154,11 @@
     },
     {
       "path": "yt-dlp.exe",
-      "sha256": "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d",
-      "sizeBytes": 23575744,
-      "version": "2026.10.26",
-      "sourceUrl": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe",
-      "releaseTag": "2026.10.26",
+      "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
+      "sizeBytes": 23676803,
+      "version": "2026.12.12",
+      "sourceUrl": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+      "releaseTag": "2026.12.12",
       "license": "Unlicense",
       "required": true,
       "kind": "ytdlp",
