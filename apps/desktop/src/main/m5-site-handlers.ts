@@ -1,18 +1,14 @@
 /**
- * M5 site/preview-domain IPC handlers (task 4, mechanical extraction from
- * `m5-channels.ts`): the stage-2 subtitle preview pair, D-134 supported-site
- * discovery + per-URL pre-check, the D-160 CANCEL/STATUS pair and the D-148
- * star-prompt pair.
- *
- * The handler bodies are VERBATIM. CANCEL/STATUS answer from the SAME shared
- * precheck scope closure (`ctx.precheck`) that the download domain registers
- * into — one scope registry per host, exactly as before the split.
+ * M5 site/preview-domain IPC handlers: subtitle preview pair, D-134 supported-site
+ * discovery + per-URL pre-check, D-160 CANCEL/STATUS, D-148 star-prompt pair.
+ * CANCEL/STATUS answer from the SAME shared precheck scope (`ctx.precheck`).
  */
 import { IPC_CHANNELS, blocksEnqueue } from '@ytvdlt/shared';
 import type { SupportedSitesDto, UrlSupportCheckDto } from '@ytvdlt/shared';
 import { STAR_PROMPT_ACTIONS } from '@ytvdlt/core';
 import { assertPreviewId, assertPreviewUrl, MAX_URL_CHARS, validateM5Payload } from './m5-contracts.js';
 import type { M5HandlerContext, M5Handler, M5HandlerMap } from './m5-channels.js';
+import { registerFormatPreviewHandlers } from './m5-format-handlers.js';
 
 export function createSiteHandlers(ctx: M5HandlerContext): M5HandlerMap {
   const handlers = new Map<string, M5Handler>();
@@ -47,6 +43,8 @@ export function createSiteHandlers(ctx: M5HandlerContext): M5HandlerMap {
     if (deps.subtitlePreview === undefined) return { ok: false, canceled: false };
     return { ok: true, canceled: await deps.subtitlePreview.cancel(previewId) };
   });
+
+  registerFormatPreviewHandlers(handlers, deps);
 
     // D-134 (A): "which sites can this engine parse?" — a page-level read.
   // The answer is a DTO with counts + rows; `enginePath` is intentionally

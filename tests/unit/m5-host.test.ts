@@ -109,7 +109,8 @@ describe('m5 host · gateway composition', () => {
     // + the two download-control channels (D-327, append-only).
     // + the four auth-profile channels (D-342, append-only).
     // + the five in-app sign-in channels (D-346, append-only).
-    expect(built.channels).toHaveLength(46);
+    // Task 3: FORMAT_PREVIEW + FORMAT_PREVIEW_CANCEL (append-only).
+    expect(built.channels).toHaveLength(48);
     expect(new Set(channels).size).toBe(channels.length);
     built.dispose();
   });

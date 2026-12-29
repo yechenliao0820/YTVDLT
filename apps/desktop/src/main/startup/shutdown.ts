@@ -53,6 +53,7 @@ export interface ShutdownRefs {
   hostRef: M5Host | null;
   thumbnailsRef: ThumbnailCache | null;
   subtitlePreviewRef: SubtitlePreviewService | null;
+  formatPreviewRef: import('../format-preview-service.js').FormatPreviewService | null;
 }
 
 export function installShutdownPipeline(deps: {
@@ -170,11 +171,8 @@ export function installShutdownPipeline(deps: {
   // `quitting` flag are untouched — hiding to the tray never reaches this
   // handler, and the window-close purge still runs via `onWindowClose`.
   installShutdownQuitGate(app, async () => {
-    // D-324 FIRST, before any await: a pending `shutdown /s` must be cancelled
-    // the moment the user actually quits, not after the 5 s cancel budget —
-    // otherwise the machine powers off shortly after the window disappeared
-    // and nothing on screen explains why. `abortOnQuit()` only ever cancels a
-    // countdown THIS process issued, and never throws.
+    // D-324 FIRST, before any await: cancel a pending `shutdown /s` issued by
+    // this process immediately on quit (abortOnQuit never throws).
     refs.hostRef?.powerOff?.abortOnQuit();
     try {
       const queue = refs.hostRef?.m4.task.queue ?? null;
@@ -206,9 +204,10 @@ export function installShutdownPipeline(deps: {
           });
         }
       }
-      // Subtitle preview (stage 2): tickets are pure main-process memory; drop
-      // them synchronously so an expired/abandoned id can never survive a quit.
+      // Subtitle preview: tickets are main-process memory; drop on quit.
       refs.subtitlePreviewRef?.dispose();
+      // Task 3: format tickets hold full MediaInfo; drop synchronously on quit.
+      refs.formatPreviewRef?.dispose();
       // Playlist preview tickets hold full PlaylistInfo (entry URLs included);
       // they are main-process memory only and must not survive a quit.
       refs.hostRef?.playlistPreview.clear();

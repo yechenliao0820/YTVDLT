@@ -1,18 +1,9 @@
 /**
- * queue-model.js — the pure display model of the download queue page (task 5).
- *
- * Extracted VERBATIM from `queue.js`: the wire-DTO projection (`toTask`), the
- * enum mirrors + guards (D-109 / D-115 / D-120), the tab / filter / counts
- * logic, and the D-107 / D-115 progress-mode state machine with its pure
- * formatting math. ZERO dependencies: no DOM, no bridge, no timer, no I/O, no
- * implicit globals, no closure state — every function maps its arguments and
- * nothing else.
- *
- * It is a plain `<script>` IIFE (same shape as every `packages/ui` module) and
- * attaches to the shared `YTVDLT` namespace. `index.html` loads it BEFORE
- * `queue.js`; the page stays the single state owner (model / live / choice /
- * selection / every timer and listener) and calls the model through
- * byte-identical delegates, so no call site moved.
+ * queue-model.js — pure display model of the download queue page (task 5).
+ * Wire-DTO projection (`toTask`), enum mirrors + guards (D-109/115/120), tab /
+ * filter / counts, and the D-107/115 progress-mode state machine. ZERO
+ * dependencies: no DOM, no bridge, no timer, no I/O, no closure state.
+ * Plain `<script>` IIFE attaching to `YTVDLT`, loaded before `queue.js`.
  */
 (function (global) {
   'use strict';
@@ -264,7 +255,11 @@
     PRECHECK_CANCELLED: 'queue.precheck.cancelled',
     PRIVATE_DIR_UNRESOLVABLE: 'queue.precheck.privateDir',
     DOWNLOAD_DIR_UNRESOLVABLE: 'queue.precheck.downloadDir',
-    AUTH_VAULT_CORRUPT: 'queue.precheck.authStore'
+    AUTH_VAULT_CORRUPT: 'queue.precheck.authStore',
+    // Task 3: format selection refusals.
+    FORMAT_PREVIEW_REQUIRED: 'format.error.expired', FORMAT_PREVIEW_UNAVAILABLE: 'format.error.unavailable',
+    FORMAT_SELECTION_INVALID: 'format.error.selectionInvalid',
+    FORMAT_PREVIEW_ACCOUNT_CHANGED: 'format.error.accountChanged', FORMAT_COMBO_UNSUPPORTED: 'format.error.comboUnsupported'
   };
 
   function enqueueRefusalKey(code) {

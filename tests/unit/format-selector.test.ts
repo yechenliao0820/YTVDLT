@@ -131,10 +131,11 @@ describe('B1 FormatSelector · selectFormats (R4 + P3 + A-M3-02)', () => {
     expect(result.format.extractAudio).toBe(true);
   });
 
-  it('unknown format ids produce FORMAT_UNAVAILABLE warnings but no crash', () => {
+  it('D7: unknown format ids warn and are NEVER spliced into -f', () => {
     const result = selectFormats(mixed, current, sel({ videoFormatId: '999', audioFormatIds: ['missing'] }));
     expect(result.warnings.some((w) => w.includes('FORMAT_UNAVAILABLE: 999'))).toBe(true);
     expect(result.warnings.some((w) => w.includes('FORMAT_UNAVAILABLE: missing'))).toBe(true);
+    expect(result.format.formatId).toBeNull();
     expect(result.totalBytes).toBeNull();
   });
 

@@ -32,8 +32,8 @@ export function classifyFormats(formats: readonly MediaFormat[]): ClassifiedForm
 }
 
 /** Highest `tbr` in a group; null when NO member has a usable tbr. */
-export function recommendFormat(group: readonly MediaFormat[]): MediaFormat | null {
-  let best: MediaFormat | null = null;
+export function recommendFormat(group: readonly Pick<MediaFormat, 'format_id' | 'tbr'>[]): Pick<MediaFormat, 'format_id' | 'tbr'> | null {
+  let best: Pick<MediaFormat, 'format_id' | 'tbr'> | null = null;
   let bestTbr = Number.NEGATIVE_INFINITY;
   if (!Array.isArray(group)) return null;
   for (const item of group) {
@@ -86,17 +86,16 @@ export function selectFormats(
   const selected: MediaFormat[] = [];
   const parts: string[] = [];
 
+  // Task 3 / §11 D7: an unknown id is NEVER spliced into `-f`; warnings are diagnostics only.
   if (sel.videoFormatId !== null && sel.videoFormatId.length > 0) {
-    parts.push(sel.videoFormatId);
     const found = byId.get(sel.videoFormatId);
-    if (found !== undefined) selected.push(found);
+    if (found !== undefined) { parts.push(sel.videoFormatId); selected.push(found); }
     else warnings.push(`FORMAT_UNAVAILABLE: ${sel.videoFormatId}`);
   }
   for (const id of sel.audioFormatIds ?? []) {
     if (typeof id !== 'string' || id.length === 0) continue;
-    parts.push(id);
     const found = byId.get(id);
-    if (found !== undefined) selected.push(found);
+    if (found !== undefined) { parts.push(id); selected.push(found); }
     else warnings.push(`FORMAT_UNAVAILABLE: ${id}`);
   }
 

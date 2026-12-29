@@ -48,10 +48,7 @@
     // silently rejected with `command-not-allowed` (the classic "click does
     // nothing" failure).
     'STAR_PROMPT_CHECK', 'STAR_PROMPT_ACTION',
-    // D-173 (append-only): main-process clipboard write. The task-log page
-    // calls the wire string directly today (no ipc-bridge.js on that page, the
-    // settings.js pattern); §5 requires all THREE cable tables to agree so a
-    // future caller is never rejected with `command-not-allowed`.
+    // D-173 (append-only): main-process clipboard write; all three cable tables agree.
     'CLIPBOARD_WRITE',
     // D-324 (append-only): "shut down when this queue finishes". The queue
     // page's own CHANNELS table is the caller today; registering the names
@@ -63,10 +60,8 @@
     // wire strings directly today, and registering them here keeps a future
     // caller from being rejected with `command-not-allowed`.
     'DOWNLOAD_CONTROL_GET', 'DOWNLOAD_CONTROL_SET',
-    // D-371: the remaining shared/src/ipc.ts constants. The renderer-side table
-    // had drifted to 32 of 63 entries; any YTVDLT.bridge.invoke() caller using
-    // one of the missing symbolic names was silently rejected. Keep this list
-    // in one-to-one sync with IPC_CHANNELS (ui-shell-family test pins it).
+    // D-371: remaining shared/src/ipc.ts constants; keep in one-to-one sync with
+    // IPC_CHANNELS (ui-shell-family test pins it).
     'DOWNLOAD_CANCEL', 'ENGINE_EVENT', 'RUNTIME_STATUS', 'ERROR_REPORT',
     'DOWNLOAD_EVENT', 'TASK_STATE', 'HISTORY_QUERY', 'ARTIFACT_VERIFY',
     'PLAYLIST_ENQUEUE', 'SETTINGS_GET', 'SETTINGS_SET',
@@ -76,7 +71,9 @@
     'PATH_ACTION', 'THUMBNAIL_CACHE', 'WINDOW_FULLSCREEN', 'APP_INFO',
     'AUTH_PROFILE_LIST', 'AUTH_PROFILE_IMPORT', 'AUTH_PROFILE_IMPORT_CONFIRM',
     'AUTH_PROFILE_DELETE', 'AUTH_PROVIDER_LIST', 'AUTH_LOGIN_START',
-    'AUTH_LOGIN_COMPLETE', 'AUTH_LOGIN_CANCEL', 'AUTH_LOGOUT'
+    'AUTH_LOGIN_COMPLETE', 'AUTH_LOGIN_CANCEL', 'AUTH_LOGOUT',
+    // Task 3 (append-only): format preview + release; synced with shared/src/ipc.ts.
+    'FORMAT_PREVIEW', 'FORMAT_PREVIEW_CANCEL'
   ];
 
   function bridge() {
@@ -169,7 +166,9 @@
     AUTH_LOGIN_START: 'ytvdlt:auth:login:start',
     AUTH_LOGIN_COMPLETE: 'ytvdlt:auth:login:complete',
     AUTH_LOGIN_CANCEL: 'ytvdlt:auth:login:cancel',
-    AUTH_LOGOUT: 'ytvdlt:auth:logout'
+    AUTH_LOGOUT: 'ytvdlt:auth:logout',
+    FORMAT_PREVIEW: 'ytvdlt:format:preview',
+    FORMAT_PREVIEW_CANCEL: 'ytvdlt:format:previewCancel'
   };
 
   /** Whitelisted, synchronous-safe command dispatch. Never builds a command. */

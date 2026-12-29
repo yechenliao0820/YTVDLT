@@ -1,56 +1,14 @@
 /**
  * queue-download.js — the queue page's download submission / pre-check
- * controller (P5 拆分, D-301).
- *
- * Moved from queue.js (P5 业主任务书, 行为等价): the single-URL submission
- * path — downloadPayload(), enqueueFailureText(), precheckNote(), the
- * cancellable pre-check bar (showPrecheckCancelBar / removePrecheckCancelBar
- * / the per-submission cancelled flag and operation id / newOperationId),
- * the non-blocking confirm dialog (needsPrecheckConfirm /
- * precheckConfirmReason / showPrecheckConfirm / closePrecheckConfirm /
- * precheckConfirm), the enqueue flow (startDownload / enqueueSingleDownload /
- * startRealDownload) and the enqueueing flag. Loading this file touches zero
- * DOM and reads zero page state; queue.js remains the single state owner for
- * the page.
- *
- * Contract (D-301):
- *   global.YTVDLTQueueDownload = function createQueueDownload(ctx) { … }
- *     ctx: { doc, t, call, notify, refresh, isLive, getChoice,
- *            getSubtitlePicker, getPlaylistImport }
- *       - call is the PAGE's gated call: the D-239 private-mode wait lives
- *         inside it (a pending settings write delays the enqueue channels,
- *         never the check channels) — the wait logic stays in queue.js,
- *         byte-identical, with zero copies of the sensitive-channel list.
- *         The task book's `awaitPrivateMode` has no call site under this
- *         wiring and is not passed (D-301; same ruling shape as D-299's
- *         `notify`).
- *       - getChoice() returns the page's live choice object (kind / quality /
- *         audio format) — read per submission, never a load-time snapshot.
- *       - the subtitle picker and the playlist selector are page-owned
- *         components: the three picker touchpoints (selection on build; the
- *         one-shot ticket spend and URL invalidation on reply) and the two
- *         selector touchpoints (playlist-like probe; open) go through
- *         ctx.getSubtitlePicker() / ctx.getPlaylistImport(). The task book's
- *         `getUrl` has no call site in the moved code (every URL arrives as a
- *         parameter; the #queue-url field is only ever CLEARED here, through
- *         doc) and is not passed (D-301).
- *       - isLive() replaces the moved `taskBridge() === null` static-preview
- *         check — same predicate, injected (no bridge read inside the module).
- *     returns { downloadPayload, enqueueSingleDownload, startRealDownload,
- *               state, dispose }.
- *
- * Nothing about the wire changes (业主任务书红线): same IPC channels, same
- * payload fields (including the D-160 operationId binding), same six-state
- * pre-check semantics, same error codes and user copy, same private-mode
- * wait. dispose() (业主任务书规则 2) only dismisses the two transient
- * overlays (confirm dialog, cancel bar) — the controller owns no
- * page-lifetime timer or listener; the dialogs' listeners die with their
- * dynamically created nodes.
- *
- * Loaded as a static classic <script> by queue/index.html between
- * queue-task-actions.js and queue.js — one of the four load-chain sync
- * points (manual §3.0); queue.js asserts this file at boot (D-301, fail
- * loud).
+ * controller (P5 split, D-301). Loaded by queue/index.html between
+ * queue-task-actions.js and queue.js; queue.js asserts it at boot.
+ * `global.YTVDLTQueueDownload = function createQueueDownload(ctx)` with
+ * { doc, t, call, notify, refresh, isLive, getChoice, getSubtitlePicker,
+ *   getPlaylistImport, getFormatPicker } -> { downloadPayload,
+ *   enqueueSingleDownload, startRealDownload, state, dispose }.
+ * Loading this file touches zero DOM and reads zero page state; queue.js is
+ * the single state owner. `call` is the page's gated call (D-239 private-mode
+ * wait); `isLive()` injects the static-preview predicate.
  */
 (function (global) {
   'use strict';
@@ -102,6 +60,17 @@
         payload.subtitleConvertTo = selection.subtitleConvertTo;
         payload.subtitleEmbed = selection.subtitleEmbed;
         payload.subtitleKeepFile = selection.subtitleKeepFile;
+      }
+      // Task 3: the structured format selection is appended ONLY when the user
+      // explicitly confirmed it. With no confirmation the payload stays
+      // byte-for-byte the pre-Task-3 shape (default download behaviour intact).
+      var formatPicker = typeof ctx.getFormatPicker === 'function' ? ctx.getFormatPicker() : null;
+      var formatSelection = formatPicker === null ? null : formatPicker.getSelection();
+      if (formatSelection === false) return null;
+      if (formatSelection !== null) {
+        payload.formatPreviewId = formatSelection.previewId;
+        payload.videoFormatId = formatSelection.videoFormatId;
+        payload.audioFormatIds = formatSelection.audioFormatIds;
       }
       return payload;
     }
@@ -305,8 +274,10 @@
         // D-301: the picker is page-owned — reached through the accessor.
         var picker = ctx.getSubtitlePicker();
         var subtitleMessage = picker === null ? null : picker.onEnqueueResult(result);
-        if (subtitleMessage !== null) {
-          notify(subtitleMessage);
+        var formatPicker = typeof ctx.getFormatPicker === 'function' ? ctx.getFormatPicker() : null;
+        var formatMessage = formatPicker === null ? null : formatPicker.onEnqueueResult(result);
+        if (subtitleMessage !== null || formatMessage !== null) {
+          notify(subtitleMessage || formatMessage);
           return;
         }
         if (!result || result.accepted !== true || result.enqueued !== true) {
@@ -316,6 +287,7 @@
         var field = doc.getElementById('queue-url');
         if (field !== null) field.value = '';
         if (picker !== null) picker.onUrlChanged('');
+        if (formatPicker !== null) formatPicker.onUrlChanged('');
         var note = precheckNote(result.support);
         notify(t('queue.notify.enqueued', { n: Array.isArray(result.taskIds) ? result.taskIds.length : 0 })
           + (note === '' ? '' : ' · ' + note));

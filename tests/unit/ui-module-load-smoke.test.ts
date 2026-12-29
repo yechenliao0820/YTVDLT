@@ -93,6 +93,9 @@ const MODULES: string[] = [
   'pages/task-detail/task-detail.js',
   'pages/task-log/task-log.js',
   'subtitles/subtitle-picker.js',
+  // Task 3: live-only format picker (loaded on demand in live mode).
+  'formats/format-picker-dom.js',
+  'formats/format-picker.js',
   'playlists/playlist-import.js',
   'updates/update-dialog.js',
   'txt-import/txt-import.js',

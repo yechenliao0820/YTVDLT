@@ -226,7 +226,10 @@
     // D-148 (append-only): the "Star on GitHub" nudge. CHECK takes no payload
     // and ACTION only the button enum; the repo URL never crosses IPC.
     STAR_PROMPT_CHECK: 'ytvdlt:starPrompt:check',
-    STAR_PROMPT_ACTION: 'ytvdlt:starPrompt:action'
+    STAR_PROMPT_ACTION: 'ytvdlt:starPrompt:action',
+    // Task 3 (append-only): exact wire strings from shared/src/ipc.ts.
+    FORMAT_PREVIEW: 'ytvdlt:format:preview',
+    FORMAT_PREVIEW_CANCEL: 'ytvdlt:format:previewCancel'
   };
 
   /** Channels that CREATE a task — the only ones whose meaning depends on the
@@ -544,6 +547,8 @@
   function mountPlaylistImport(factory) { return moduleLoader.mountPlaylistImport(factory); }
   function ensurePlaylistImport() { return moduleLoader.ensurePlaylistImport(); }
   function ensureSupportedSites() { return moduleLoader.ensureSupportedSites(); }
+  function ensureFormatPicker() { return moduleLoader.ensureFormatPicker(); }
+  function getFormatPicker() { return moduleLoader.getFormatPicker(); }
 
   // ---- D-83 / D-137 / D-139 / D-160 / T5: submission & pre-check ----------
   // P5 (D-301): the whole submission/pre-check domain (payload build, the
@@ -1081,6 +1086,7 @@
       // D-301: the subtitle picker and the playlist selector are page-owned
       // components; the controller touches them only through these accessors.
       getSubtitlePicker: function () { return moduleLoader.getSubtitlePicker(); },
+      getFormatPicker: getFormatPicker,
       getPlaylistImport: function () { return moduleLoader.getPlaylistImport(); }
     });
     if (!queueDownload || typeof queueDownload.downloadPayload !== 'function'
@@ -1183,6 +1189,7 @@
   ensureTxtImport();
   ensurePlaylistImport();
   ensureSupportedSites();
+  ensureFormatPicker();
   model.tab = TABS.indexOf(param('tab', 'all')) === -1 ? 'all' : param('tab', 'all');
   // `?kind=audio` starts on the audio tab (e2e case + deep-link friendly).
   setKind(param('kind', 'video') === 'audio' ? 'audio' : 'video');
