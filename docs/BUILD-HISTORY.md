@@ -248,3 +248,15 @@
 | 发布后校验 | ① `releases/latest` 返回 `v0.3.7`、`draft=false`、`name=YTVDLT 0.3.7`；② 三个资产 `digest` 与本地 `sha256sum` 逐字符相同；③ 远端 tag ref `refs/tags/v0.3.7` → `49a0454298ea1b770e920bb889aac397e3c093a0` == 发布时 `dev` HEAD（本机 `git fetch --tags` 遇到 schannel 瞬态握手失败，改用 GitHub API `git/ref/tags/v0.3.7` 校验）；④ PR #42 CI（run `50436666180`）success：222 files / 3981 passed / 3 skipped，覆盖率 93.28 / 86.84 / 94.18 / 93.28 |
 | 上传方式 | §11 固定路径：`git credential fill` → `POST /releases`（**先 draft**）→ `uploads.github.com` 依次传 `latest.yml` → `blockmap` → `exe` → `PATCH {tag_name,target_commitish,draft:false}` |
 | 未做 | **未做安装 / 升级 / 卸载真机验证**（0.3.5/0.3.6 数据迁移与旧卸载器链路仍待业主真机走查）；未打便携版（铁律 9）；发布后仅追加本文档与 README 数字提交（`30b441e`，在 `dev` 上，`apps/ packages/ scripts/` diff 为 0），未移动 tag |
+
+## 0.3.8 构建（2026-12-29）
+
+| 项 | 值 |
+|---|---|
+| 来源 | `dev` 分支；提版 + 本版说明 + 变更日志与 D-365…D-376 代码同批产物；唯一打包入口 `node scripts/pack-desktop.mjs --output=dist-0.3.8 --win=nsis`，设置 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/` |
+| 随包运行时 | yt-dlp `2026.12.12`（`4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6`，23,676,803 B，`source: latest`）；node `v24.22.2`；ffmpeg dated tag `autobuild-2026-12-22-12-44`；`check-runtime` 3/3 required OK，`verify-pack-runtime` OK |
+| 产物 | `dist-0.3.8/YTVDLT.Setup.0.3.8.exe` **229,548,063 B** `sha256:8306fb1368debb21d9d7c81d2802fdfb33ed3ce74c49b6a34b13fe04615f67df`；`YTVDLT.Setup.0.3.8.exe.blockmap` 239,798 B `sha256:4f5d904ef30f97154d912fd5df0cb5fca8248143806b9723bc7c8ed7f291fdaf`；`latest.yml` 341 B `sha256:6a60146fa8625bbc0877cf31d3ff1b638440facbd505912cacad012423954890` |
+| latest.yml | `version: 0.3.8`；`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.8.exe`；`size` 229,548,063；`releaseDate: 2026-12-29T14:15:37.547Z` |
+| 校验 | `win-unpacked/YTVDLT.exe` ProductVersion `0.3.8.0`；`win-unpacked/resources/runtime/runtime-manifest.json` 与源码树 SHA-256 相同；打包后根 `package.json` 未被 electron-builder 留改；`check-release --version 0.3.8` 全项通过 |
+| 打包插曲 | 首次运行在 `build-desktop.mjs` 清 `apps/desktop/dist` 时触发本机 safe-delete 守卫 `SAFE_DELETE_BULK_CONFIRM_REQUIRED`（77 文件 > 50 阈值）；按 BUILD §6 避让方式把旧生成目录改名为 `apps/desktop/_tmp_dist_prev_*` 后原样重跑成功，未使用任何永久删除 |
+| 未做 | 未打便携版（铁律 9）；未做安装 / 升级 / 卸载真机验证，D-355/D-356/D-358 的真机清单仍待业主走查 |

@@ -20,6 +20,50 @@
 
   var NOTES = [
     {
+      version: '0.3.8',
+      date: '2026-12-29',
+      zh: [
+        '本版把随包 yt-dlp 刷新到上游最新，补齐更新链与在线审计修复，并解决队列进度截断与「检查更新」无反馈两处真机问题（D-365…D-376）。',
+        '',
+        '引擎与打包',
+        '· 打包统一从上游取最新 yt-dlp 并写入随包锁文件（本版 2026.12.12）；本地构建不再悄悄打进旧版引擎。',
+        '· 引擎覆盖层落到可写用户数据目录，升级安装包时旧版引擎自动 carry-over；会话内换件后即时生效，无需重启。',
+        '',
+        '更新与账号',
+        '· 应用内更新先把安装包复制到安装目录之外再启动，按完整 exe 路径识别进程；从 0.3.5 / 0.3.6 升级时迁移旧目录数据到 %APPDATA%/YTVDLT。',
+        '· 升级到带更新引擎的新安装包后，不再把旧版覆盖提示成「发现新版本」，也不再因此白下载约 24 MB。',
+        '· 旧版组件更新通道换件后补写运行时状态，避免回报成功却回落随包旧引擎。',
+        '· 第三方登录 / 站点支持缓存与并发竞态修复，扫码登录后关窗不再被当作放弃，取消登录保留重试。',
+        '',
+        '队列与设置（本轮真机反馈）',
+        '· 高级格式选择器生产接入：队列页可预览并选择仅视频流 / 仅音频流 / 合并流；字幕或目录拒绝后不再误报「格式预览已过期」。',
+        '· 队列卡片进度行改为自然换行并附完整文本悬停提示，已下载大小、速度和剩余时间不再被截断（标题仍保持单行省略）。',
+        '· 设置页手动点「检查更新」后总是给出明确反馈：已是最新版本 / 发现新版本 / 检查失败原因。',
+        '',
+        '验证：typecheck 5/5；全量 unit + contract 4157 过 / 6 跳过；覆盖率 statements 93.20 / branches 86.82 / functions 94.33 / lines 93.20；E2E 31/31 + 反例 5/5；本地快速门禁 8/8、打包运行时锁与交接对账通过。'
+      ].join('\n'),
+      en: [
+        'This release refreshes the bundled yt-dlp to the latest upstream build, closes the update-chain and online-audit findings, and fixes two on-device UI issues: truncated queue progress and silent "Check for updates" (D-365…D-376).',
+        '',
+        'Engine and packaging',
+        '· Packaging now resolves the latest upstream yt-dlp and records it in a committed runtime lock (2026.12.12 in this build); local builds can no longer silently ship a stale engine.',
+        '· In-app engine replacements land in a writable override under user data, carry over from 0.3.7 on upgrade, and take effect in the running session without a restart.',
+        '',
+        'Updates and accounts',
+        '· In-app installer updates stage outside the install directory before launch and identify processes by full executable path; upgrading from 0.3.5 / 0.3.6 migrates user data into %APPDATA%/YTVDLT.',
+        '· After installing a package with a newer bundled engine, an older persisted hint no longer shows up as "new version available" or triggers a pointless ~24 MB download.',
+        '· The legacy component-update channel now records runtime state after swapping, so a reported success does not fall back to the bundled engine on the next start.',
+        '· Site-support cache and in-flight race fixes; closing the sign-in window after QR confirmation is no longer treated as cancellation, and a failed cancellation keeps the retry state.',
+        '',
+        'Queue and settings (reported from on-device use)',
+        '· The advanced format picker is now in production: preview and choose video-only / audio-only / merged streams in the queue; a subtitle or directory refusal no longer falsely reports "format preview expired".',
+        '· Queue progress lines now wrap naturally and carry a full-text hover tooltip, so downloaded size, speed and remaining time are never truncated (titles stay single-line ellipsis).',
+        '· Manually clicking "Check for updates" in Settings now always answers: already up to date, new version available, or the actual failure reason.',
+        '',
+        'Verified: typecheck 5/5; full unit + contract 4157 passing with 6 skipped; coverage statements 93.20 / branches 86.82 / functions 94.33 / lines 93.20; E2E 31/31 plus 5/5 negative checks; quick gate 8/8, pack runtime lock and handoff check pass.'
+      ].join('\n'),
+    },
+    {
       version: '0.3.7',
       date: '2026-12-19',
       zh: [

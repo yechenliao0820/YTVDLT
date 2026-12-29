@@ -19,17 +19,41 @@ dialog on first launch.
 - Download engine: bundled `yt-dlp`, verified and replaceable at runtime
 - Maintainability: a one-way layering rule keeps all queue logic offline-testable
 
-## Latest release — 0.3.7
+## Latest release — 0.3.8
 
 | | |
 |---|---|
-| Released | 2026-12-19 |
-| Artifact | `YTVDLT.Setup.0.3.7.exe` — NSIS installer, Windows x64, 229,436,742 B |
-| SHA-256 | `f9f732fe6a62cb476072edac2de8a3dd04e672ab24b1bb439daafe17134e4d29` |
-| Tag / release baseline | `v0.3.7` |
-| Downloads | [Release 0.3.7](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.7) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
+| Released | 2026-12-29 |
+| Artifact | `YTVDLT.Setup.0.3.8.exe` — NSIS installer, Windows x64, 229,548,063 B |
+| SHA-256 | `8306fb1368debb21d9d7c81d2802fdfb33ed3ce74c49b6a34b13fe04615f67df` |
+| Tag / release baseline | `v0.3.8` |
+| Downloads | [Release 0.3.8](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.8) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
 
-**What changed in 0.3.7** — update reliability, a stable data directory, and two
+**What changed in 0.3.8** — bundled `yt-dlp` refreshed to the latest upstream
+release (`2026.12.12`) via a committed runtime lock, plus the online-audit and
+on-device UI fixes (D-365…D-376).
+
+**Engine and packaging.** Formal builds now resolve the latest upstream `yt-dlp`
+and record it in `resources/runtime-lock.json`; local builds no longer silently
+ship a pinned October engine. In-app engine replacements land in a writable
+override under user data, carry over from 0.3.7 on upgrade, and take effect in
+the running session without a restart.
+
+**Updates and accounts.** An older persisted engine hint no longer appears as
+"new version available" (or triggers a pointless ~24 MB download) after installing
+a package with a newer bundled engine; the legacy component-update channel now
+records runtime state after swapping. Site-support cache and in-flight race
+fixes; closing the sign-in window after QR confirmation is no longer treated as
+cancellation.
+
+**Queue and settings.** The advanced format picker is now in production
+(video-only / audio-only / merged), and subtitle or directory refusals no longer
+falsely report "format preview expired". Queue progress lines wrap naturally with
+a full-text hover tooltip, so downloaded size, speed and remaining time are never
+truncated. Manually clicking "Check for updates" in Settings now always answers:
+already up to date, new version available, or the actual failure reason.
+
+**Earlier: 0.3.7** — update reliability, a stable data directory, and two
 trust fixes (D-354…D-364).
 
 **Updates and installation.** The in-app updater now copies the installer outside
