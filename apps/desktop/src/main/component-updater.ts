@@ -37,6 +37,7 @@ import {
   CONFIG_ISOLATION_FLAGS, HttpUpdateSource, SelfUpdater, normalizeToolVersion,
 } from '@ytvdlt/engine-ytdlp';
 import { isTrustedReleaseHost } from './github-releases.js';
+import { nodeRuntimeStateIo, recordRuntimeState, type RuntimeStateIo } from './runtime-state.js';
 
 export interface ComponentSpec {
   /** Stable id used by the UI (`yt-dlp`, `aria2c`). */
@@ -136,6 +137,14 @@ export interface ComponentUpdaterDeps {
    * Optional; a throwing hook is logged and never fails the update.
    */
   readonly onComponentChanged?: (id: string) => Promise<void> | void;
+  /**
+   * D-375 (audit P3-1): `<dataDir>/runtime-state.json` shared with
+   * EngineUpdateService. When present, a legacy yt-dlp swap records the
+   * verified replacement so the next start actually selects the override.
+   * Absent keeps legacy/offline unit-test behaviour unchanged.
+   */
+  readonly statePath?: string;
+  readonly runtimeStateIo?: RuntimeStateIo;
   readonly channel?: 'stable' | 'nightly';
 }
 
@@ -149,6 +158,57 @@ function isHttpUrl(value: string | null | undefined): value is string {
 /** D-367: the path a component must be probed / swapped from right now. */
 function pathOf(component: ComponentSpec): string {
   return component.pathProvider?.() ?? component.path;
+}
+
+/**
+ * D-375 (audit P3-1): `COMPONENT_UPDATE` swaps the same
+ * `<dataDir>/runtime-overrides/yt-dlp.exe` as `EngineUpdateService`, but used
+ * to report `changed: true` without writing `runtime-state.json`. The next
+ * start then fell back to the bundle (and an existing override was invalidated
+ * by the hash mismatch), so the reported success never took effect.
+ * Bookkeeping is best-effort: a failing writer never turns a verified swap
+ * into a failed update.
+ */
+async function recordSwappedYtdlpState(
+  deps: ComponentUpdaterDeps,
+  component: ComponentSpec,
+  toVersion: string,
+  logger: ILogger,
+): Promise<void> {
+  if (deps.statePath === undefined || toVersion.trim() === '') return;
+  const target = component.targetPath ?? pathOf(component);
+  try {
+    const stat = await deps.ports.fs.stat(target).catch(() => null);
+    const sha256 = await deps.ports.hash.sha256File(target).catch(() => null);
+    if (stat === null || stat.isFile !== true || sha256 === null) {
+      await logger.warn('component-update', 'post-swap stat/hash failed; runtime state not recorded', {
+        component: component.id,
+      });
+      return;
+    }
+    const recorded = await recordRuntimeState(
+      deps.runtimeStateIo ?? nodeRuntimeStateIo,
+      deps.statePath,
+      component.fileName,
+      {
+        sha256: sha256.toLowerCase(),
+        sizeBytes: stat.sizeBytes,
+        version: toVersion.trim(),
+        source: 'component-update',
+        updatedAt: new Date().toISOString(),
+      },
+    );
+    if (!recorded) {
+      await logger.warn('component-update', 'runtime state could not be written', {
+        component: component.id,
+      });
+    }
+  } catch (error) {
+    await logger.warn('component-update', 'post-swap bookkeeping failed', {
+      component: component.id,
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /**
@@ -453,6 +513,12 @@ export function createComponentUpdater(deps: ComponentUpdaterDeps): ComponentUpd
               reason: result.reason ?? null,
               error: null,
             });
+            // D-375: the legacy channel must keep runtime-state.json in sync
+            // with the override it just wrote, BEFORE the host re-resolves the
+            // effective engine.
+            if (result.changed && component.id === 'yt-dlp') {
+              await recordSwappedYtdlpState(deps, component, result.toVersion, logger);
+            }
             // D-367: a real swap changes the effective engine — let the host
             // re-resolve it. A failing hook may never turn a verified update
             // into a failure.

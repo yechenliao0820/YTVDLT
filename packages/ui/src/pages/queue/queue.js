@@ -368,6 +368,7 @@
         if (stageLine !== null) {
           stageLine.textContent = stageText(task.stage);
           stageLine.setAttribute('data-progress', 'working');
+          stageLine.setAttribute('title', stageLine.textContent);
         }
         return;
       }
@@ -376,6 +377,7 @@
       if (line !== null) {
         line.textContent = mode === 'value' ? progressText(task) : unknownProgressText(task);
         line.setAttribute('data-progress', mode === 'value' ? String(task.percent) : mode);
+        line.setAttribute('title', line.textContent);
       }
       if (mode === 'value') {
         var bar = findByClass(node, 'bar');

@@ -211,6 +211,9 @@
       var node = el('div', 'card-meta card-progress');
       node.setAttribute('data-progress', mode === 'value' ? String(task.percent) : mode);
       node.textContent = text;
+      // D-376: hover tooltip carries the full text even if a narrow viewport
+      // wraps it; the line itself wraps so size / speed / ETA are always visible.
+      node.setAttribute('title', text);
       return node;
     }
 
@@ -305,6 +308,7 @@
         var done = el('div', 'card-meta card-progress');
         done.setAttribute('data-progress', '100');
         done.textContent = ctx.cardText(task, 'complete');
+        done.setAttribute('title', done.textContent);
         main.appendChild(done);
       } else if (mode === 'unknown') {
         // D-107: the D-102 animation keeps running after the state turns

@@ -255,3 +255,27 @@ describe('D-339 · a terminal task keeps its real progress but stops looking liv
     expect(after.children[0]?.style['width']).toBe('55%');
   });
 });
+
+// ---------------------------------------------------------------------------
+// D-376 · 进度行不能截断大小 / 速度 / 剩余时间：自然换行 + 完整文本 tooltip
+// ---------------------------------------------------------------------------
+describe('D-376 · progress line keeps every figure visible', () => {
+  it('wraps instead of ellipsizing and carries the full text in title', async () => {
+    const { readFileSync } = await import('node:fs');
+    const html = readFileSync('packages/ui/src/pages/queue/index.html', 'utf8');
+    const rule = /\.card-progress\s*\{([^}]*)\}/.exec(html)?.[1] ?? '';
+    expect(rule).toContain('white-space: normal');
+    expect(rule).not.toContain('text-overflow: ellipsis');
+
+    vi.useFakeTimers();
+    const h = harness({ live: true, items: [dto({ percent: 12.2, downloadedBytes: 35651584, totalBytes: 292000000, speed: 5662310, eta: 29 })] });
+    await h.settle();
+    const line = progressOf(onlyCard(h));
+    expect(line.textContent).toContain('34.0 MB');
+    expect(line.textContent).toContain('0:29');
+    expect(line.getAttribute('title')).toBe(line.textContent);
+
+    await h.setItems([dto({ percent: 42.5, downloadedBytes: 1024, totalBytes: 2048, speed: 2097152, eta: 12 })]);
+    expect(progressOf(onlyCard(h)).getAttribute('title')).toBe(progressOf(onlyCard(h)).textContent);
+  });
+});

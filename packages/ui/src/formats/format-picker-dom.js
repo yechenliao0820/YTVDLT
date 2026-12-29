@@ -38,6 +38,18 @@
     FORMAT_PREVIEW_ACCOUNT_CHANGED: true
   };
 
+  // D-375 (audit P3-2): `m5-download-start.ts` spends the format ticket BEFORE
+  // subtitle merge and enqueue (directory / credential) checks. When one of
+  // those later checks refuses, the ticket is already spent even though the
+  // format selection was fine. Drop the stale confirmation silently instead of
+  // showing "格式预览已过期" on the next submit; the page reports the real code.
+  var TICKET_SPENT_NON_FORMAT = {
+    SUBTITLE_NO_MANUAL_TRACK: true, SUBTITLE_LANGUAGE_UNKNOWN: true,
+    PRIVATE_DIR_UNRESOLVABLE: true, DOWNLOAD_DIR_UNRESOLVABLE: true,
+    AUTH_VAULT_CORRUPT: true, AUTH_PROFILE_NOT_FOUND: true,
+    AUTH_DOMAIN_NOT_ALLOWED: true
+  };
+
   function isHttpUrl(value) { return /^https?:\/\//i.test(String(value || '').trim()); }
   function isExpired(expiresAt, now) {
     var ms = Date.parse(expiresAt);
@@ -251,7 +263,9 @@
   }
 
   YTVDLT.formatPickerDom = {
-    ERROR_KEYS: ERROR_KEYS, TICKET_DEAD: TICKET_DEAD, MAX_AUDIO_FORMATS: MAX_AUDIO_FORMATS,
+    ERROR_KEYS: ERROR_KEYS, TICKET_DEAD: TICKET_DEAD,
+    TICKET_SPENT_NON_FORMAT: TICKET_SPENT_NON_FORMAT,
+    MAX_AUDIO_FORMATS: MAX_AUDIO_FORMATS,
     isHttpUrl: isHttpUrl, isExpired: isExpired, formatBytes: formatBytes,
     formatRowLabel: formatRowLabel, rowSize: rowSize, matchesQuery: matchesQuery,
     el: el, show: show, setText: setText, detach: detach,

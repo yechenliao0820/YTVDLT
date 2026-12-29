@@ -366,6 +366,28 @@ describe('D-321 · persisted hint', () => {
     expect(state.latestVersion).toBe(NEW_VERSION);
     expect(state.updateAvailable).toBe(true);
   });
+
+  it('D-375: a persisted hint older than the installed bundle never seeds available', () => {
+    const dataDir = tempDir();
+    const { ports } = createInMemoryPorts();
+    const service = new EngineUpdateService({
+      ports, logger: { debug: async () => undefined, info: async () => undefined, warn: async () => undefined, error: async () => undefined } as any,
+      enginePath: ENGINE, statePath: join(dataDir, 'runtime-state.json'),
+      cachePath: join(dataDir, 'runtime-hash-cache.json'),
+      fetchChecksums: async () => '', binaryUrl: 'https://x/yt-dlp.exe',
+      checkLatest: async () => ({
+        id: 'yt-dlp', label: 'yt-dlp', installedVersion: '2026.12.12',
+        latestVersion: null, updateAvailable: false, error: null,
+      }),
+      readPersistedLatest: () => '2026.11.23', persistLatest: async () => undefined,
+      intakeGate: null, installedVersion: '2026.12.12',
+      fileIo: { async readFile() { return new Uint8Array(); }, async stat() { return { size: 0, mtimeMs: 0 }; }, async remove() { await Promise.resolve(); } },
+    });
+    const state = service.stateOf();
+    expect(state.phase).toBe('idle');
+    expect(state.updateAvailable).toBe(false);
+    expect(state.latestVersion).toBeNull();
+  });
 });
 
 describe('D-321 · factory + real staging file', () => {

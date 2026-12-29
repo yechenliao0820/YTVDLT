@@ -586,6 +586,10 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
         },
       ],
       baseUrl: resolveComponentFeed(host.m4.task.config),
+      // D-375: the legacy COMPONENT_UPDATE path shares this exact state file
+      // with EngineUpdateService; without it a swap reports success but the
+      // next start rejects the override.
+      statePath,
       // D-367/D-369: a legacy blocking swap must refresh the effective engine
       // AND drop the site-support caches (the memoised `--version` /
       // `--list-extractors` slot otherwise keeps answering for the old binary).
