@@ -4027,3 +4027,13 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 决策 | **进度行（参考 Chrome/Edge 下载页、qBittorrent、VS Code 的做法：关键遥测优先完整可见 + 悬停 tooltip 兜底）**：`.card-progress` 改为 `white-space: normal; overflow-wrap: anywhere; line-height: 1.45`，自然换行显示完整大小/速度/ETA；`queue-card.js::progressLine` 与完成态节点、`queue.js::patchProgress`（含 working 阶段行）同步写入 `title` 属性承载完整文本；`.card-title` 保持单行 ellipsis 不动。**检查更新反馈**：`app-update-panel.js` 新增 live-only 动态节点 `#settings-app-feedback`（`role=status`，插入 `#settings-app-state` 之前，6 秒自动隐藏，静态基线零新增 DOM）；手动 `check` 结束时总有反馈——成功且 idle 用本地化 `settings.app.uptodate`、available 用 `settings.app.available`、失败用主进程真实错误文案 + error 色调，IPC reject 同样反馈；保留既有 `#settings-app-state` 行为。按手册 §3.1 手工上调 4 项行数预算（`queue.js` 1367→1368、`queue-card.js` 386→390、`queue/index.html` 376→378、`app-update-panel.js` 238→291）。 |
 | 验证 | 新增回归：进度行换行 CSS + `title` 在首绘与原地补丁保持同步（`queue-progress.test.ts`）；手动检查的 up-to-date / available / error 三类本地化反馈（`settings-app-update.test.ts`）。`local-gate.mjs --quick` 8/8 PASS；E2E 首跑仅 7 个 queue case 的 DOM 快照变化（PNG 像素 0 差异），按 §7 逐 case `--update-baselines` 重建 7 份 `.dom.html` 后 31/31 + 反例 5/5 全绿；全量单测+契约 `--maxWorkers=2` 4157 passed / 6 skipped / 0 failed；覆盖率 statements/lines 93.20%、branches 86.82%、functions 94.33%，`check-coverage-ratchet` 0 violations。 |
 | 未覆盖 | 未打包、未在真机 Electron 窗口复现两处 UI（待业主点名打包后验证）；`#settings-app-feedback` 的 6 秒自动隐藏在离线单测中以注入计时器 stub 验证，真机计时未跑；非中文/英文之外的语言无独立字典。 |
+
+## D-377 · 2026-12-29 · 0.3.8 发版：提版、打包与 GitHub Release
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主明确要求「打包并发布更新」，并提示仔细阅读文档中关于打包的要求。按手册铁律 9 / 12，打包与发布属原「不主动、待业主点名」项，本次为显式授权；PR 创建与合并仍归业主（Git 边界不变）。 |
+| 根因 | 0.3.7 之后的 dev 线 D-365…D-376 尚未发版；发版需要先提版、补本版说明与变更日志、产出安装包、补构建历史，再走 §11 的 GitHub Release 路径。 |
+| 决策 | ① 根 `package.json` 与 `apps/desktop/package.json` 同改 `0.3.8`（十进制进位，任一段一位数）；② `release-notes.js` 新增 0.3.8 中英条目（D-287，Release body 同源英文）；③ `CHANGELOG.md` 未发版块并入 0.3.8 正式行；④ 唯一打包入口 `node scripts/pack-desktop.mjs --output=dist-0.3.8 --win=nsis` + `ELECTRON_BUILDER_BINARIES_MIRROR`；⑤ 安装包产出后补 `BUILD-HISTORY.md` 的 `## 0.3.8 构建` 与两份 README 的最新版本块（铁律 13 同时改中英）；⑥ 按手册 §3.1 手工上调 `release-notes.js` 行数预算 331→375（新增 0.3.8 中英说明 44 行）；⑦ 推送 `dev` 后按 §11 发布 Release（`git credential fill` → 先 draft → 上传 `latest.yml` / `.blockmap` / `.exe` → `draft:false`），tag 指向包含提版的 `dev` HEAD 而非旧的 `main`。 |
+| 验证 | `check-release --version 0.3.8 --latest-yml dist-0.3.8/latest.yml` 8/8 PASS；`local-gate.mjs --quick` 8/8 PASS；E2E 31/31 + 反例 5/5；安装包 229,548,063 B `sha256:8306fb…15f67df`，`win-unpacked/YTVDLT.exe` ProductVersion `0.3.8.0`，随包 manifest 与源码树哈希一致；发布后三条硬校验见 `docs/BUILD-HISTORY.md`。 |
+| 未覆盖 | 未打便携版（铁律 9）；未做安装 / 升级 / 卸载真机验证（D-355/D-356/D-358 清单仍待业主真机走查）；打包首次运行被本机 safe-delete 守卫拦在清 `apps/desktop/dist`（77 文件 > 50 阈值），按 BUILD §6 将旧生成目录改名避让后原样重跑成功，未使用永久删除。 |
