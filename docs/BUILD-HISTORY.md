@@ -260,3 +260,15 @@
 | 校验 | `win-unpacked/YTVDLT.exe` ProductVersion `0.3.8.0`；`win-unpacked/resources/runtime/runtime-manifest.json` 与源码树 SHA-256 相同；打包后根 `package.json` 未被 electron-builder 留改；`check-release --version 0.3.8` 全项通过 |
 | 打包插曲 | 首次运行在 `build-desktop.mjs` 清 `apps/desktop/dist` 时触发本机 safe-delete 守卫 `SAFE_DELETE_BULK_CONFIRM_REQUIRED`（77 文件 > 50 阈值）；按 BUILD §6 避让方式把旧生成目录改名为 `apps/desktop/_tmp_dist_prev_*` 后原样重跑成功，未使用任何永久删除 |
 | 未做 | 未打便携版（铁律 9）；未做安装 / 升级 / 卸载真机验证，D-355/D-356/D-358 的真机清单仍待业主走查 |
+
+## 0.3.8 发布（2026-12-29）
+
+| 项 | 值 |
+|---|---|
+| Release | **v0.3.8**，id `502510138`，`published_at` 2026-12-29T14:34:05Z，<https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.8> |
+| 指向的提交 | `64179a76e70104702cf5b8603569051389ade9c4`（`dev` 上的提版 + 本版说明提交；tag 指向该提交，与 `main` 上的应用代码 diff 为 0；PR 与合并仍由业主自行操作） |
+| 资产 | `latest.yml` 341 B `sha256:6a60146fa8625bbc0877cf31d3ff1b638440facbd505912cacad012423954890`；`YTVDLT.Setup.0.3.8.exe.blockmap` 239,798 B `sha256:4f5d904ef30f97154d912fd5df0cb5fca8248143806b9723bc7c8ed7f291fdaf`；`YTVDLT.Setup.0.3.8.exe` 229,548,063 B `sha256:8306fb1368debb21d9d7c81d2802fdfb33ed3ce74c49b6a34b13fe04615f67df`。三个资产的 GitHub `digest` 均非空且与本机实算逐字符一致 |
+| 说明语言 | 英文（铁律 14）：导自 `release-notes.js` 的 0.3.8 `en` 正文，与设置页「本版更新内容」同源 |
+| 上传方式 | §11 固定路径：`git credential fill` → `POST /releases`（**先 draft**，`target_commitish` 用 `dev` 提版完整 SHA）→ `uploads.github.com` 依次传 `latest.yml` → `blockmap` → `exe` → `PATCH {draft:false}` |
+| 发布后校验 | ① `releases/latest` 返回 `v0.3.8`、`draft=false`、`name=YTVDLT 0.3.8`；② 三个资产 `digest` 与本地 SHA-256 逐字符相同；③ `git fetch --tags` 后 `git rev-list -n1 v0.3.8` == `git rev-parse HEAD` == `64179a76e70104702cf5b8603569051389ade9c4` |
+| 未做 | **未做安装 / 升级 / 卸载真机验证**（D-355/D-356/D-358 清单仍待业主真机走查）；未打便携版（铁律 9）；发布后仅追加本文档的发布记录提交，未移动 tag |
