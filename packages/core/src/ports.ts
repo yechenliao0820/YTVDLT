@@ -30,6 +30,10 @@ export interface IConfigStore {
   set<T>(domain: ConfigDomainName, key: string, value: T): Promise<void>;
   getDomain(domain: ConfigDomainName): Readonly<Record<string, unknown>>;
   setDomain(domain: ConfigDomainName, patch: Record<string, unknown>): Promise<void>;
+  /** D-380: one atomic persist-first write across several domains (optional for fakes). */
+  setDomains?(
+    patches: Readonly<Partial<Record<ConfigDomainName, Record<string, unknown>>>>,
+  ): Promise<void>;
   /** M4 implements de-duplication & schema versioning; M1 returns a snapshot. */
   export(): Promise<string>;
   import(json: string): Promise<void>;

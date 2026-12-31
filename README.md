@@ -404,7 +404,12 @@ Stated plainly rather than glossed over:
   chain) and by offline `--simulate` runs of the bundled yt-dlp; it has **not**
   yet been clicked through in a packaged window against a real site. Picking a
   video-only stream with no audio is allowed and produces a file without sound
-  (the panel states this in its summary).
+  (the panel states this in its summary). The acceptance evidence (source /
+  automated / GitHub CI kept separate) and the 15-item Windows installer
+  manual checklist are in
+  [`docs/FORMAT-PICKER-ACCEPTANCE.md`](docs/FORMAT-PICKER-ACCEPTANCE.md): every
+  checklist item is currently Pending until the owner packs the current `main`
+  into an installer and fills in actual results.
 - The installer is unsigned; `Engine: unknown` can still appear in an error
   report; post-processing stages have no speed / ETA because the engine does
   not report one.
@@ -485,8 +490,8 @@ state of the repository (per-release numbers live in
 | Gate | Result |
 |---|---|
 | `pnpm typecheck` | 5/5 workspace packages successful (per-package `tsc --noEmit`) |
-| Unit / contract / integration tests | **3,981 passed, 3 skipped (capability-gated), 0 failed across 222 files** |
-| Coverage | statements 93.28% / branches 86.84% / functions 94.18% / lines 93.28% (floor 70, not raised; the zero-dependency UI itself is covered too) |
+| Unit / contract / integration tests | **4,217 passed, 6 skipped (capability-gated), 0 failed across 245 files** (unit / contract: 232 files, 4,174 passed; integration: 13 files, 43 passed) |
+| Coverage | statements 93.32% / branches 86.83% / functions 94.26% / lines 93.32% (floor 70, not raised; the zero-dependency UI itself is covered too) |
 | Screenshot E2E | 31/31 cases + 5/5 deliberate negative checks; screenshot baselines untouched by the recent audit-repair rounds |
 | `check-layering` / `frozen-gate` / `request.ts` freeze | 0 violations / passed / byte-identical |
 | CI | GitHub Actions (`ci.yml`, `windows-latest`) runs typecheck, the full suite with coverage, layering and the frozen-file gate on every push to `main` and every PR; branch protection requires it to pass before merge, and all actions are pinned to commit SHAs |

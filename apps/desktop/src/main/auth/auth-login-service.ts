@@ -112,6 +112,20 @@ export function createAuthLoginService(deps: {
    * otherwise a retry would silently reuse the previous user's session.
    */
   const dirtyPartitions = new Set<string>();
+  /**
+   * D-380: every operation that reads/mutates `active` or the login partition
+   * runs through ONE serial queue. `complete()` spans async cookie reads, an
+   * HTTP validation probe and a vault write; without this gate a concurrent
+   * `cancel()` could wipe the partition and report "cancelled" while
+   * `complete()` still persisted the abandoned session's cookies (or a
+   * `logout()` could delete a profile that `complete()` then re-created).
+   */
+  let tail: Promise<unknown> = Promise.resolve();
+  const serialize = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = tail.then(work, work);
+    tail = next.then(() => undefined, () => undefined);
+    return next;
+  };
 
   const embeddable = (
     providerId: string,
@@ -126,7 +140,7 @@ export function createAuthLoginService(deps: {
     return { ok: true, value: provider };
   };
 
-  const removeProfile = async (profileId: string, requireEmbedded: boolean): Promise<AuthRemovalResult> => {
+  const removeProfile = (profileId: string, requireEmbedded: boolean): Promise<AuthRemovalResult> => serialize(async () => {
     if (!AUTH_ID_RE.test(profileId)) {
       return { ok: false, code: 'AUTH_PROFILE_NOT_FOUND', profileRemoved: false };
     }
@@ -166,162 +180,168 @@ export function createAuthLoginService(deps: {
       return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED', profileRemoved: true };
     }
     return { ok: true };
-  };
+  });
 
   return {
     listProviders: () => deps.registry.list().map(toDto),
 
     async start(providerId) {
-      const found = embeddable(providerId);
-      if (!found.ok) return found;
-      const provider = found.value;
-      const partition = partitionFor(provider.providerId);
+      return serialize(async () => {
+        const found = embeddable(providerId);
+        if (!found.ok) return found;
+        const provider = found.value;
+        const partition = partitionFor(provider.providerId);
 
-      // D-371: never open a login window on a partition whose last cleanup
-      // failed — clear it first (or report the same stable failure code).
-      if (dirtyPartitions.has(partition)) {
-        try {
-          const cleared = await deps.session.clear(partition);
-          if (!cleared.ok) return { ok: false, code: cleared.code };
-        } catch {
-          return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' };
+        // D-371: never open a login window on a partition whose last cleanup
+        // failed — clear it first (or report the same stable failure code).
+        if (dirtyPartitions.has(partition)) {
+          try {
+            const cleared = await deps.session.clear(partition);
+            if (!cleared.ok) return { ok: false, code: cleared.code };
+          } catch {
+            return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' };
+          }
+          dirtyPartitions.delete(partition);
+          if (active !== null && active.partition === partition) active = null;
         }
-        dirtyPartitions.delete(partition);
-        if (active !== null && active.partition === partition) active = null;
-      }
 
-      if (active !== null) {
-        // One login window at a time: a second window could only confuse which
-        // session the "finish" button refers to.
-        if (deps.session.isOpen(active.partition)) return { ok: false, code: 'AUTH_LOGIN_ACTIVE' };
-        active = null;
-      }
+        if (active !== null) {
+          // One login window at a time: a second window could only confuse which
+          // session the "finish" button refers to.
+          if (deps.session.isOpen(active.partition)) return { ok: false, code: 'AUTH_LOGIN_ACTIVE' };
+          active = null;
+        }
 
-      const opened = await deps.session.open({
-        partition,
-        loginUrl: provider.loginUrl,
-        allowedNavigationOrigins: provider.allowedNavigationOrigins,
-        title: provider.displayName,
+        const opened = await deps.session.open({
+          partition,
+          loginUrl: provider.loginUrl,
+          allowedNavigationOrigins: provider.allowedNavigationOrigins,
+          title: provider.displayName,
+        });
+        if (!opened.ok) return opened;
+        active = { providerId: provider.providerId, partition };
+        return { ok: true, value: toDto(provider) };
       });
-      if (!opened.ok) return opened;
-      active = { providerId: provider.providerId, partition };
-      return { ok: true, value: toDto(provider) };
     },
 
     async complete(providerId) {
-      const found = embeddable(providerId);
-      if (!found.ok) return found;
-      const provider = found.value;
-      // D-351: the WINDOW being gone is not the same as the LOGIN being
-      // abandoned. Closing the sign-in window is the natural "I'm done" gesture
-      // after scanning a QR code, and requiring a still-open window turned that
-      // gesture into `AUTH_LOGIN_NOT_ACTIVE` — the user saw "登录未进行" right
-      // after a successful scan. `cancel()` (which clears `active` and wipes the
-      // partition, D-349) remains the only way to abandon a sign-in; a closed
-      // window keeps its `persist:` cookies, so the export below still reads
-      // exactly what the site set.
-      if (active === null || active.providerId !== provider.providerId) {
-        return { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' };
-      }
-      const partition = active.partition;
-
-      const read = await deps.session.readCookies(partition);
-      if (!read.ok) return read;
-      const exported = exportSessionCookies({
-        cookies: read.value,
-        cookieOrigins: provider.cookieOrigins,
-        nowEpochSec: deps.nowEpochSec(),
-      });
-      // Nothing exportable: the window stays open so the user can finish the
-      // login and press the button again.
-      if (!exported.ok) return exported;
-
-      let probe: AuthProbeOutcome | undefined;
-      const validationUrl = provider.validationUrl;
-      if (provider.validationStrategy === 'cookie-presence-plus-probe'
-        && deps.probe !== undefined
-        && validationUrl !== undefined) {
-        try {
-          probe = await deps.probe.probe({
-            url: validationUrl,
-            cookieHeader: buildCookieHeader(exported.cookies, validationUrl),
-          });
-        } catch {
-          probe = { kind: 'unavailable' };
+      return serialize(async () => {
+        const found = embeddable(providerId);
+        if (!found.ok) return found;
+        const provider = found.value;
+        // D-351: the WINDOW being gone is not the same as the LOGIN being
+        // abandoned. Closing the sign-in window is the natural "I'm done" gesture
+        // after scanning a QR code, and requiring a still-open window turned that
+        // gesture into `AUTH_LOGIN_NOT_ACTIVE` — the user saw "登录未进行" right
+        // after a successful scan. `cancel()` (which clears `active` and wipes the
+        // partition, D-349) remains the only way to abandon a sign-in; a closed
+        // window keeps its `persist:` cookies, so the export below still reads
+        // exactly what the site set.
+        if (active === null || active.providerId !== provider.providerId) {
+          return { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' };
         }
-      }
-      const validationStatus = classifyValidation({
-        strategy: provider.validationStrategy,
-        cookieCount: exported.cookies.length,
-        ...(probe === undefined ? {} : { probe }),
+        const partition = active.partition;
+
+        const read = await deps.session.readCookies(partition);
+        if (!read.ok) return read;
+        const exported = exportSessionCookies({
+          cookies: read.value,
+          cookieOrigins: provider.cookieOrigins,
+          nowEpochSec: deps.nowEpochSec(),
+        });
+        // Nothing exportable: the window stays open so the user can finish the
+        // login and press the button again.
+        if (!exported.ok) return exported;
+
+        let probe: AuthProbeOutcome | undefined;
+        const validationUrl = provider.validationUrl;
+        if (provider.validationStrategy === 'cookie-presence-plus-probe'
+          && deps.probe !== undefined
+          && validationUrl !== undefined) {
+          try {
+            probe = await deps.probe.probe({
+              url: validationUrl,
+              cookieHeader: buildCookieHeader(exported.cookies, validationUrl),
+            });
+          } catch {
+            probe = { kind: 'unavailable' };
+          }
+        }
+        const validationStatus = classifyValidation({
+          strategy: provider.validationStrategy,
+          cookieCount: exported.cookies.length,
+          ...(probe === undefined ? {} : { probe }),
+        });
+
+        const saved = await deps.auth.saveLoginProfile({
+          providerId: provider.providerId,
+          displayName: provider.displayName,
+          cookies: exported.cookies,
+          validationStatus,
+          lastValidatedAt: probe === undefined ? null : deps.nowIso(),
+          expiredDropped: exported.stats.expiredDropped,
+        });
+        if (!saved.ok) return saved;
+
+        // The window is done; the SESSION stays so a later re-login can reuse it.
+        await deps.session.close(partition).catch(() => undefined);
+        active = null;
+        // Flushing the partition only decides whether the session survives a
+        // restart — the vault copy is the credential, so a failed flush must not
+        // turn a saved login into a failed one.
+        await deps.session.flush(partition).catch(() => undefined);
+
+        const value: AuthLoginCompleted = {
+          profile: saved.value.profile,
+          replaced: saved.value.replaced,
+          validationStatus,
+          exported: exported.stats.exported,
+          dropped: {
+            expired: exported.stats.expiredDropped,
+            malformed: exported.stats.malformedDropped,
+            outsideOrigins: exported.stats.outsideOriginsDropped,
+            duplicates: exported.stats.duplicatesDropped,
+          },
+        };
+        return { ok: true, value };
       });
-
-      const saved = await deps.auth.saveLoginProfile({
-        providerId: provider.providerId,
-        displayName: provider.displayName,
-        cookies: exported.cookies,
-        validationStatus,
-        lastValidatedAt: probe === undefined ? null : deps.nowIso(),
-        expiredDropped: exported.stats.expiredDropped,
-      });
-      if (!saved.ok) return saved;
-
-      // The window is done; the SESSION stays so a later re-login can reuse it.
-      await deps.session.close(partition).catch(() => undefined);
-      active = null;
-      // Flushing the partition only decides whether the session survives a
-      // restart — the vault copy is the credential, so a failed flush must not
-      // turn a saved login into a failed one.
-      await deps.session.flush(partition).catch(() => undefined);
-
-      const value: AuthLoginCompleted = {
-        profile: saved.value.profile,
-        replaced: saved.value.replaced,
-        validationStatus,
-        exported: exported.stats.exported,
-        dropped: {
-          expired: exported.stats.expiredDropped,
-          malformed: exported.stats.malformedDropped,
-          outsideOrigins: exported.stats.outsideOriginsDropped,
-          duplicates: exported.stats.duplicatesDropped,
-        },
-      };
-      return { ok: true, value };
     },
 
     async cancel(providerId) {
-      const found = embeddable(providerId);
-      if (!found.ok) return found;
-      if (active === null || active.providerId !== found.value.providerId) {
-        return { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' };
-      }
-      await deps.session.close(active.partition).catch(() => undefined);
-      // D-349: "cancel" means the user ABANDONED this sign-in, so the partition
-      // must not outlive it. The partition is `persist:`, so closing the window
-      // alone leaves the site's (and any identity provider's) cookies on disk
-      // with no profile owning them — on a shared machine the next person who
-      // opens this window would silently continue as the previous user, and a
-      // later `complete` would export somebody else's session as their own.
-      // Clearing keeps "cancel" honest; the vault is untouched (nothing was
-      // saved yet), so an existing profile for this provider still works.
-      //
-      // D-370: a failed clear is NOT a successful cancel. Swallowing it (the
-      // pre-fix behaviour) reported "已取消登录" while the persist: partition
-      // still held the previous user's cookies; keep `active` so the user can
-      // retry, and report the stable code instead.
-      try {
-        const cleared = await deps.session.clear(active.partition);
-        if (!cleared.ok) {
-          dirtyPartitions.add(active.partition);
-          return { ok: false, code: cleared.code };
+      return serialize(async () => {
+        const found = embeddable(providerId);
+        if (!found.ok) return found;
+        if (active === null || active.providerId !== found.value.providerId) {
+          return { ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' };
         }
-      } catch {
-        dirtyPartitions.add(active.partition);
-        return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' };
-      }
-      dirtyPartitions.delete(active.partition);
-      active = null;
-      return { ok: true, value: null };
+        await deps.session.close(active.partition).catch(() => undefined);
+        // D-349: "cancel" means the user ABANDONED this sign-in, so the partition
+        // must not outlive it. The partition is `persist:`, so closing the window
+        // alone leaves the site's (and any identity provider's) cookies on disk
+        // with no profile owning them — on a shared machine the next person who
+        // opens this window would silently continue as the previous user, and a
+        // later `complete` would export somebody else's session as their own.
+        // Clearing keeps "cancel" honest; the vault is untouched (nothing was
+        // saved yet), so an existing profile for this provider still works.
+        //
+        // D-370: a failed clear is NOT a successful cancel. Swallowing it (the
+        // pre-fix behaviour) reported "已取消登录" while the persist: partition
+        // still held the previous user's cookies; keep `active` so the user can
+        // retry, and report the stable code instead.
+        try {
+          const cleared = await deps.session.clear(active.partition);
+          if (!cleared.ok) {
+            dirtyPartitions.add(active.partition);
+            return { ok: false, code: cleared.code };
+          }
+        } catch {
+          dirtyPartitions.add(active.partition);
+          return { ok: false, code: 'AUTH_SESSION_CLEAR_FAILED' };
+        }
+        dirtyPartitions.delete(active.partition);
+        active = null;
+        return { ok: true, value: null };
+      });
     },
 
     logout: (profileId) => removeProfile(profileId, true),

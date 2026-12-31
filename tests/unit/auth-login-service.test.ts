@@ -504,3 +504,80 @@ describe('auth login · D-351 窗口已关闭仍可完成', () => {
     expect(h.saved).toEqual([]);
   });
 });
+
+/**
+ * D-380 · `complete()` spans async cookie reads, an HTTP probe and a vault
+ * write. A `cancel()` arriving in that window must wait for the write to
+ * finish instead of wiping the persist: partition and claiming "cancelled"
+ * while the abandoned session's cookies are still persisted to the vault.
+ */
+describe('auth login · D-380 完成/取消串行化', () => {
+  it('a cancel arriving mid-complete waits and refuses after the vault write', async () => {
+    let releaseProbe: () => void = () => undefined;
+    let enterProbe: () => void = () => undefined;
+    const probeEntered = new Promise<void>((resolve) => { enterProbe = resolve; });
+    const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+    const saved: AuthSaveLoginInput[] = [];
+    const cleared: string[] = [];
+    const partition = 'persist:ytvdlt-auth-v1-probe-site';
+    const session: AuthLoginSessionPort = {
+      async open() { return { ok: true, value: null }; },
+      isOpen: () => true,
+      async close() { return; },
+      async readCookies() { return { ok: true, value: [SITE_COOKIE] }; },
+      async flush() { return; },
+      async clear(target) {
+        cleared.push(target);
+        return { ok: true, value: null };
+      },
+    };
+    const auth = {
+      authWorkDir: 'C:/data/auth-work',
+      list: async () => ({ ok: true, value: [] }),
+      deleteProfile: async () => ({ ok: true, value: null }),
+      saveLoginProfile: async (input: AuthSaveLoginInput) => {
+        saved.push(input);
+        return { ok: true, value: { profile: dtoOf(input), replaced: false } };
+      },
+    } as unknown as AuthService;
+    const service = createAuthLoginService({
+      registry: createAuthProviderRegistry([PROBE_PROVIDER]),
+      auth,
+      session,
+      probe: {
+        async probe() {
+          enterProbe();
+          await probeGate;
+          return { kind: 'unavailable' };
+        },
+      },
+      nowIso: () => NOW_ISO,
+      nowEpochSec: () => NOW_SEC,
+    });
+
+    expect((await service.start('probe-site')).ok).toBe(true);
+    const completing = service.complete('probe-site');
+    await probeEntered;
+    const cancelling = service.cancel('probe-site');
+    // The cancel is queued behind complete: it must not clear the partition yet.
+    await Promise.resolve();
+    expect(cleared).toEqual([]);
+    expect(saved).toEqual([]);
+    releaseProbe();
+    expect((await completing).ok).toBe(true);
+    expect(saved).toHaveLength(1);
+    expect(await cancelling).toEqual({ ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' });
+    expect(cleared).toEqual([]);
+  });
+
+  it('a cancel that wins first leaves complete with no credentials to save', async () => {
+    const h = build({ probe: { kind: 'unavailable' } });
+    await h.service.start('probe-site');
+    const cancelling = h.service.cancel('probe-site');
+    const completing = h.service.complete('probe-site');
+    expect(await cancelling).toEqual({ ok: true, value: null });
+    expect(await completing).toEqual({ ok: false, code: 'AUTH_LOGIN_NOT_ACTIVE' });
+    expect(h.saved).toEqual([]);
+    expect(h.cleared).toEqual(['persist:ytvdlt-auth-v1-probe-site']);
+  });
+});

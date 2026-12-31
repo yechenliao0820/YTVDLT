@@ -421,6 +421,10 @@ export class TaskQueue implements ITaskQueue {
           this.pending.splice(pendingIndex, 0, stored.id);
         }
         this.cancelRequested.delete(stored.id);
+        // D-380: a concurrent write already in the queue may have executed
+        // before this rollback; re-persist the restored state so tasks.json
+        // cannot keep a ghost row that no longer exists in memory.
+        await this.persistSnapshot().catch(() => undefined);
         throw error;
       }
     }
@@ -1309,6 +1313,8 @@ export class TaskQueue implements ITaskQueue {
       } catch (error) {
         this.records.set(taskId, before);
         if (pendingIndex !== -1) this.pending.splice(pendingIndex, 0, taskId);
+        // D-380: same rollback-and-reconcile rule as `enqueue()`.
+        await this.persistSnapshot().catch(() => undefined);
         throw error;
       }
     }
@@ -1466,6 +1472,9 @@ export class TaskQueue implements ITaskQueue {
     // (Task-6 split: the projection build moved verbatim to
     // `./snapshot-projection.js`; the fingerprint gate, the write queue and the
     // failure semantics stay HERE — this class remains the only state owner.)
+    // The projection is captured at QUEUE time on purpose (D-163: the write
+    // represents the state that triggered it); a rollback reconciles disk
+    // afterwards instead of rewriting the queued snapshot's contents.
     const tasks = buildPersistProjection(persistable);
     // Reserve the fingerprint BEFORE the awaited save: further progress events
     // fire while the write is still in flight, and each of them compares

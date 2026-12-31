@@ -713,6 +713,8 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 89. **渲染层的拒绝码映射必须按「谁的错误」分流**（D-373）：`format-picker.js::onEnqueueResult` 旧逻辑是「`enqueued !== true` 且已有确认 ⇒ 一律判成格式过期」——站点预检拒绝（`SITE_UNSUPPORTED`）、预检取消、IPC 传输错误都会把真实的拒绝原因盖成「格式预览已过期」，还把**并未消费的票据**当成作废清掉。现在只有 `format-picker-dom.js::TICKET_DEAD` 列出的格式票据/格式业务拒绝码才清确认并返回提示；其他拒绝返回 `null`，把话语权交回 `enqueueFailureText()` 显示真实原因，确认保留可重试。另：格式/字幕票据与「表单」三者的消费顺序是 `站点预检 → 格式票据 → 字幕票据`，任何**与票据无关的拒绝**（如音频派生选择 + 字幕内嵌）必须在消费前判掉，否则会白烧一张一次性票据。**新增拒绝码要同时回答两个问题：它是否证明格式票据已死？该由哪个 picker 说这句话？**（D-378 补全：格式票与字幕票**共用 `PREVIEW_*` 码**，只看 code 分不清是谁的票——`DOWNLOAD_START` 的票据级拒绝现在带 `ticket`（`format` / `subtitle` / `enqueue`）与 `spent`（本请求已消费的票据列表）；两个 picker 都只处理自己票据的拒绝，自身票据已消费的非本票拒绝只静默清掉过期确认、返回 `null` 让页面显示真实原因，未消费的票保持确认不动；字幕组件与格式组件同一套规则。）
 
+90. **跨 `await` 的共享状态写必须串行，跨 config 域的一次保存必须一次原子写**（D-380）：`AuthLoginService` 的 `complete()` 跨 `readCookies` / HTTP probe / `saveLoginProfile` 三个异步步骤，只靠入口检查 `active` 挡不住 `cancel()` 在中间清分区并报「已取消」——随后 `complete()` 仍把已放弃会话的 Cookie 写进 Vault。所有触碰 `active` / 登录分区的操作（`start` / `complete` / `cancel` / `logout` / `deleteAccount`）必须走同一条永不 reject 的 Promise 串行队列；`ConfigStore` 的 `setDomain()` 只保证单域 persist-first，一次 IPC 保存同时写 `network` 与 `general` 时两次调用会在第二次写盘失败后留下半应用状态，必须用 `setDomains()` 一次 `persist` 落两域；`TaskQueue` 写失败回滚内存后必须再对账一次磁盘（写队列里可能还有已定格旧投影的写入），但**不要**把投影挪到写执行时——那会破坏 D-163「快照内容定格在触发写的状态」的契约。判断同类问题：找「入口检查 → 多个 await → 落盘/写凭据」或「一次用户操作 → 多次 `setDomain`」的形状，别只看单步是否原子。
+
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 
 ---
@@ -728,6 +730,7 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 | M3 播放列表选择对话框仍读录制 fixture、确认不创建任务（D-38 冻结保留）；**真实播放列表批量入口另见 §3「播放列表批量下载」**，两条链路互不替代 | `ui/src/pages/queue/playlist-batch.js`、`ipc-gateway.ts` |
 | M3 逐格式选择对话框仍读录制 JSON（`PROBE` 是 fixture，冻结基线保留）；**生产逐格式选择已接入队列页 live 面板**，两条链路互不替代 | `ui/src/dialogs/`、`ui/src/formats/`、`main/format-preview-service.ts` |
 | **D3：失败卡片「重新选择格式」链路未开工**（D-374 裁定：后续独立需求，不纳入任务 4 验收）；现状只有错误提示 + 「重新获取格式列表」 | `ui/src/formats/format-picker.js`、`docs/DECISIONS.md` D-372 §11 D3 / D-374 |
+| **格式选择器安装版真机验收 Pending**（D-379 证据收口）：源码、自动化与 GitHub CI 已验证（基线 `main` @ `dbdf45f`，D-370 / D-372 / D-373 / D-374 / D-378 的用例全绿），但**未在打包安装版窗口对真实站点点击格式面板、未做真实下载**；Windows 安装版 15 项人工验收清单与逐项 Pending 状态见 `docs/FORMAT-PICKER-ACCEPTANCE.md`。**未执行并回填真机清单前不得宣称真机已验证**；仓库内既有 `dist-0.3.8/` 早于 D-378，不得替代基于当前基线的重新打包 | `docs/FORMAT-PICKER-ACCEPTANCE.md`、`docs/DECISIONS.md` D-372 / D-373 / D-374 / D-379 |
 | **`acceptance.mjs --milestone M5` 的守卫式 vitest 复核「待确认」**（D-374）：本轮实测 `REJECTED`（`RESULTS_FAILED_TESTS` / `SUMMARY_MISSING` / `GUARD_MARKER_ABSENT`，`guardTripped:false`）；守卫与脚本本轮未改，待先在基线提交上复核；**不得删改或弱化守卫**；报告的 `allGreen=false` 另含 3 条既有 SKIPPED（按规则不改判） | `scripts/lib/vitest-run.mjs`、`scripts/acceptance/m5.mjs`、`reports/vitest-guard.json` |
 | 错误报告里的 `Engine: unknown`（展示缺陷） | `core/src/error-report/` |
 | 干净机验收、部分 `SKIPPED` 验收项（按规则不改判） | `docs/M5-VM-CHECKLIST.md`、`scripts/acceptance.mjs` |
