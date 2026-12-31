@@ -140,19 +140,30 @@ export function createDownloadControlHandlers(ctx: M5HandlerContext): M5HandlerM
       ? null
       : assertInteger(record['concurrency'], 'concurrency', MIN_SLOTS, MAX_SLOTS);
 
-    // ---- 2) write the network keys as ONE patch ----------------------------
-    if (Object.keys(networkPatch).length > 0) {
-      await deps.config.setDomain('network', networkPatch);
+    // ---- 2) ONE atomic config write across both domains -------------------
+    // D-380: two separate `setDomain()` calls could persist the network keys
+    // and then fail on `general.concurrency`, leaving a half-applied save that
+    // the UI reported as "保存失败". `setDomains()` reuses the same
+    // persist-first queue so either BOTH domains land or NEITHER does.
+    const hasNetwork = Object.keys(networkPatch).length > 0;
+    if (hasNetwork || slots !== null) {
+      if (deps.config.setDomains !== undefined) {
+        await deps.config.setDomains({
+          ...(hasNetwork ? { network: networkPatch } : {}),
+          ...(slots === null ? {} : { general: { concurrency: slots } }),
+        });
+      } else {
+        // Legacy fakes without `setDomains`: keep the previous two-write path.
+        if (hasNetwork) await deps.config.setDomain('network', networkPatch);
+        if (slots !== null) await deps.config.setDomain('general', { concurrency: slots });
+      }
     }
 
     // ---- 3) the runtime half: config first, then the live queue -----------
     let concurrencyApplied = false;
-    if (slots !== null) {
-      await deps.config.setDomain('general', { concurrency: slots });
-      if (deps.queueControl !== undefined) {
-        deps.queueControl.set(slots);
-        concurrencyApplied = true;
-      }
+    if (slots !== null && deps.queueControl !== undefined) {
+      deps.queueControl.set(slots);
+      concurrencyApplied = true;
     }
 
     return {

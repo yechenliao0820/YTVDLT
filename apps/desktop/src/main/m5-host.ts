@@ -299,6 +299,7 @@ export async function createM5Host(options: M5HostOptions): Promise<M5Host> {
     get: (taskId: string) => m4.task.queue.get(taskId),
     // D-164: the queue owns the FIFO; the channel layer must not guess.
     isPending: (taskId: string) => m4.task.queue.isPending?.(taskId) === true,
+    autoRetryOf: (taskId: string) => m4.task.queue.autoRetryOf?.(taskId),
   };
 
   // D-327: the download-control panel edits the RUNNING slot limit. `get` is

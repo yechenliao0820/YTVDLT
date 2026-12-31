@@ -1671,6 +1671,79 @@ describe('D-239 · 无痕开关先确认再宣称开启', () => {
 });
 
 // ---------------------------------------------------------------------------
+// D-381 · 智能自动重试（import 路线，v8 覆盖率可见）
+// ---------------------------------------------------------------------------
+describe('D-381 · auto-retry card projection and rendering', () => {
+  const noteOf = (id: string): UiNode | null =>
+    deepFind(cardById(id), (n) => cls(n) === 'card-auto-retry');
+
+  it('waiting / requeueing / exhausted render the shipped copy without hiding the failure', async () => {
+    setList([
+      wire({
+        id: 'r-wait', state: 'Error', errorCode: 'NETWORK_TIMEOUT', failureKind: 'network', percent: 12,
+        autoRetry: { phase: 'waiting', attempt: 1, maxAttempts: 3, remainingMs: 2500 },
+      }),
+      wire({
+        id: 'r-wait2', state: 'Error', errorCode: 'HTTP_429', failureKind: 'service', percent: null,
+        autoRetry: { phase: 'waiting', attempt: 2, maxAttempts: 3, remainingMs: 9000 },
+      }),
+      wire({
+        id: 'r-requeue', state: 'Error', errorCode: 'DNS_FAILURE', failureKind: 'network',
+        autoRetry: { phase: 'requeueing', attempt: 2, maxAttempts: 3 },
+      }),
+      wire({
+        id: 'r-exhausted', state: 'Error', errorCode: 'SITE_UNAVAILABLE', failureKind: 'service',
+        autoRetry: { phase: 'exhausted', attempt: 3, maxAttempts: 3 },
+      }),
+    ]);
+    await pollOnce();
+
+    expect(noteOf('r-wait')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 1, max: 3, seconds: 3 }));
+    expect(noteOf('r-wait')?.getAttribute('data-auto-retry')).toBe('waiting');
+    expect(noteOf('r-wait2')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 2, max: 3, seconds: 9 }));
+    expect(noteOf('r-requeue')?.textContent).toBe(T('queue.autoRetry.requeueing'));
+    expect(noteOf('r-exhausted')?.textContent).toBe(T('queue.autoRetry.exhausted'));
+
+    // The real failure stays visible and the card is never disguised as downloading.
+    const waitCard = cardById('r-wait');
+    expect(waitCard.getAttribute('data-state')).toBe('Error');
+    expect(badgeOf(waitCard).textContent).toBe(T('task.state.Error'));
+    expect(deepFind(waitCard, (n) => cls(n) === 'card-failure')?.textContent).toBe(T('queue.failure.network'));
+    const waitText = deepAll(waitCard, () => true).map((n) => n.textContent).join(' ');
+    expect(waitText).toContain('NETWORK_TIMEOUT');
+    expect(waitText).not.toContain(T('task.state.Running'));
+    expect(buttonOf(waitCard, 'retry')).toBeTruthy();
+    expect(buttonOf(cardById('r-exhausted'), 'retry')).toBeTruthy();
+  });
+
+  it('unknown payload shapes sanitise to null / zeros and countdown changes repaint', async () => {
+    setList([
+      wire({ id: 'r-null', state: 'Error', autoRetry: null }),
+      wire({ id: 'r-str', state: 'Error', autoRetry: 'oops' }),
+      wire({ id: 'r-num', state: 'Error', autoRetry: 42 }),
+      wire({ id: 'r-bogus', state: 'Error', autoRetry: { phase: 'bogus' } }),
+      wire({ id: 'r-empty', state: 'Error', autoRetry: { phase: 'waiting' } }),
+      wire({ id: 'r-nan', state: 'Error', autoRetry: { phase: 'waiting', attempt: 1, maxAttempts: 3, remainingMs: 'x' } }),
+      wire({ id: 'r-neg', state: 'Error', autoRetry: { phase: 'waiting', attempt: 2, maxAttempts: 3, remainingMs: -500 } }),
+    ]);
+    await pollOnce();
+
+    for (const id of ['r-null', 'r-str', 'r-num', 'r-bogus']) expect(noteOf(id)).toBeNull();
+    expect(noteOf('r-empty')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 0, max: 0, seconds: 0 }));
+    expect(noteOf('r-nan')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 1, max: 3, seconds: 0 }));
+    expect(noteOf('r-neg')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 2, max: 3, seconds: 0 }));
+
+    // A changed remaining second changes paintKey and repaints the countdown.
+    setList([wire({
+      id: 'r-empty', state: 'Error',
+      autoRetry: { phase: 'waiting', attempt: 1, maxAttempts: 3, remainingMs: 900 },
+    })]);
+    await pollOnce();
+    expect(noteOf('r-empty')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 1, max: 3, seconds: 1 }));
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 已知残余（不追覆盖率）：
 //  - `emit()` 及其调用分支只在「无桥静态预览点击」下可达，live 单实例到不了；
 //  - `shell.boot` 注册的快捷键回调（paste-parse / new-download / search /

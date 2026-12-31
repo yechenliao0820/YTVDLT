@@ -274,6 +274,22 @@
         failure.setAttribute('data-failure-kind', isFailureKind(task.failureKind) ? task.failureKind : 'unknown');
         meta.appendChild(failure);
       }
+      // D-381: runtime auto-retry status (waiting countdown / re-queuing /
+      // exhausted). Never disguised as downloading and never hides the real error.
+      var autoRetry = task.autoRetry;
+      if (autoRetry) {
+        var retryText = autoRetry.phase === 'requeueing' ? t('queue.autoRetry.requeueing')
+          : autoRetry.phase === 'exhausted' ? t('queue.autoRetry.exhausted')
+            : t('queue.autoRetry.waiting', {
+              attempt: autoRetry.attempt, max: autoRetry.maxAttempts,
+              seconds: Math.max(0, Math.ceil((autoRetry.remainingMs || 0) / 1000))
+            });
+        meta.appendChild(doc.createTextNode(' · '));
+        var retryNote = el('span', 'card-auto-retry', retryText);
+        retryNote.setAttribute('data-auto-retry', autoRetry.phase);
+        retryNote.setAttribute('role', 'status');
+        meta.appendChild(retryNote);
+      }
       // D-120: one small hint in the SAME meta row. It never hides the card,
       // replaces the "已完成" badge, touches the cover/title/progress bar or
       // deletes history. Static previews have no `fileStatus` -> no DOM change.

@@ -249,6 +249,10 @@
       'queue.action.copy-url': '复制链接',
       'queue.action.remove': '删除',
       'queue.action.detail': '详情',
+      // D-381: 智能失败自动重试（运行时状态，不伪装成下载中）
+      'queue.autoRetry.waiting': '自动重试 {attempt}/{max} · {seconds} 秒后',
+      'queue.autoRetry.requeueing': '正在重新加入队列',
+      'queue.autoRetry.exhausted': '自动重试次数已用尽，可手动重试',
 
       // Task 3 · 格式选择（队列页 live 模式按需加载，不改变冻结截图基线）
       'format.entry': '格式选择',
@@ -424,6 +428,7 @@
       'detail.openFolder': '所在文件夹',
       'detail.copyUrl': '复制 URL',
       'detail.copyReport': '复制错误报告',
+      'detail.autoRetry.label': '自动重试',
       'detail.empty.title': '任务不存在',
       'detail.empty.hint': '任务可能已被删除，请返回队列刷新。',
       'detail.error.title': '任务失败',
@@ -1018,6 +1023,10 @@
       'queue.action.copy-url': 'Copy link',
       'queue.action.remove': 'Remove',
       'queue.action.detail': 'Details',
+      // D-381: smart automatic retry (runtime status, never disguised as downloading)
+      'queue.autoRetry.waiting': 'Auto-retry {attempt}/{max} · in {seconds}s',
+      'queue.autoRetry.requeueing': 'Re-queuing',
+      'queue.autoRetry.exhausted': 'Auto-retries exhausted — retry manually',
 
       // Task 3 · format picker (loaded on demand in live mode on the queue page)
       'format.entry': 'Formats',
@@ -1192,6 +1201,7 @@
       'detail.openFolder': 'Show in folder',
       'detail.copyUrl': 'Copy URL',
       'detail.copyReport': 'Copy error report',
+      'detail.autoRetry.label': 'Auto-retry',
       'detail.empty.title': 'Task not found',
       'detail.empty.hint': 'It may have been removed; go back and refresh the queue.',
       'detail.error.title': 'Task failed',

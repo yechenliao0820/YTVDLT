@@ -23,8 +23,11 @@
  *            waiter logs, tells the user and aborts without launching.
  *
  * Paths travel through the ENVIRONMENT, never interpolated into the command.
- * The script is passed as `-EncodedCommand <base64 UTF-16LE>` (safe for cmd's
- * `start "" /B` launcher — no quotes/newlines/dollar signs on a command line).
+ * The script is written as a UTF-8 BOM `.ps1` and launched with
+ * `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`
+ * through `cmd /c start /B` (D-362 / 坑 51 & 76: `-EncodedCommand` exceeded
+ * cmd's 8191-char line limit and `powershell detached:true` exited without
+ * running; `-File` with a BOM also preserves the Chinese popup strings).
  *
  * Arming (D-355): the waiter writes the ACK file first; only after the main
  * process observed that ACK does it write the GO file. Without GO the waiter

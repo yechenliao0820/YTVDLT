@@ -264,6 +264,27 @@ export class ConfigStore implements IConfigStore {
     });
   }
 
+  /**
+   * D-380: apply patches to several domains in ONE persist-first write.
+   * Same contract as `setDomain`: a failed `persist()` leaves memory and disk
+   * on the previous state, so a multi-domain IPC save can never half-apply.
+   */
+  async setDomains(
+    patches: Readonly<Partial<Record<ConfigDomainName, Record<string, unknown>>>>,
+  ): Promise<void> {
+    await this.load();
+    return this.enqueue(async () => {
+      const candidate = clone(this.state);
+      for (const [domain, patch] of Object.entries(patches)) {
+        if (patch === undefined) continue;
+        const name = domain as ConfigDomainName;
+        candidate.domains[name] = { ...(candidate.domains[name] ?? {}), ...patch };
+      }
+      await this.persist(candidate); // persist the would-be state first (D-222)
+      this.state = candidate;        // commit memory only after the write succeeded
+    });
+  }
+
   /** M4 implements de-duplication; M1 returns a schema-versioned snapshot. */
   async export(): Promise<string> {
     await this.load();

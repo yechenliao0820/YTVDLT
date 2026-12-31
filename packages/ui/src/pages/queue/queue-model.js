@@ -138,8 +138,19 @@
         ? item.overallDownloadedBytes : null,
       overallTotalBytes: typeof item.overallTotalBytes === 'number' ? item.overallTotalBytes : null,
       subtitleOutcome: item.subtitleOutcome === 'missing' || item.subtitleOutcome === 'partial' ? item.subtitleOutcome : null,
-      dirStatus: isFileStatus(item.dirStatus) ? item.dirStatus : null
+      dirStatus: isFileStatus(item.dirStatus) ? item.dirStatus : null,
+      // D-381: runtime-only auto-retry view; absent/null for every other task.
+      autoRetry: toAutoRetry(item.autoRetry)
     };
+  }
+
+  /** D-381: sanitize the runtime auto-retry view; unknown shapes paint nothing. */
+  function toAutoRetry(value) {
+    var phases = ['waiting', 'requeueing', 'exhausted'];
+    if (!value || typeof value !== 'object' || phases.indexOf(value.phase) === -1) return null;
+    var ms = typeof value.remainingMs === 'number' && isFinite(value.remainingMs) ? Math.max(0, value.remainingMs) : null;
+    return { phase: value.phase, attempt: typeof value.attempt === 'number' ? value.attempt : 0,
+      maxAttempts: typeof value.maxAttempts === 'number' ? value.maxAttempts : 0, remainingMs: ms };
   }
 
   /** D-109: mirror of core's `FailureKind` — guards the i18n key lookup so an

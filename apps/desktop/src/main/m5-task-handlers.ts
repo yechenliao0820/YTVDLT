@@ -128,7 +128,7 @@ export function createTaskHandlers(ctx: M5HandlerContext): M5HandlerMap {
         record,
         deps.thumbnails === undefined ? null : deps.thumbnails.pathOf(record.id),
         states[record.id],
-        deps.queue.isPending?.(record.id) === true,
+        deps.queue.isPending?.(record.id) === true, deps.queue.autoRetryOf?.(record.id),
       )),
     };
   });
@@ -138,7 +138,7 @@ export function createTaskHandlers(ctx: M5HandlerContext): M5HandlerMap {
     const taskId = assertTaskId(record['taskId']);
     const task = deps.queue.get(taskId);
     if (task === undefined) return { found: false, task: null };
-    return { found: true, task: toTaskDetail(task, deps.queue.isPending?.(taskId) === true) };
+    return { found: true, task: toTaskDetail(task, deps.queue.isPending?.(taskId) === true, deps.queue.autoRetryOf?.(taskId)) };
   });
 
   handlers.set(IPC_CHANNELS.TASK_ACTION, async (payload) => {

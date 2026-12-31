@@ -485,7 +485,9 @@ export class SiteSupportService {
     // D-369: an invalidate() that landed while `--version` was in flight wins;
     // never write the pre-update version back into the cleared slot.
     if (generation === this.generation) {
-      this.identitySlot = { value, atMs: now };
+      // D-380: stamp the clock when the probe FINISHED, not when it started —
+      // a slow `--version` must not eat into the TTL it is about to earn.
+      this.identitySlot = { value, atMs: this.options.clock.nowEpochMs() };
     }
     return value;
   }

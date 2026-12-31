@@ -42,9 +42,20 @@ interface Harness {
  */
 async function harness(options: {
   queueControl?: { get(): number; set(n: number): number };
+  /** D-380: forward `setDomains` so the atomic path is exercised too. */
+  atomic?: boolean;
+  /** D-380: flip on after load to make every subsequent config write fail. */
+  failWrites?: () => boolean;
 } = {}): Promise<Harness> {
   const ports = createInMemoryPorts();
-  const inner = new ConfigStore({ ports: ports.ports });
+  const fs = {
+    ...ports.ports.fs,
+    async writeTextAtomic(path: string, text: string): Promise<void> {
+      if (options.failWrites?.() === true) throw new Error('disk full');
+      return ports.ports.fs.writeTextAtomic(path, text);
+    },
+  };
+  const inner = new ConfigStore({ ports: { ...ports.ports, fs } });
   await inner.load();
   const templates = new CommandTemplateStore({ ports: ports.ports });
   await templates.init();
@@ -64,6 +75,14 @@ async function harness(options: {
       writes.push({ domain, patch: { ...patch } });
       await inner.setDomain(domain, patch);
     },
+    ...(options.atomic === true ? {
+      async setDomains(
+        patches: Readonly<Partial<Record<ConfigDomainName, Record<string, unknown>>>>,
+      ): Promise<void> {
+        writes.push({ domain: '*', patch: patches as Record<string, unknown> });
+        await inner.setDomains(patches);
+      },
+    } : {}),
     export(): Promise<string> { return inner.export(); },
     import(json: string): Promise<void> { return inner.import(json); },
   };
@@ -253,5 +272,54 @@ describe('D-327 · the runtime half of concurrency', () => {
     expect(h.appliedSlots).toEqual([]);
     const general = h.writes.filter((write) => write.domain === 'general');
     expect(general).toEqual([{ domain: 'general', patch: { concurrency: 4 } }]);
+  });
+});
+
+/**
+ * D-380 · a single DOWNLOAD_CONTROL_SET touches `network` AND `general`.
+ * Two separate `setDomain()` calls made a disk failure on the second one
+ * leave the first three keys persisted while the UI reported "保存失败".
+ */
+describe('D-380 · DOWNLOAD_CONTROL_SET 跨 config 域原子写', () => {
+  it('persists both domains in ONE atomic config write', async () => {
+    let limit = 3;
+    const h = await harness({
+      atomic: true,
+      queueControl: { get: () => limit, set: (n) => { limit = n; return n; } },
+    });
+    const result = await set(h, {
+      maxRate: 500, concurrency: 6, concurrentFragments: 4, ipv4Only: true,
+    });
+    expect(result.ok).toBe(true);
+    expect(h.writes).toHaveLength(1);
+    expect(h.writes[0]).toEqual({
+      domain: '*',
+      patch: {
+        network: { maxRate: 500, concurrentFragments: 4, ipv4Only: true },
+        general: { concurrency: 6 },
+      },
+    });
+    expect(h.config.get('network', 'maxRate')).toBe(500);
+    expect(h.config.get('general', 'concurrency')).toBe(6);
+    expect(h.appliedSlots).toEqual([6]);
+  });
+
+  it('a failed config write leaves BOTH domains and the live queue untouched', async () => {
+    let fail = false;
+    let limit = 3;
+    const h = await harness({
+      atomic: true,
+      failWrites: () => fail,
+      queueControl: { get: () => limit, set: (n) => { limit = n; return n; } },
+    });
+    const beforeRate = h.config.get('network', 'maxRate');
+    const beforeConcurrency = h.config.get('general', 'concurrency');
+    fail = true;
+    await expect(set(h, {
+      maxRate: 500, concurrency: 6, concurrentFragments: 4, ipv4Only: true,
+    })).rejects.toThrow(/disk full/);
+    expect(h.config.get('network', 'maxRate')).toBe(beforeRate);
+    expect(h.config.get('general', 'concurrency')).toBe(beforeConcurrency);
+    expect(h.appliedSlots).toEqual([]);
   });
 });

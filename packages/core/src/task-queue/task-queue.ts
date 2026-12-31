@@ -35,6 +35,10 @@ import {
 } from './snapshot-projection.js';
 import { buildHistoryEntry, sumArtifactBytes } from './history-entry.js';
 import { toAppError } from './app-error.js';
+import {
+  AUTO_RETRY_MAX_ATTEMPTS, createDefaultAutoRetryScheduler, decideAutoRetry,
+  type AutoRetryScheduler, type AutoRetryTimerHandle, type TaskAutoRetryState,
+} from './auto-retry.js';
 import { CODE_META } from '../error-mapper/rules.js';
 // D-345: per-stream tracking + byte-weighted task percent. The class below owns
 // the tracker instances (one per task); the module owns the state machine.
@@ -128,6 +132,33 @@ export interface TaskQueueDeps {
     }): Promise<AuthLeaseAcquire>;
     release(scopeId: string): Promise<void>;
   };
+  /**
+   * D-381 (append-only): timer seam for Smart Automatic Retry. Absent = system
+   * timers (`unref`ed so they never keep Electron alive); tests inject a manual
+   * scheduler for deterministic time.
+   */
+  autoRetryScheduler?: AutoRetryScheduler;
+}
+
+/** D-381: one armed auto-retry plan — runtime only, never serialised. */
+interface AutoRetryTimerPlan {
+  readonly taskId: string;
+  readonly errorCode: ErrorCode;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly delayMs: number;
+  readonly scheduledAtMs: number;
+  readonly dueAtMs: number;
+  phase: 'waiting' | 'requeueing';
+  timer: AutoRetryTimerHandle | null;
+}
+
+/** D-381: metadata of the auto-retry attempt currently executing (for logs). */
+interface AutoRetryRunInfo {
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly errorCode: ErrorCode;
+  readonly delayMs: number;
 }
 
 /** A2: what `authLease.acquire()` answers. `ok: false` is a refusal, never a fallback. */
@@ -274,11 +305,24 @@ export class TaskQueue implements ITaskQueue {
    * so a restored snapshot needs no tracker and a retry starts a fresh one.
    */
   private readonly streamTrackers = new Map<string, StreamTracker>();
+  /**
+   * D-381: Smart Automatic Retry runtime state. All three maps are MEMORY
+   * ONLY — no TaskRecord field exists, so `tasks.json` and the snapshot
+   * fingerprint can never carry a timer or a pending plan (D-209: a restart
+   * must not resume an automatic retry by itself).
+   */
+  private readonly autoRetryPlans = new Map<string, AutoRetryTimerPlan>();
+  /** Auto retries already consumed for a task id (reset on manual retry / success / enqueue / remove). */
+  private readonly autoRetryUsed = new Map<string, number>();
+  /** The auto-retry attempt currently executing (used for success / final-failure logs). */
+  private readonly autoRetryRuns = new Map<string, AutoRetryRunInfo>();
+  private readonly autoRetryScheduler: AutoRetryScheduler;
 
   constructor(deps: TaskQueueDeps) {
     this.deps = deps;
     this.limit = normalizeConcurrency(deps.concurrency ?? DEFAULT_CONCURRENCY);
     this.persistIntervalMs = deps.persistIntervalMs ?? 500;
+    this.autoRetryScheduler = deps.autoRetryScheduler ?? createDefaultAutoRetryScheduler();
   }
 
   /** Current slot limit (1..8). */
@@ -305,6 +349,38 @@ export class TaskQueue implements ITaskQueue {
    */
   isPending(taskId: string): boolean {
     return this.pending.includes(taskId);
+  }
+
+  /**
+   * D-381: runtime auto-retry view for DTO projection. Memory only — never
+   * written to a snapshot, so a restart cannot show a countdown for a timer
+   * that no longer exists.
+   */
+  autoRetryOf(taskId: string): TaskAutoRetryState | undefined {
+    const plan = this.autoRetryPlans.get(taskId);
+    const record = this.records.get(taskId);
+    if (plan !== undefined && record !== undefined) {
+      if (plan.phase === 'waiting') {
+        return {
+          phase: 'waiting',
+          attempt: plan.attempt,
+          maxAttempts: plan.maxAttempts,
+          remainingMs: Math.max(0, plan.dueAtMs - this.deps.ports.clock.nowEpochMs()),
+        };
+      }
+      if (record.state === 'Error' || record.state === 'Idle' || record.state === 'ReadyWithInfo') {
+        return { phase: 'requeueing', attempt: plan.attempt, maxAttempts: plan.maxAttempts };
+      }
+    }
+    if (record !== undefined && record.state === 'Error'
+      && (this.autoRetryUsed.get(taskId) ?? 0) >= AUTO_RETRY_MAX_ATTEMPTS) {
+      return {
+        phase: 'exhausted',
+        attempt: AUTO_RETRY_MAX_ATTEMPTS,
+        maxAttempts: AUTO_RETRY_MAX_ATTEMPTS,
+      };
+    }
+    return undefined;
   }
 
   /**
@@ -386,6 +462,8 @@ export class TaskQueue implements ITaskQueue {
     const pendingIndex = this.pending.indexOf(stored.id);
     this.dropFromPending(stored.id);
     this.cancelRequested.delete(stored.id);
+    // D-381: a re-enqueued id starts clean — no leftover timer/counter.
+    this.clearAutoRetryState(stored.id);
     const previous = this.records.get(stored.id);
     this.records.set(stored.id, stored);
     // D-231 (audit P2) + D-242 (audit P2) + D-259 (audit P3): EVERY standalone
@@ -421,6 +499,10 @@ export class TaskQueue implements ITaskQueue {
           this.pending.splice(pendingIndex, 0, stored.id);
         }
         this.cancelRequested.delete(stored.id);
+        // D-380: a concurrent write already in the queue may have executed
+        // before this rollback; re-persist the restored state so tasks.json
+        // cannot keep a ghost row that no longer exists in memory.
+        await this.persistSnapshot().catch(() => undefined);
         throw error;
       }
     }
@@ -516,6 +598,9 @@ export class TaskQueue implements ITaskQueue {
       // attempt really writes instead of being skipped as a no-op. Best
       // effort: a failing snapshot write must not mask the original error.
       try { await this.persistSnapshot(); } catch { /* best effort */ }
+      // D-381: an unexpected throw may surface only here (run()'s finally saw
+      // a non-Error state); arm the auto-retry plan once the error is final.
+      try { this.settleAutoRetryAfterRun(record); } catch { /* best effort */ }
     }
   }
 
@@ -847,6 +932,10 @@ export class TaskQueue implements ITaskQueue {
       } catch (error) {
         await this.reportProjectionFailure(error);
       }
+      // D-381: arm a possible auto-retry only AFTER the slot is released, so
+      // the wait never occupies a concurrency slot and the FIFO refill below
+      // still serves every other task immediately.
+      try { this.settleAutoRetryAfterRun(record); } catch { /* never block refill */ }
       // A freed slot is immediately offered to the FIFO (auto-fill, ①).
       this.pump();
     }
@@ -1102,6 +1191,184 @@ export class TaskQueue implements ITaskQueue {
     return verdict.kept;
   }
 
+  // -------------------------------------------------------------------------
+  // D-381 · Smart Automatic Retry — runtime timer lifecycle (memory only)
+  // -------------------------------------------------------------------------
+
+  /** Cancel the armed plan for `taskId` (optionally only when it IS `only`). */
+  private cancelAutoRetryPlan(taskId: string, only?: AutoRetryTimerPlan): void {
+    const plan = this.autoRetryPlans.get(taskId);
+    if (plan === undefined) return;
+    if (only !== undefined && plan !== only) return;
+    this.autoRetryPlans.delete(taskId);
+    const timer = plan.timer;
+    plan.timer = null;
+    if (timer !== null) {
+      try { timer.cancel(); } catch { /* a broken timer handle must not break the queue */ }
+    }
+  }
+
+  /** Drop every runtime auto-retry artefact for a task id (no timer survives). */
+  private clearAutoRetryState(taskId: string): void {
+    this.cancelAutoRetryPlan(taskId);
+    this.autoRetryUsed.delete(taskId);
+    this.autoRetryRuns.delete(taskId);
+  }
+
+  /**
+   * Called exactly once when a run reaches a terminal state (Completed / Error
+   * / Canceled). Arms the next retry ONLY for an Error that the reviewed
+   * policy allows, and clears the cycle on success / cancel.
+   */
+  private settleAutoRetryAfterRun(record: TaskRecord): void {
+    const taskId = record.id;
+    if (record.state === 'Completed') {
+      const run = this.autoRetryRuns.get(taskId);
+      this.autoRetryRuns.delete(taskId);
+      if (run !== undefined) this.logAutoRetry('INFO', 'auto-retry.succeeded', taskId, run);
+      // A success ends the cycle: no plan, no counter survives.
+      this.cancelAutoRetryPlan(taskId);
+      this.autoRetryUsed.delete(taskId);
+      return;
+    }
+    if (record.state === 'Canceled') {
+      this.autoRetryRuns.delete(taskId);
+      this.cancelAutoRetryPlan(taskId);
+      return;
+    }
+    if (record.state !== 'Error') return;
+    const run = this.autoRetryRuns.get(taskId);
+    if (run !== undefined) this.autoRetryRuns.delete(taskId);
+    this.scheduleAutoRetry(record, run);
+  }
+
+  /**
+   * One plan per task, ever: an existing plan is never doubled, and the
+   * budget is consumed at SCHEDULE time so a crash/restart cannot loop it.
+   */
+  private scheduleAutoRetry(record: TaskRecord, previousRun?: AutoRetryRunInfo): void {
+    const armed = this.autoRetryPlans.get(record.id);
+    if (armed !== undefined) {
+      // One timer per task: a waiting plan already covers this failure. A plan
+      // still in `requeueing` means the run finished before its requeue settled
+      // — release it so the next attempt can be armed.
+      if (armed.phase === 'waiting') return;
+      this.cancelAutoRetryPlan(record.id);
+    }
+    const used = this.autoRetryUsed.get(record.id) ?? 0;
+    const decision = decideAutoRetry(record.error, used);
+    if (!decision.allowed) {
+      if (previousRun !== undefined) {
+        const finalErrorCode = record.error?.code ?? previousRun.errorCode;
+        if (decision.reason === 'exhausted') {
+          this.logAutoRetry('WARNING', 'auto-retry.exhausted', record.id, previousRun, { finalErrorCode });
+        } else {
+          this.logAutoRetry('WARNING', 'auto-retry.stopped', record.id, previousRun, {
+            finalErrorCode, reason: decision.reason,
+          });
+        }
+      }
+      return;
+    }
+    const now = this.deps.ports.clock.nowEpochMs();
+    const plan: AutoRetryTimerPlan = {
+      taskId: record.id,
+      errorCode: decision.errorCode,
+      attempt: decision.attempt,
+      maxAttempts: decision.maxAttempts,
+      delayMs: decision.delayMs,
+      scheduledAtMs: now,
+      dueAtMs: now + decision.delayMs,
+      phase: 'waiting',
+      timer: null,
+    };
+    this.autoRetryUsed.set(record.id, decision.attempt);
+    this.autoRetryPlans.set(record.id, plan);
+    plan.timer = this.autoRetryScheduler.schedule(decision.delayMs, () => {
+      this.onAutoRetryDue(plan);
+    });
+    this.logAutoRetry('INFO', 'auto-retry.scheduled', record.id, decision);
+  }
+
+  /**
+   * Timer callback. Identity check FIRST: a stale callback from a cancelled plan
+   * (manual retry, delete, re-enqueue, a newer plan) can never start anything.
+   * Then re-validate the live record: it must still exist, still be the same
+   * failed Error with the same error code, and must not already be active.
+   */
+  private onAutoRetryDue(plan: AutoRetryTimerPlan): void {
+    if (this.autoRetryPlans.get(plan.taskId) !== plan || plan.phase !== 'waiting') return;
+    plan.timer = null;
+    const record = this.records.get(plan.taskId);
+    const valid = record !== undefined
+      && record.state === 'Error'
+      && record.error !== null
+      && record.error.code === plan.errorCode
+      && !this.running.has(plan.taskId)
+      && !this.pending.includes(plan.taskId);
+    if (!valid) {
+      // Stale plan (record removed/replaced, error changed, task active):
+      // drop only THIS plan, never touch the state that replaced it.
+      this.cancelAutoRetryPlan(plan.taskId, plan);
+      return;
+    }
+    plan.phase = 'requeueing';
+    this.autoRetryRuns.set(plan.taskId, {
+      attempt: plan.attempt,
+      maxAttempts: plan.maxAttempts,
+      errorCode: plan.errorCode,
+      delayMs: plan.delayMs,
+    });
+    void this.requeueAutoRetry(plan);
+  }
+
+  /**
+   * Re-queue through the SAME `restartTask` body a manual retry uses, so every
+   * transition and field reset (progress, stage, streams, mediaInfo reuse,
+   * request / auth binding) is identical by construction. Enters the FIFO tail.
+   */
+  private async requeueAutoRetry(plan: AutoRetryTimerPlan): Promise<void> {
+    try {
+      await this.restartTask(plan.taskId, 'auto');
+    } catch {
+      // Snapshot persistence failed: restartTask rolled the record back to its
+      // exact Error state. Never report success — log the real failure once.
+      const info = this.autoRetryRuns.get(plan.taskId) ?? {
+        attempt: plan.attempt, maxAttempts: plan.maxAttempts,
+        errorCode: plan.errorCode, delayMs: plan.delayMs,
+      };
+      this.autoRetryRuns.delete(plan.taskId);
+      this.logAutoRetry('WARNING', 'auto-retry.requeue.failed', plan.taskId, info, {
+        reason: 'SNAPSHOT_PERSIST_FAILED',
+      });
+    } finally {
+      this.cancelAutoRetryPlan(plan.taskId, plan);
+    }
+  }
+
+  /** D-381: structured log through the EXISTING logSink — no URL, no credentials. */
+  private logAutoRetry(
+    level: 'INFO' | 'WARNING',
+    event: string,
+    taskId: string,
+    info: AutoRetryRunInfo,
+    extra: Readonly<Record<string, string | number>> = {},
+  ): void {
+    const payload = {
+      taskId,
+      errorCode: info.errorCode,
+      attempt: info.attempt,
+      maxAttempts: info.maxAttempts,
+      delayMs: info.delayMs,
+      ...extra,
+    };
+    try {
+      void this.deps.ports.logSink.appendJsonl(JSON.stringify({
+        ts: nowIso(this.deps.ports), level, scope: 'task-queue', event, payload,
+      })).catch(() => undefined);
+    } catch { /* logging must never break the queue */ }
+  }
+
   async cancel(taskId: string): Promise<boolean> {
     const record = this.records.get(taskId);
     if (record === undefined) return false;
@@ -1191,6 +1458,20 @@ export class TaskQueue implements ITaskQueue {
   }
 
   async restart(taskId: string): Promise<void> {
+    await this.restartTask(taskId, 'manual');
+  }
+
+  /**
+   * Shared restart body (D-381): manual `restart()` and the auto-retry timer
+   * both go through here, so the legal transitions and the D-107 / D-115 / D-345
+   * field resets are one implementation, never two diverging copies.
+   *
+   * `manual` cancels any pending auto-retry plan and starts a fresh cycle
+   * (counter reset). `auto` keeps the consumed counter and its plan until the
+   * requeue settles.
+   */
+  private async restartTask(taskId: string, origin: 'manual' | 'auto'): Promise<void> {
+    if (origin === 'manual') this.clearAutoRetryState(taskId);
     const record = this.records.get(taskId);
     if (record === undefined) throw new Error(`unknown task: ${taskId}`);
     // external online audit follow-up (D-268 leftover): a record whose
@@ -1309,9 +1590,17 @@ export class TaskQueue implements ITaskQueue {
       } catch (error) {
         this.records.set(taskId, before);
         if (pendingIndex !== -1) this.pending.splice(pendingIndex, 0, taskId);
+        // D-380: same rollback-and-reconcile rule as `enqueue()`.
+        await this.persistSnapshot().catch(() => undefined);
         throw error;
       }
     }
+    // D-381: an automatic re-queue must not resurrect a record removed or
+    // re-operated (manual retry clears the run marker) while the snapshot
+    // write was in flight, nor add a second FIFO entry.
+    if (origin === 'auto' && (this.records.get(taskId) !== record
+      || this.pending.includes(taskId) || this.running.has(taskId)
+      || this.autoRetryRuns.get(taskId) === undefined)) return;
     this.pending.push(record.id);
     this.pump();
   }
@@ -1342,6 +1631,9 @@ export class TaskQueue implements ITaskQueue {
     if (this.running.has(taskId)) return false;
     const record = this.records.get(taskId);
     if (record === undefined) return false;
+    // D-381: deleting a task cancels its timer and drops its counter at once —
+    // even if the snapshot write below fails, no stale plan may survive.
+    this.clearAutoRetryState(taskId);
     // D-259: capture the FIFO position first — `dropFromPending` erases it.
     const pendingIndex = this.pending.indexOf(taskId);
     this.dropFromPending(taskId);
@@ -1466,6 +1758,9 @@ export class TaskQueue implements ITaskQueue {
     // (Task-6 split: the projection build moved verbatim to
     // `./snapshot-projection.js`; the fingerprint gate, the write queue and the
     // failure semantics stay HERE — this class remains the only state owner.)
+    // The projection is captured at QUEUE time on purpose (D-163: the write
+    // represents the state that triggered it); a rollback reconciles disk
+    // afterwards instead of rewriting the queued snapshot's contents.
     const tasks = buildPersistProjection(persistable);
     // Reserve the fingerprint BEFORE the awaited save: further progress events
     // fire while the write is still in flight, and each of them compares

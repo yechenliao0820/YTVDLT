@@ -1013,6 +1013,30 @@ describe('T2 · persistSnapshot failure is visible but never fatal', () => {
     await expect(queue.enqueue(record('t4'))).rejects.toThrow(/快照未能写入磁盘/);
     expect(warnings(mem)).toHaveLength(2);
   });
+
+  it('D-380: a failed enqueue reconciles disk after rollback, leaving no ghost row', async () => {
+    const mem = createInMemoryPorts();
+    const store = new TaskStore({ ports: mem.ports });
+    const originalSave = store.save.bind(store);
+    let saves = 0;
+    store.save = async (snapshot) => {
+      saves += 1;
+      if (saves === 1) throw new Error('simulated snapshot write failure');
+      return originalSave(snapshot);
+    };
+    const queue = new TaskQueue({
+      ports: mem.ports, engine: fakeEngine(newEngineState('completed')), verifier: okVerifier(),
+      history: new HistoryStore({ ports: mem.ports }), taskStore: store,
+      jsRuntimePath: 'C:/runtime/node.exe', persistIntervalMs: 0,
+    });
+    await expect(queue.enqueue(record('t2'))).rejects.toThrow(/快照未能写入磁盘/);
+    expect(queue.get('t2')).toBeUndefined();
+    // The rollback must write the restored truth back to disk — a queued
+    // concurrent write could otherwise have persisted the discarded row.
+    expect(saves).toBeGreaterThanOrEqual(2);
+    const disk = await store.load();
+    expect(disk.tasks.some((task) => task.id === 't2')).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

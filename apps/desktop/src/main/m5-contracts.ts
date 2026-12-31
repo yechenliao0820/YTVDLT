@@ -13,7 +13,7 @@ import { IPC_CHANNELS } from '@ytvdlt/shared';
 import type { SubtitleArtifactSource, SubtitleOutcome, TaskRecord } from '@ytvdlt/shared';
 import type { StreamProgressSnapshot } from '@ytvdlt/shared';
 import { classifyFailure, maskUrlSecrets } from '@ytvdlt/core';
-import type { FailureKind } from '@ytvdlt/core';
+import type { FailureKind, TaskAutoRetryState } from '@ytvdlt/core';
 import type { LocalFileState, LocalFileStatus as FileStatusBucket } from './local-file-status.js';
 
 /**
@@ -261,6 +261,8 @@ export interface TaskListItemDto {
   readonly subtitleOutcome?: SubtitleOutcome;
   /** Stage 4: language tags actually produced, in artifact order, de-duplicated. */
   readonly subtitleLanguages?: readonly string[];
+  /** D-381: runtime-only auto-retry view; absent when no plan/counter applies. */
+  readonly autoRetry?: TaskAutoRetryState;
 }
 
 export interface TaskDetailDto {
@@ -288,6 +290,8 @@ export interface TaskDetailDto {
     readonly source: SubtitleArtifactSource;
   }[];
   readonly subtitleOutcome?: SubtitleOutcome;
+  /** D-381: runtime-only auto-retry view; absent when no plan/counter applies. */
+  readonly autoRetry?: TaskAutoRetryState;
 }
 
 /**
@@ -350,6 +354,7 @@ export function toTaskListItem(
   thumbnailPath: string | null = null,
   fileState?: LocalFileState,
   pending = false,
+  autoRetry?: TaskAutoRetryState,
 ): TaskListItemDto {
   // D-359: a pending audio stream makes this a multi-stream presentation even
   // while only the video stream is observed — its speed must not pose as the
@@ -397,6 +402,7 @@ export function toTaskListItem(
     // Stage 4: subtitle bookkeeping is derived from the task's own manifest;
     // absent (not `0`) when the record predates it, so old snapshots keep
     // painting exactly what they painted before.
+    ...(autoRetry === undefined ? {} : { autoRetry }),
     ...(record.subtitleFiles === undefined
       ? {}
       : {
@@ -410,7 +416,7 @@ export function toTaskListItem(
 }
 
 /** Detail view keeps the URL but masked — same rule as the error report. */
-export function toTaskDetail(record: TaskRecord, pending = false): TaskDetailDto {
+export function toTaskDetail(record: TaskRecord, pending = false, autoRetry?: TaskAutoRetryState): TaskDetailDto {
   return {
     id: record.id,
     state: record.state,
@@ -433,6 +439,7 @@ export function toTaskDetail(record: TaskRecord, pending = false): TaskDetailDto
         })),
       }),
     ...(record.subtitleOutcome === undefined ? {} : { subtitleOutcome: record.subtitleOutcome }),
+    ...(autoRetry === undefined ? {} : { autoRetry }),
   };
 }
 
