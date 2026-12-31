@@ -72,17 +72,29 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
     const choice = readSubtitleChoice(record);
     const formatPayload = readFormatPayload(record);
 
-    const reject = (code: string): Record<string, unknown> => ({
+    // D-378: the format and subtitle preview caches share the PREVIEW_* codes,
+    // so a bare code cannot tell the renderer whose ticket was refused. Every
+    // ticket-stage refusal therefore carries its owner (`ticket`) and which
+    // one-shot tickets this request had already consumed (`spent`) — each
+    // picker reacts only to its own ticket and drops a spent confirmation
+    // silently instead of blaming "preview expired".
+    const reject = (
+      code: string,
+      ticket: 'format' | 'subtitle',
+      spent: readonly ('format' | 'subtitle')[] = [],
+    ): Record<string, unknown> => ({
       accepted: false,
       enqueued: false,
       taskIds: [],
       code,
+      ticket,
+      spent: [...spent],
       reason: SUBTITLE_REJECT_REASONS[code] ?? FORMAT_REJECT_REASONS[code] ?? '字幕选择未被接受',
     });
 
     // R3: audio mode can never embed — refuse before spending the ticket so the
     // user can fix the choice and retry with the same preview.
-    if (choice !== null && choice.embed && kind === 'audio') return reject('SUBTITLE_EMBED_UNSUPPORTED');
+    if (choice !== null && choice.embed && kind === 'audio') return reject('SUBTITLE_EMBED_UNSUPPORTED', 'subtitle');
     if (deps.enqueueSingle === undefined) {
       return { accepted: false, enqueued: false, taskIds: [], reason: '当前构建未启用单视频下载' };
     }
@@ -170,20 +182,20 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
       const shapeChoice = formatPayload.choice;
       if (choice !== null && choice.embed && shapeChoice !== null
         && shapeChoice.videoFormatId === null && shapeChoice.audioFormatIds.length > 0) {
-        return reject('SUBTITLE_EMBED_UNSUPPORTED');
+        return reject('SUBTITLE_EMBED_UNSUPPORTED', 'subtitle');
       }
       const previewIdForFormat = formatPayload.formatPreviewId;
-      if (previewIdForFormat === null) return reject('FORMAT_PREVIEW_REQUIRED');
-      if (deps.formatPreview === undefined) return reject('FORMAT_PREVIEW_UNAVAILABLE');
+      if (previewIdForFormat === null) return reject('FORMAT_PREVIEW_REQUIRED', 'format');
+      if (deps.formatPreview === undefined) return reject('FORMAT_PREVIEW_UNAVAILABLE', 'format');
       const consumedFormat = deps.formatPreview.consume(previewIdForFormat, url);
-      if (!consumedFormat.ok) return reject(consumedFormat.code);
+      if (!consumedFormat.ok) return reject(consumedFormat.code, 'format');
       formatConsumption = consumedFormat.consumption;
       // D5: a format list is account-specific. A changed account must never
       // reuse ids probed under a different (or anonymous) session.
       if (deps.profileOf !== undefined) {
         const current = await deps.profileOf(url).catch(() => ({ ok: false as const }));
         if (!current.ok || current.profileId !== formatConsumption.profileId) {
-          return reject('FORMAT_PREVIEW_ACCOUNT_CHANGED');
+          return reject('FORMAT_PREVIEW_ACCOUNT_CHANGED', 'format', ['format']);
         }
       }
       const validated = validateFormatSelection({
@@ -194,12 +206,12 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
         // format selection that also transcodes to mp3/m4a.
         audioQuality: rawAudioQuality as AudioQualityChoice | undefined,
       });
-      if (!validated.ok) return reject(validated.code);
+      if (!validated.ok) return reject(validated.code, 'format', ['format']);
       derivedKind = validated.kind;
       formatChoice = validated.choice;
       formatPatch = validated.formatPatch;
       if (choice !== null && choice.embed && derivedKind === 'audio') {
-        return reject('SUBTITLE_EMBED_UNSUPPORTED');
+        return reject('SUBTITLE_EMBED_UNSUPPORTED', 'subtitle', ['format']);
       }
     }
 
@@ -213,9 +225,9 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
       ? deps.subtitlePreview.consume(previewId, url)
       : null;
     if (choice !== null) {
-      if (deps.subtitlePreview === undefined) return reject('PREVIEW_UNAVAILABLE');
+      if (deps.subtitlePreview === undefined) return reject('PREVIEW_UNAVAILABLE', 'subtitle', ['format']);
       if (consumed === null || !consumed.ok) {
-        return reject(consumed === null ? 'PREVIEW_REQUIRED' : consumed.code);
+        return reject(consumed === null ? 'PREVIEW_REQUIRED' : consumed.code, 'subtitle', ['format']);
       }
     }
     const consumption = consumed !== null && consumed.ok ? consumed.consumption : null;
@@ -228,7 +240,7 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
         mode: derivedKind === 'audio' ? 'audio' : 'video',
       });
       if (!merged.usable) return reject(merged.warnings.some((warning) => warning.code === 'SUBTITLE_NO_MANUAL_TRACK')
-        ? 'SUBTITLE_NO_MANUAL_TRACK' : 'SUBTITLE_LANGUAGE_UNKNOWN');
+        ? 'SUBTITLE_NO_MANUAL_TRACK' : 'SUBTITLE_LANGUAGE_UNKNOWN', 'subtitle', ['format', 'subtitle']);
       subtitlePatch = merged.patch;
     }
 
@@ -271,7 +283,12 @@ export function registerDownloadStart(handlers: M5HandlerMap, ctx: M5HandlerCont
       if (code === null) throw error;
       return {
         accepted: false, enqueued: false, taskIds: [],
-        code, reason: error instanceof Error ? error.message : String(error),
+        code, ticket: 'enqueue',
+        spent: [
+          ...(formatConsumption === null ? [] : ['format']),
+          ...(consumption === null ? [] : ['subtitle']),
+        ],
+        reason: error instanceof Error ? error.message : String(error),
       };
     }
     return {

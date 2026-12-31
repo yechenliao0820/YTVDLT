@@ -195,7 +195,6 @@ export class EngineUpdateService {
     const superseded = (): boolean => this.pending !== null || this.state.phase !== 'checking';
     try {
       const item = await this.deps.checkLatest();
-      this.checking = false;
       if (superseded()) {
         await this.deps.logger.info('engine-update', 'check result superseded by an engine update task', {
           phase: this.state.phase,
@@ -237,7 +236,6 @@ export class EngineUpdateService {
       });
       return this.result(true, 'check', this.state.message);
     } catch (error) {
-      this.checking = false;
       if (superseded()) {
         await this.deps.logger.info('engine-update', 'check failure superseded by an engine update task', {
           phase: this.state.phase, detail: messageOf(error),
@@ -246,6 +244,11 @@ export class EngineUpdateService {
       }
       this.state = { ...this.state, phase: 'error', canCancel: false, message: `检查失败：${messageOf(error)}` };
       return this.result(false, 'check', this.state.message);
+    } finally {
+      // D-378: `checking` spans the WHOLE check — including the async
+      // `persistLatest` and the state write — so a second check() cannot slip
+      // in while the first one is still persisting, or the two answers race.
+      this.checking = false;
     }
   }
 

@@ -184,3 +184,65 @@ describe('预检 · 回归', () => {
     expect(log.checks[0]?.cookiesFile).toBeUndefined();
   });
 });
+
+describe('D-378 · 在途 verdict 槽位不被旧代覆盖（D-370 残余）', () => {
+  it('an old-generation check finishing its awaits after invalidate() never evicts the new in-flight slot', async () => {
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    };
+    let releaseFirstProfile: () => void = () => undefined;
+    const firstProfileGate = new Promise<void>((resolve) => { releaseFirstProfile = resolve; });
+    const checkReleases: Array<() => void> = [];
+    let profileCalls = 0;
+    let engineCalls = 0;
+    const svc = new SiteSupportService({
+      engine: {
+        async listExtractors(): Promise<ExtractorCatalogResult> {
+          return { ok: false, reason: 'ENGINE_UNAVAILABLE', detail: 'not needed here' };
+        },
+        async checkUrlSupport(url: string): Promise<UrlSupportResult> {
+          engineCalls += 1;
+          await new Promise<void>((resolve) => { checkReleases.push(resolve); });
+          return { url, state: 'SUPPORTED', extractor: 'generic', cached: false, reason: 'engine resolved media' };
+        },
+      },
+      enginePath: 'C:/yt-dlp.exe',
+      engineVersion: async () => '2026.10.26',
+      jsRuntimePath: 'C:/node.exe',
+      clock: { nowEpochMs: () => 1_000, nowIso: () => '2026-12-31T00:00:00.000Z' },
+      auth: {
+        async profileIdFor() {
+          profileCalls += 1;
+          if (profileCalls === 1) await firstProfileGate;
+          return { ok: true as const, profileId: PROFILE_A };
+        },
+        async lease() {
+          return { cookiesFile: 'C:/data/auth-work/precheck/cookies.txt', release: async () => undefined };
+        },
+      },
+    });
+    const URL = 'https://example.com/v';
+    const oldGen = svc.checkUrl(URL);          // suspends at profileIdFor() (generation 0)
+    await flush();
+    expect(profileCalls).toBe(1);
+    svc.invalidate();                           // generation 1
+    const newGen = svc.checkUrl(URL);           // new generation starts its own engine check
+    await flush();
+    expect(engineCalls).toBe(1);
+
+    // The old-generation call now finishes its awaits — but it must not
+    // overwrite the generation-1 in-flight slot under the same cache key.
+    releaseFirstProfile();
+    await flush();
+    expect(engineCalls).toBe(2);
+
+    // A third caller in the new generation must still share the second check.
+    const third = svc.checkUrl(URL);
+    await flush();
+    expect(engineCalls).toBe(2);
+
+    for (const release of checkReleases.splice(0)) release();
+    const results = await Promise.all([oldGen, newGen, third]);
+    expect(results.every((result) => result.state === 'SUPPORTED')).toBe(true);
+  });
+});

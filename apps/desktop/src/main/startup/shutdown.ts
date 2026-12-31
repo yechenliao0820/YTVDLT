@@ -127,9 +127,11 @@ export function installShutdownPipeline(deps: {
         // boot sweep only removes EMPTY managed dirs). Same guarded path the
         // manual-delete wiring uses; best effort, a temp-dir hiccup must never
         // stop the remaining rows from being purged.
-        (record) => {
-          void discardTaskTempDir(tempDirIo, tempDirOf(record), record.id).catch(() => undefined);
-        },
+        // D-292 / D-378: the callback returns its promise so
+        // `purgePrivateRecords` actually awaits the removal inside the 3 s
+        // budget race — a fire-and-forget call could lose the race against
+        // process exit and leave a title-bearing `.part` under <private>/work.
+        (record) => discardTaskTempDir(tempDirIo, tempDirOf(record), record.id).then(() => undefined, () => undefined),
       );
       if (report.removed.length > 0) await refs.thumbnailsRef?.purgeCovers(report.removed);
     } catch {

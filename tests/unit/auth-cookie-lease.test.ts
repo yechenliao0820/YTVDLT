@@ -113,9 +113,12 @@ function build(options: {
   cookies?: readonly ParsedCookie[];
   status?: 'imported' | 'expired';
   failRead?: 'AUTH_PROFILE_NOT_FOUND' | 'AUTH_VAULT_CORRUPT';
+  /** D-378: hold the profile read open so two acquires can interleave. */
+  readGate?: Promise<void>;
 } = {}) {
   const fake = fakeIo();
   const readProfileCookies = async (profileId: string): Promise<ProfileCookiesResult> => {
+    if (options.readGate !== undefined) await options.readGate;
     if (options.failRead !== undefined) return { ok: false, code: options.failRead };
     return {
       ok: true,
@@ -207,6 +210,39 @@ describe('cookie task lease · 签发', () => {
     await lease.acquire({ scopeId: 'task-A', profileId: PROFILE, host: 'example.com' });
     const again = await lease.acquire({ scopeId: 'task-A', profileId: PROFILE, host: 'example.com' });
     expect(again).toEqual({ ok: false, code: 'AUTH_LEASE_FAILED' });
+  });
+
+  it('D-378: concurrent acquires for the same scope never mint two working copies', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { lease, fake } = build({ readGate: gate });
+    const first = lease.acquire({ scopeId: 'task-A', profileId: PROFILE, host: 'example.com' });
+    const second = lease.acquire({ scopeId: 'task-A', profileId: PROFILE, host: 'example.com' });
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.ok).toBe(true);
+    // The scope is reserved synchronously: the second caller is refused even
+    // though the first has not reached `active.set` yet.
+    expect(b).toEqual({ ok: false, code: 'AUTH_LEASE_FAILED' });
+    expect(lease.activeCount()).toBe(1);
+    expect(fake.dirs.size).toBe(1);
+    expect(fake.files.size).toBe(1);
+  });
+
+  it('D-378: a refused concurrent acquire does not block the scope once the first one fails', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { lease, fake } = build({ readGate: gate });
+    fake.failWrite = true;
+    const first = lease.acquire({ scopeId: 'task-A', profileId: PROFILE, host: 'example.com' });
+    const second = lease.acquire({ scopeId: 'task-A', profileId: PROFILE, host: 'example.com' });
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toEqual({ ok: false, code: 'AUTH_LEASE_FAILED' });
+    expect(b).toEqual({ ok: false, code: 'AUTH_LEASE_FAILED' });
+    fake.failWrite = false;
+    const retry = await lease.acquire({ scopeId: 'task-A', profileId: PROFILE, host: 'example.com' });
+    expect(retry.ok).toBe(true);
   });
 
   it('leaves no half-written directory behind when the write fails', async () => {

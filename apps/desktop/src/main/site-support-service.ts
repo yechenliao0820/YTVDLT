@@ -436,7 +436,13 @@ export class SiteSupportService {
         if (this.verdictInflight.get(entryKey)?.promise === task) this.verdictInflight.delete(entryKey);
       };
       void task.then(release, release);
-      this.verdictInflight.set(key, { generation, promise: task });
+      // D-378: invalidate() may have landed while identity() / lease() were in
+      // flight. This task captured an older generation, so registering it now
+      // would overwrite a new-generation in-flight slot under the same key (the
+      // next caller would miss the dedupe and spawn a duplicate engine check).
+      if (generation === this.generation) {
+        this.verdictInflight.set(key, { generation, promise: task });
+      }
     }
     return task;
   }

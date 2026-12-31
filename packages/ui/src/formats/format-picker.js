@@ -420,6 +420,23 @@
         return null;
       }
       var code = result && result.code;
+      var ticket = result && result.ticket;
+      var spent = result && Array.isArray(result.spent) ? result.spent : null;
+      // D-378: a refusal owned by another ticket/stage (subtitle picker, later
+      // enqueue checks) is not a format error. Whether our confirmation is now
+      // stale depends on whether THIS request already consumed the format
+      // ticket: if it did, drop it silently; if the refusal came before the
+      // format ticket was spent, keep the still-valid selection.
+      if (state.confirmed && ticket !== undefined && ticket !== 'format') {
+        if (spent !== null && spent.indexOf('format') !== -1) {
+          clearSelection();
+          state.preview = null;
+          state.phase = 'idle';
+          state.errorKey = null;
+          render();
+        }
+        return null;
+      }
       // D-375 (audit P3-2): the main process spends the format ticket before
       // subtitle merge and enqueue (directory / credential) checks. Those
       // refusals are NOT format errors, but the ticket is already gone — clear
