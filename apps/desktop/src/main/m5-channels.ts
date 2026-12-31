@@ -12,7 +12,7 @@ import type {
 } from '@ytvdlt/shared';
 import type {
   AccentChoice, ClipboardPort, CommandTemplateStore, IConfigStore,
-  MotionMode, TaskDetailAction, TaskDetailResult, ThemeMode,
+  MotionMode, TaskAutoRetryState, TaskDetailAction, TaskDetailResult, ThemeMode,
 } from '@ytvdlt/core';
 import type { ThumbnailCacheStatus, ThumbnailPruneReport, ThumbnailCoverPurgeReport } from './thumbnail-cache.js';
 import type { LocalFileStatusPort } from './local-file-status.js';
@@ -61,6 +61,8 @@ export interface TaskListPort {
   get(taskId: string): TaskRecord | undefined;
   /** D-164 (optional): parked in the FIFO waiting for a slot. */
   isPending?(taskId: string): boolean;
+  /** D-381 (optional): runtime-only auto-retry view for the production DTOs. */
+  autoRetryOf?(taskId: string): TaskAutoRetryState | undefined;
 }
 
 export interface TaskDetailPort {

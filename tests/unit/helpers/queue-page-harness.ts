@@ -329,6 +329,8 @@ export function dto(overrides: Record<string, unknown> = {}): Record<string, unk
     ...(task['streamEtaSec'] === undefined ? {} : { streamEtaSec: task['streamEtaSec'] }),
     // D-359: the pending audio-stream flag travels only when true.
     ...(task['awaitsAudioStream'] === true ? { awaitsAudioStream: true } : {}),
+    // D-381: runtime auto-retry view travels only when set.
+    ...(task['autoRetry'] === undefined ? {} : { autoRetry: task['autoRetry'] }),
   };
 }
 

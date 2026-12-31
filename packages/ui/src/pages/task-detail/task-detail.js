@@ -123,6 +123,17 @@
     doc.getElementById('detail-artifacts').textContent = (model.artifacts || []).join('\n') || '—';
     doc.getElementById('detail-url').textContent = model.url;
     doc.getElementById('ytvdlt-task-detail').setAttribute('data-state', String(model.state).toLowerCase());
+    var retryLabel = doc.getElementById('detail-auto-retry-label');
+    var retryValue = doc.getElementById('detail-auto-retry');
+    var retryText = autoRetryText(model);
+    if (retryValue !== null) {
+      retryValue.textContent = retryText || '';
+      retryValue.setAttribute('hidden', retryText === null ? 'true' : 'false');
+      if (retryText === null) retryValue.removeAttribute('data-auto-retry');
+      else retryValue.setAttribute('data-auto-retry', model.autoRetry.phase);
+      if (retryLabel !== null) retryLabel.setAttribute('hidden', retryText === null ? 'true' : 'false');
+    }
+    scheduleAutoRetryRefresh(model);
     ACTIONS.forEach(function (action) {
       var node = doc.querySelector('[data-action="' + action + '"]');
       if (node === null) return;
@@ -136,6 +147,7 @@
     var actionsBox = doc.getElementById('detail-actions');
     var emptyBox = doc.getElementById('detail-empty');
     if (show) {
+      if (autoRetryTimer !== null) { global.clearTimeout(autoRetryTimer); autoRetryTimer = null; }
       if (rootNode) rootNode.setAttribute('data-state', 'empty');
       if (body) body.setAttribute('hidden', 'true');
       if (actionsBox) actionsBox.setAttribute('hidden', 'true');
@@ -240,8 +252,47 @@
    * the file:// screenshot baselines keep their exact DOM (same technique as
    * installBackLink, D-80).
    */
-  function tt(key) {
-    return global.YTVDLT && global.YTVDLT.i18n ? global.YTVDLT.i18n.t(key) : key;
+  function tt(key, params) {
+    return global.YTVDLT && global.YTVDLT.i18n ? global.YTVDLT.i18n.t(key, params) : key;
+  }
+
+  /** D-381: auto-retry copy — same keys as the queue card; null = paint nothing. */
+  function autoRetryText(model) {
+    var info = model && model.autoRetry;
+    if (!info) return null;
+    if (info.phase === 'requeueing') return tt('queue.autoRetry.requeueing');
+    if (info.phase === 'exhausted') return tt('queue.autoRetry.exhausted');
+    if (info.phase !== 'waiting') return null;
+    return tt('queue.autoRetry.waiting', {
+      attempt: info.attempt, max: info.maxAttempts,
+      seconds: Math.max(0, Math.ceil((info.remainingMs || 0) / 1000))
+    });
+  }
+
+  /** D-381: live-only row — the file:// fixture baseline keeps its exact nodes. */
+  function installAutoRetryRow() {
+    if (doc.getElementById('detail-auto-retry') !== null) return;
+    var host = doc.getElementById('detail-body');
+    if (host === null || typeof host.appendChild !== 'function') return;
+    var label = doc.createElement('dt');
+    label.id = 'detail-auto-retry-label';
+    label.textContent = tt('detail.autoRetry.label');
+    var value = doc.createElement('dd');
+    value.id = 'detail-auto-retry';
+    value.setAttribute('hidden', 'true');
+    host.appendChild(label);
+    host.appendChild(value);
+  }
+
+  var autoRetryTimer = null;
+  function scheduleAutoRetryRefresh(model) {
+    if (autoRetryTimer !== null) { global.clearTimeout(autoRetryTimer); autoRetryTimer = null; }
+    if (!live || !model || !model.autoRetry || model.autoRetry.phase !== 'waiting') return;
+    var wait = typeof model.autoRetry.remainingMs === 'number' ? model.autoRetry.remainingMs : 1000;
+    autoRetryTimer = global.setTimeout(function () {
+      autoRetryTimer = null;
+      load(current.model.id);
+    }, Math.max(250, Math.min(1000, wait + 50)));
   }
 
   function setModalHidden(node, hidden) {
@@ -330,6 +381,7 @@
       if (node !== null) node.setAttribute('aria-disabled', 'true');
     });
   }
+  if (live) installAutoRetryRow();
   if (live) blankFixture();
 
   // D-251: live 模式把静态 `{}` 调试框（file:// 截图基线占位）收起来——平时不再

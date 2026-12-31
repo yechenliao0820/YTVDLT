@@ -268,6 +268,65 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 > 稳定错误（不回显凭据）；无凭据 SOCKS 与 HTTP(S) 带凭据行为不变，yt-dlp 下载
 > 链路不受影响。
 
+### 3.2 智能失败自动重试（Smart Automatic Retry，D-381）
+
+**策略纯函数**：`core/src/task-queue/auto-retry.ts`（唯一规则表，勿在别处再写一份）。
+- 允许自动重试 = `error.retryable === true` **且** 错误码在审核白名单
+  `AUTO_RETRY_ALLOWLIST`：`NETWORK_TIMEOUT` / `DNS_FAILURE` / `HTTP_429` /
+  `SITE_UNAVAILABLE` / `EJS_FAILED`。`UNKNOWN`、`ARTIFACT_INCOMPLETE` 以及所有
+  认证 / 会员 / 403 / 磁盘 / 权限 / 运行时缺失 / 非法链接码**永不自动重试**，
+  即使生产者误标 `retryable: true`（码不在白名单即拒）。
+- 每任务：初次 1 次 + 最多 3 次自动重试 = 最多 4 次执行。确定性延迟（无抖动）：
+  普通 `3000 / 9000 / 27000 ms`；`HTTP_429` 为 `15000 / 45000 / 120000 ms`。
+  次数用尽保持真实 `Error` 与最后错误，手动重试入口保留。
+- 计时器接缝 `AutoRetryScheduler`（`TaskQueueDeps.autoRetryScheduler` 可注入；
+  缺省 `createDefaultAutoRetryScheduler()` 用系统 `setTimeout` 并 `unref()`，
+  不阻止 Electron 退出）。测试用手动 scheduler + 手动 clock，禁止 sleep。
+
+**运行时状态全部在 `TaskQueue` 内存里**：`autoRetryPlans`（每 taskId 至多一个，
+含 identity 对象与 `phase: waiting|requeueing`）、`autoRetryUsed`（已消耗次数）、
+`autoRetryRuns`（正在执行的自动重试，供成功/终败日志）。**不加任何 `TaskRecord`
+字段**，也不进 `snapshot-projection.ts`：`tasks.json` 不可能带定时器/倒计时，
+`restore()` 不读也不 arm（D-209 启动不自动下载），重启后是可由用户手动重试的
+普通 `Error`。
+
+**接线点（都在 `task-queue.ts`，类是唯一 owner）**：
+- `run()` 的 `finally`：`handles`/`running` 释放、租约释放、快照写完**之后**调用
+  `settleAutoRetryAfterRun(record)`，再 `pump()`；`runSafely` 的 catch 在错误落定
+  后再调一次（`scheduleAutoRetry` 见 `waiting` 计划直接返回，不会重复计时）。
+  **等待期间不占并发槽**，其它任务照常由 `pump()` 启动。
+- 到期回调 `onAutoRetryDue(plan)`：先验 `plans.get(id) === plan && phase==='waiting'`
+  （迟到的旧回调直接丢弃），再验记录存在、`state==='Error'`、`error.code === plan.errorCode`、
+  不在 `running`/`pending`；任一项不符只清掉这一个 plan。
+- `requeueAutoRetry(plan)` 调 `restartTask(id, 'auto')` —— 与手动 `restart()`
+  **同一份**转移 + D-107/D-115/D-345 字段重置（错误/进度/阶段/streams/字幕清空，
+  保留 `mediaInfo` 复用与 request/`.part` 目录/auth 绑定），持久化成功后才
+  `pending.push` 进 FIFO 尾部（不抢在已排队任务前）；快照写失败回滚为原 `Error`
+  并记 `auto-retry.requeue.failed`，**绝不记成功日志**。
+- 手动 `restart()`（`restartTask(..., 'manual')`）：入口先 `clearAutoRetryState`
+  （取消计时器 + 清零 `autoRetryUsed`，开始全新的手动重试周期）；`enqueue()`
+  与 `remove()` 同样清理；`Completed` 清计数/计划。计数器在**排程时**消耗，
+  故重启/崩溃不会重置预算循环；手动重试才会重置预算。
+- 日志走既有 `ports.logSink.appendJsonl`：`auto-retry.scheduled` / `succeeded`
+  （INFO）、`exhausted` / `stopped` / `requeue.failed`（WARNING）。payload 仅
+  `taskId/errorCode/attempt/maxAttempts/delayMs`（+终败 `finalErrorCode`/`reason`），
+  绝不写 URL、Cookie、租约路径或 argv。
+
+**DTO 与 UI（最小运行时扩展）**：`TaskQueue.autoRetryOf(taskId)` 返回
+`{phase:'waiting'|'requeueing'|'exhausted', attempt, maxAttempts, remainingMs?}`
+（仅内存，`remainingMs` 由 `ports.clock.nowEpochMs()` 现算），经 `m5-host.ts` 的
+queue wrapper → `m5-task-handlers.ts` → `m5-contracts.ts::toTaskListItem/toTaskDetail`
+的可选 `autoRetry` 字段下发（无计划时键缺席，旧 DTO 形状不变）。
+`queue-model.js::toTask` 清洗为 `task.autoRetry`；`queue-card.js` 在 meta 行渲染
+`.card-auto-retry[data-auto-retry]`（不隐藏错误徽标/错误码/失败简报，不伪装下载中）；
+`queue.js::paintKey` 已含 phase/attempt/max/剩余秒，倒计时变化触发整卡重绘（保持
+行数不超预算）；任务详情页在 live 模式动态注入 `#detail-auto-retry-label` /
+`#detail-auto-retry` 行并按 1 秒轮询刷新，静态 fixture 基线 DOM 不变。
+i18n 键：`queue.autoRetry.waiting`（`{attempt}/{max}/{seconds}`）、
+`queue.autoRetry.requeueing`、`queue.autoRetry.exhausted`、`detail.autoRetry.label`
+（zh/en 同键同占位符）。**新增可自动重试错误码必须先改白名单 + 决策记录 + 测试**；
+不要改动 D-107/D-115 重置语义，也不要让自动重试绕过 `restartTask` 另写一份重置。
+
 ---
 
 ## 4. 常见问题：先排查这几处（分诊表）
@@ -714,6 +773,8 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 89. **渲染层的拒绝码映射必须按「谁的错误」分流**（D-373）：`format-picker.js::onEnqueueResult` 旧逻辑是「`enqueued !== true` 且已有确认 ⇒ 一律判成格式过期」——站点预检拒绝（`SITE_UNSUPPORTED`）、预检取消、IPC 传输错误都会把真实的拒绝原因盖成「格式预览已过期」，还把**并未消费的票据**当成作废清掉。现在只有 `format-picker-dom.js::TICKET_DEAD` 列出的格式票据/格式业务拒绝码才清确认并返回提示；其他拒绝返回 `null`，把话语权交回 `enqueueFailureText()` 显示真实原因，确认保留可重试。另：格式/字幕票据与「表单」三者的消费顺序是 `站点预检 → 格式票据 → 字幕票据`，任何**与票据无关的拒绝**（如音频派生选择 + 字幕内嵌）必须在消费前判掉，否则会白烧一张一次性票据。**新增拒绝码要同时回答两个问题：它是否证明格式票据已死？该由哪个 picker 说这句话？**（D-378 补全：格式票与字幕票**共用 `PREVIEW_*` 码**，只看 code 分不清是谁的票——`DOWNLOAD_START` 的票据级拒绝现在带 `ticket`（`format` / `subtitle` / `enqueue`）与 `spent`（本请求已消费的票据列表）；两个 picker 都只处理自己票据的拒绝，自身票据已消费的非本票拒绝只静默清掉过期确认、返回 `null` 让页面显示真实原因，未消费的票保持确认不动；字幕组件与格式组件同一套规则。）
 
 90. **跨 `await` 的共享状态写必须串行，跨 config 域的一次保存必须一次原子写**（D-380）：`AuthLoginService` 的 `complete()` 跨 `readCookies` / HTTP probe / `saveLoginProfile` 三个异步步骤，只靠入口检查 `active` 挡不住 `cancel()` 在中间清分区并报「已取消」——随后 `complete()` 仍把已放弃会话的 Cookie 写进 Vault。所有触碰 `active` / 登录分区的操作（`start` / `complete` / `cancel` / `logout` / `deleteAccount`）必须走同一条永不 reject 的 Promise 串行队列；`ConfigStore` 的 `setDomain()` 只保证单域 persist-first，一次 IPC 保存同时写 `network` 与 `general` 时两次调用会在第二次写盘失败后留下半应用状态，必须用 `setDomains()` 一次 `persist` 落两域；`TaskQueue` 写失败回滚内存后必须再对账一次磁盘（写队列里可能还有已定格旧投影的写入），但**不要**把投影挪到写执行时——那会破坏 D-163「快照内容定格在触发写的状态」的契约。判断同类问题：找「入口检查 → 多个 await → 落盘/写凭据」或「一次用户操作 → 多次 `setDomain`」的形状，别只看单步是否原子。
+
+91. **自动重试是运行时计划，不是任务状态，更不是第二个任务队列**（D-381）：不要新增 `Retrying` / `WaitingRetry` 状态（保持 7 态 13 边），也不要把计划写进 `TaskRecord` / `tasks.json`（重启会复活定时器，违反 D-209），也不要另写一份「重置字段后重新入队」——必须复用 `restartTask`（内部统一走 `restart()` 的转移与 D-107/D-115/D-345 重置、保留 mediaInfo/request/auth 绑定）。定时器回调必须以 plan 对象 identity + 记录状态 + 错误码三重校验后才动作，否则迟到的旧回调会启动已删除/已被手动重试/已被重新排程的任务；计划只在 `running` 槽位释放后的 `run()` finally 里 arm，绝不能在 `sleep()` 里占槽。计数在排程时消耗，只有手动重试/成功/删除/重新入队才清零。
 
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 

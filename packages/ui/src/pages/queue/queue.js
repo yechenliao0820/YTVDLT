@@ -297,7 +297,7 @@
         // D-359: one observed video stream + pending audio also draws a
         // second (placeholder) row, so the flag is part of the shape key.
         task.streams ? task.streams.length : 0,
-        task.awaitsAudioStream === true ? 1 : 0
+        task.awaitsAudioStream === true ? 1 : 0, task.autoRetry ? [task.autoRetry.phase, task.autoRetry.attempt, task.autoRetry.maxAttempts, Math.ceil((task.autoRetry.remainingMs || 0) / 1000)].join(':') : ''
       ].join(',');
     }).join('~');
     return [model.tab, model.query, model.sort, list.length, rows].join('#');

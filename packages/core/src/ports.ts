@@ -7,6 +7,7 @@ import type {
   FileSystemPort, HashPort, ProcessPort, ClockPort, EnvPort, LogSinkPort,
   SpawnOptions, SpawnResult,
 } from '@ytvdlt/shared';
+import type { TaskAutoRetryState } from './task-queue/auto-retry.js';
 
 export type {
   CorePorts, AppError, ErrorContext, RuntimeCheckReport, RuntimeManifest,
@@ -265,4 +266,9 @@ export interface ITaskQueue {
    * production queue always implements it.
    */
   isPending?(taskId: string): boolean;
+  /**
+   * D-381 (append-only, optional): runtime-only auto-retry view (waiting /
+   * re-queueing / exhausted). Never persisted; absent on legacy test doubles.
+   */
+  autoRetryOf?(taskId: string): TaskAutoRetryState | undefined;
 }

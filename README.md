@@ -206,6 +206,17 @@ filesystem. `scripts/check-layering.mjs` enforces the boundary.
   `--exec`, `--config-locations`, `--cookies-from-browser` and friends are
   rejected rather than trusted. Editing an existing template is not exposed
   yet; the store already supports it. (D-139)
+- **Smart automatic retry.** Recoverable transient failures (`NETWORK_TIMEOUT` /
+  `DNS_FAILURE` / `HTTP_429` / `SITE_UNAVAILABLE` / `EJS_FAILED`, and only when the
+  error itself is marked retryable) wait and re-enter the queue automatically:
+  3 / 9 / 27 s for ordinary failures, 15 / 45 / 120 s for `HTTP_429`, up to three
+  automatic retries per task. Waiting releases the concurrency slot and a due retry
+  joins the FIFO tail. Auth failures, 403, membership, disk full, permission,
+  missing runtime, `UNKNOWN` and `ARTIFACT_INCOMPLETE` are never auto-retried. Cards
+  and the detail page show "Auto-retry 1/3 · in 3s" / "Re-queuing" / "Auto-retries
+  exhausted — retry manually" while keeping the real error and manual retry; manual
+  retry or removal cancels a pending wait immediately, and a restart never resumes
+  an unstarted retry. (D-381)
 - Cancel, retry, open file, open folder, multi-select, sort, bulk delete and
   clear history.
 
@@ -490,8 +501,8 @@ state of the repository (per-release numbers live in
 | Gate | Result |
 |---|---|
 | `pnpm typecheck` | 5/5 workspace packages successful (per-package `tsc --noEmit`) |
-| Unit / contract / integration tests | **4,217 passed, 6 skipped (capability-gated), 0 failed across 245 files** (unit / contract: 232 files, 4,174 passed; integration: 13 files, 43 passed) |
-| Coverage | statements 93.32% / branches 86.83% / functions 94.26% / lines 93.32% (floor 70, not raised; the zero-dependency UI itself is covered too) |
+| Unit / contract / integration tests | **4,316 passed, 6 skipped (capability-gated), 0 failed across 248 files** (unit / contract: 235 files, 4,273 passed; integration: 13 files, 43 passed) |
+| Coverage | statements 93.35% / branches 86.83% / functions 94.28% / lines 93.35% (floor 70, not raised; the zero-dependency UI itself is covered too) |
 | Screenshot E2E | 31/31 cases + 5/5 deliberate negative checks; screenshot baselines untouched by the recent audit-repair rounds |
 | `check-layering` / `frozen-gate` / `request.ts` freeze | 0 violations / passed / byte-identical |
 | CI | GitHub Actions (`ci.yml`, `windows-latest`) runs typecheck, the full suite with coverage, layering and the frozen-file gate on every push to `main` and every PR; branch protection requires it to pass before merge, and all actions are pinned to commit SHAs |
