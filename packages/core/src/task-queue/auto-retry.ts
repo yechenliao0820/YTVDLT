@@ -71,18 +71,12 @@ export type AutoRetryDecision =
   | { readonly allowed: false; readonly reason: AutoRetryRefusal };
 
 /**
- * The single eligibility rule: BOTH `error.retryable === true` AND the code on
- * the reviewed allowlist. A code on the list with `retryable: false` is refused
- * too — the flag is an independent veto, never bypassed by the table.
+ * Delay for the N-th auto retry (1-based); `null` outside 1..max.
+ *
+ * The single eligibility rule lives in `decideAutoRetry()` below: BOTH
+ * `error.retryable === true` AND the code on the reviewed allowlist. The flag
+ * is an independent veto, never bypassed by the table.
  */
-export function isAutoRetryEligible(error: AppError | null | undefined): error is AppError {
-  return error !== null
-    && error !== undefined
-    && error.retryable === true
-    && AUTO_RETRY_ALLOWLIST.includes(error.code);
-}
-
-/** Delay for the N-th auto retry (1-based); `null` outside 1..max. */
 export function autoRetryDelayMs(code: ErrorCode, attempt: number): number | null {
   if (!Number.isInteger(attempt) || attempt < 1 || attempt > AUTO_RETRY_MAX_ATTEMPTS) return null;
   const table = code === 'HTTP_429' ? AUTO_RETRY_429_DELAYS_MS : AUTO_RETRY_DELAYS_MS;

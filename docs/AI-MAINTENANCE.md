@@ -285,10 +285,14 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 
 **运行时状态全部在 `TaskQueue` 内存里**：`autoRetryPlans`（每 taskId 至多一个，
 含 identity 对象与 `phase: waiting|requeueing`）、`autoRetryUsed`（已消耗次数）、
-`autoRetryRuns`（正在执行的自动重试，供成功/终败日志）。**不加任何 `TaskRecord`
-字段**，也不进 `snapshot-projection.ts`：`tasks.json` 不可能带定时器/倒计时，
-`restore()` 不读也不 arm（D-209 启动不自动下载），重启后是可由用户手动重试的
-普通 `Error`。
+`autoRetryRuns`（正在执行的自动重试，供成功/终败日志）、`autoRetryExhausted`
+（D-382：仅当 `decideAutoRetry` 判 `exhausted` 时加入，`stopped`/新计划/手动重试/
+成功/取消/`enqueue`/`remove`/`dispose` 时删除——`autoRetryOf` 的 exhausted 视图只认
+这个集合，不能再用 `used >= 3` 推，否则第 4 次失败为 403 等非白名单码时会误显示
+「次数已用尽」）。**不加任何 `TaskRecord` 字段**，也不进 `snapshot-projection.ts`：
+`tasks.json` 不可能带定时器/倒计时，`restore()` 不读也不 arm（D-209 启动不自动下载），
+重启后是可由用户手动重试的普通 `Error`。`TaskQueue.disposeAutoRetry()`（D-382）取消
+全部 plan 计时器并清空上述四个容器（幂等、不抛错）。
 
 **接线点（都在 `task-queue.ts`，类是唯一 owner）**：
 - `run()` 的 `finally`：`handles`/`running` 释放、租约释放、快照写完**之后**调用
@@ -304,9 +308,29 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
   `pending.push` 进 FIFO 尾部（不抢在已排队任务前）；快照写失败回滚为原 `Error`
   并记 `auto-retry.requeue.failed`，**绝不记成功日志**。
 - 手动 `restart()`（`restartTask(..., 'manual')`）：入口先 `clearAutoRetryState`
-  （取消计时器 + 清零 `autoRetryUsed`，开始全新的手动重试周期）；`enqueue()`
-  与 `remove()` 同样清理；`Completed` 清计数/计划。计数器在**排程时**消耗，
+  （取消计时器 + 清零 `autoRetryUsed/autoRetryExhausted`，开始全新的手动重试周期）；
+  `enqueue()` 与 `remove()` 同样清理；`Completed` 与 `Canceled` 都清计数/计划/耗尽标记
+  （D-382 P4-1：取消不是失败，不能把已消耗计数漏进下一轮）。计数器在**排程时**消耗，
   故重启/崩溃不会重置预算循环；手动重试才会重置预算。
+- **退出清理（D-382 P1-1，必须保持顺序）**：`startup/shutdown.ts` 的 quit gate 在
+  `cancelRunningTasksForShutdown(queue)` **之前**先调 `queue.disposeAutoRetry()` 与
+  `queue.pauseIntake()`。否则等待重试的 `Error` 任务（不在 `activeTaskIds`/`isPending`
+  取消名单）若计划在清窗窗口（cancel 5 s + purge 3 s）内到期，会 requeue → `pump()`
+  拉起新的 yt-dlp 子进程而 quit 已不再等它（D-247 同类孤儿）。新增任何退出步骤都
+  不得把这两行挪到 cancel 之后或删掉。
+- **生命周期事件（D-382 P3-1）**：`TaskEvent` 追加
+  `{type:'auto-retry', taskId, phase:'waiting'|'requeueing'|'exhausted'|'stopped', errorCode?}`
+  （纯运行时，不落盘）。`scheduleAutoRetry` 装填/判尽/停止分别发 `waiting`/`exhausted`/
+  `stopped`（普通无资格首次失败也发 `stopped`；`requeueAutoRetry` 快照写失败在 plan
+  清除**之后**补发 `stopped`），`onAutoRetryDue` 发 `requeueing`。监听方
+  `power-off-service.ts`：`queueIdle()` 把 `autoRetryOf` 的 `waiting`/`requeueing`
+  视为未完成；`pendingErrorDecisions` 把「`state-changed → Error` 已发、决策事件未到」
+  的窗口也算忙；对具备 `autoRetryOf` 的队列不在 Error 上立即记失败，等 `exhausted`/
+  `stopped` 才 `failures += 1`（`Canceled` 仍立即记）。**产品口径**：等待重试期间
+  视为「队列未完成」→ 已 arm 的关机既不取消也不开火；重试成功→倒计时；耗尽/停止→
+  失败取消（`reason: 'failed'`）。旧的无 `autoRetryOf` 测试替身走原即时逻辑。
+  修改自动重试判定时，确保每条 Error 收尾路径**恰好**发一个终态事件（`waiting` 或
+  `exhausted` 或 `stopped`），否则关机的 pending 计数会失衡。
 - 日志走既有 `ports.logSink.appendJsonl`：`auto-retry.scheduled` / `succeeded`
   （INFO）、`exhausted` / `stopped` / `requeue.failed`（WARNING）。payload 仅
   `taskId/errorCode/attempt/maxAttempts/delayMs`（+终败 `finalErrorCode`/`reason`），
@@ -318,9 +342,15 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 queue wrapper → `m5-task-handlers.ts` → `m5-contracts.ts::toTaskListItem/toTaskDetail`
 的可选 `autoRetry` 字段下发（无计划时键缺席，旧 DTO 形状不变）。
 `queue-model.js::toTask` 清洗为 `task.autoRetry`；`queue-card.js` 在 meta 行渲染
-`.card-auto-retry[data-auto-retry]`（不隐藏错误徽标/错误码/失败简报，不伪装下载中）；
-`queue.js::paintKey` 已含 phase/attempt/max/剩余秒，倒计时变化触发整卡重绘（保持
-行数不超预算）；任务详情页在 live 模式动态注入 `#detail-auto-retry-label` /
+`.card-auto-retry[data-auto-retry]`（不隐藏错误徽标/错误码/失败简报，不伪装下载中）。
+**倒计时必须就地 patch（D-382 P3-2，D-96/D-112 防闪烁）**：文案唯一来源是
+`queue-format.js::autoRetryText(task)`（经 `queue.js` 委托与卡片 ctx 下发，勿在
+`queue-card.js`/`queue.js` 再写第二份）；`queue.js::paintKey` **只含**
+`phase/attempt/maxAttempts`（形状键，变了才整卡重绘）；`progressKey` 才含 waiting
+的 `Math.ceil(remainingMs/1000)`；`patchProgress` 先调 `patchAutoRetry(node, task)`
+更新既有 `.card-auto-retry` 文本，再走原进度 patch。**不要把秒数写回 `paintKey`**，
+否则等待期每 1.2 s 清空重建 `#queue-cards`（封面闪烁、丢滚动/焦点）。
+任务详情页在 live 模式动态注入 `#detail-auto-retry-label` /
 `#detail-auto-retry` 行并按 1 秒轮询刷新，静态 fixture 基线 DOM 不变。
 i18n 键：`queue.autoRetry.waiting`（`{attempt}/{max}/{seconds}`）、
 `queue.autoRetry.requeueing`、`queue.autoRetry.exhausted`、`detail.autoRetry.label`
@@ -774,7 +804,7 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 90. **跨 `await` 的共享状态写必须串行，跨 config 域的一次保存必须一次原子写**（D-380）：`AuthLoginService` 的 `complete()` 跨 `readCookies` / HTTP probe / `saveLoginProfile` 三个异步步骤，只靠入口检查 `active` 挡不住 `cancel()` 在中间清分区并报「已取消」——随后 `complete()` 仍把已放弃会话的 Cookie 写进 Vault。所有触碰 `active` / 登录分区的操作（`start` / `complete` / `cancel` / `logout` / `deleteAccount`）必须走同一条永不 reject 的 Promise 串行队列；`ConfigStore` 的 `setDomain()` 只保证单域 persist-first，一次 IPC 保存同时写 `network` 与 `general` 时两次调用会在第二次写盘失败后留下半应用状态，必须用 `setDomains()` 一次 `persist` 落两域；`TaskQueue` 写失败回滚内存后必须再对账一次磁盘（写队列里可能还有已定格旧投影的写入），但**不要**把投影挪到写执行时——那会破坏 D-163「快照内容定格在触发写的状态」的契约。判断同类问题：找「入口检查 → 多个 await → 落盘/写凭据」或「一次用户操作 → 多次 `setDomain`」的形状，别只看单步是否原子。
 
-91. **自动重试是运行时计划，不是任务状态，更不是第二个任务队列**（D-381）：不要新增 `Retrying` / `WaitingRetry` 状态（保持 7 态 13 边），也不要把计划写进 `TaskRecord` / `tasks.json`（重启会复活定时器，违反 D-209），也不要另写一份「重置字段后重新入队」——必须复用 `restartTask`（内部统一走 `restart()` 的转移与 D-107/D-115/D-345 重置、保留 mediaInfo/request/auth 绑定）。定时器回调必须以 plan 对象 identity + 记录状态 + 错误码三重校验后才动作，否则迟到的旧回调会启动已删除/已被手动重试/已被重新排程的任务；计划只在 `running` 槽位释放后的 `run()` finally 里 arm，绝不能在 `sleep()` 里占槽。计数在排程时消耗，只有手动重试/成功/删除/重新入队才清零。
+91. **自动重试是运行时计划，不是任务状态，更不是第二个任务队列**（D-381，D-382 补齐生命周期）：不要新增 `Retrying` / `WaitingRetry` 状态（保持 7 态 13 边），也不要把计划写进 `TaskRecord` / `tasks.json`（重启会复活定时器，违反 D-209），也不要另写一份「重置字段后重新入队」——必须复用 `restartTask`（内部统一走 `restart()` 的转移与 D-107/D-115/D-345 重置、保留 mediaInfo/request/auth 绑定）。定时器回调必须以 plan 对象 identity + 记录状态 + 错误码三重校验后才动作，否则迟到的旧回调会启动已删除/已被手动重试/已被重新排程的任务；计划只在 `running` 槽位释放后的 `run()` finally 里 arm，绝不能在 `sleep()` 里占槽。计数在排程时消耗，只有手动重试/成功/取消/删除/重新入队才清零。**三个容易漏的边（D-382 审计教训）**：① 退出清理必须先 `disposeAutoRetry()` + `pauseIntake()` 再 `cancelRunningTasksForShutdown()`，否则等待重试的 Error 任务若在退出窗口内到期会拉起新的 yt-dlp 孤儿；② 自动重试决策是 run 收尾的异步结果，监听方（如自动关机）不能把 `state-changed → Error` 当最终失败，必须等 `auto-retry` 生命周期事件，并把 waiting/requeueing 当「队列未完成」；③ 倒计时秒数属于 `progressKey` 的原地 patch，不属于 `paintKey` 的整表重绘键。
 
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 

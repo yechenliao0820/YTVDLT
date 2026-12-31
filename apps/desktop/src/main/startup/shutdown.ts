@@ -179,6 +179,12 @@ export function installShutdownPipeline(deps: {
     try {
       const queue = refs.hostRef?.m4.task.queue ?? null;
       if (queue !== null) {
+        // D-382 (audit P1-1): disarm pending automatic retries and stop intake
+        // FIRST. A retry plan expiring inside the cancel/purge window would
+        // otherwise re-queue its Error task and spawn a fresh yt-dlp child the
+        // quit path no longer waits for (orphan process, same class as D-247).
+        queue.disposeAutoRetry();
+        queue.pauseIntake();
         const report = await cancelRunningTasksForShutdown(queue);
         // D-255: per-task cancel evidence. `persist-failed` (D-242: the record
         // was put back and is still on disk — it revives after a restart),

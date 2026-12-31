@@ -25,7 +25,7 @@
     }
   },
   "budgets": {
-    "packages/ui/src/pages/queue/queue.js": 1368,
+    "packages/ui/src/pages/queue/queue.js": 1384,
     "packages/ui/src/pages/queue/queue-card.js": 406,
     "packages/ui/src/pages/queue/queue-star-prompt.js": 221,
     "packages/ui/src/pages/queue/queue-task-actions.js": 347,
@@ -35,7 +35,7 @@
     "apps/desktop/src/main/electron-entry.ts": 262,
     "apps/desktop/src/main/startup/environment.ts": 102,
     "apps/desktop/src/main/startup/host.ts": 833,
-    "apps/desktop/src/main/startup/shutdown.ts": 239,
+    "apps/desktop/src/main/startup/shutdown.ts": 245,
     "apps/desktop/src/main/m4-host.ts": 285,
     "apps/desktop/src/main/m4-defaults.ts": 203,
     "apps/desktop/src/main/m4-format.ts": 82,
@@ -195,7 +195,7 @@
     "packages/core/src/task-queue/snapshot-media.ts": 85,
     "packages/core/src/request-builder/build-request.ts": 82,
     "packages/engine-ytdlp/src/http-update-source.ts": 82,
-    "packages/shared/src/task.ts": 130,
+    "packages/shared/src/task.ts": 147,
     "packages/ui/src/dialogs/subtitle-selector.html": 79,
     "packages/shared/src/errors.ts": 98,
     "packages/ui/src/dialogs/playlist-selector.html": 77,

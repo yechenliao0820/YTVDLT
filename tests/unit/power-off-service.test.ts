@@ -420,3 +420,133 @@ describe('D-350 · 关机所有权以 exit code 为准，不以 spawn 成功为�
     expect(aborts(spawns)).toBe(1);
   });
 });
+
+describe('D-382 · power-off × auto-retry lifecycle', () => {
+  type AutoPhase = 'waiting' | 'requeueing' | 'exhausted' | 'stopped';
+
+  /** Queue double WITH the D-382 runtime auto-retry surface. */
+  function bootAuto(initial: readonly { id: string; state: string }[]) {
+    const records: FakeRecord[] = initial.map((entry) => ({ ...entry }));
+    const autoRetries = new Map<string, { phase: string }>();
+    const listeners = new Set<(event: TaskEvent) => void>();
+    const queue = {
+      records,
+      list: (): readonly FakeRecord[] => records.map((entry) => ({ ...entry })),
+      isPending: (): boolean => false,
+      autoRetryOf: (taskId: string): { phase: string } | undefined => autoRetries.get(taskId),
+      onEvent(listener: (event: TaskEvent) => void): () => void {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      emit(event: TaskEvent): void {
+        for (const listener of [...listeners]) listener(event);
+      },
+      move(taskId: string, from: string, to: string): void {
+        const record = records.find((entry) => entry.id === taskId);
+        if (record !== undefined) record.state = to;
+        queue.emit({ type: 'state-changed', taskId, from: from as never, to: to as never });
+      },
+      auto(taskId: string, phase: AutoPhase): void {
+        if (phase === 'waiting' || phase === 'requeueing') autoRetries.set(taskId, { phase });
+        else autoRetries.delete(taskId);
+        queue.emit({ type: 'auto-retry', taskId, phase });
+      },
+      clearAuto(taskId: string): void { autoRetries.delete(taskId); },
+    };
+    const clock = makeClock();
+    const spawner = makeSpawn();
+    const service = createPowerOffService({
+      supported: true,
+      queue: queue as unknown as PowerOffQueue,
+      spawn: spawner.spawn,
+      now: clock.now,
+      schedule: clock.schedule,
+    });
+    return { queue, clock, spawns: spawner.calls, service };
+  }
+
+  it('可重试失败等待期间不取消已 arm 的关机，重试成功后才进入倒计时', () => {
+    const { service, queue, spawns } = bootAuto([{ id: 't1', state: 'Running' }]);
+    service.arm();
+    queue.move('t1', 'Running', 'Error');
+    // The decision has not arrived yet: no premature countdown, no failure.
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ armed: true, phase: 'idle', failedTasks: 0 });
+
+    queue.auto('t1', 'waiting');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ armed: true, phase: 'idle', failedTasks: 0 });
+
+    queue.auto('t1', 'requeueing');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ armed: true, phase: 'idle', failedTasks: 0 });
+
+    queue.clearAuto('t1');
+    queue.move('t1', 'Error', 'ReadyWithInfo');
+    queue.move('t1', 'ReadyWithInfo', 'Running');
+    queue.move('t1', 'Running', 'Completed');
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]?.args[0]).toBe('/s');
+    expect(service.status()).toMatchObject({ phase: 'counting', armed: true, failedTasks: 0 });
+  });
+
+  it('重试次数耗尽 → 计一次失败并取消关机（reason failed）', () => {
+    const { service, queue, spawns } = bootAuto([{ id: 't1', state: 'Running' }]);
+    service.arm();
+    queue.move('t1', 'Running', 'Error');
+    queue.auto('t1', 'waiting');
+    queue.auto('t1', 'requeueing');
+    queue.move('t1', 'Error', 'ReadyWithInfo');
+    queue.move('t1', 'ReadyWithInfo', 'Running');
+    queue.move('t1', 'Running', 'Error');
+    queue.auto('t1', 'exhausted');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({
+      armed: false, phase: 'canceled', reason: 'failed', failedTasks: 1, secondsLeft: 0,
+    });
+  });
+
+  it('重试链以不可重试错误停止（stopped）→ 同样只计一次失败', () => {
+    const { service, queue, spawns } = bootAuto([{ id: 't1', state: 'Running' }]);
+    service.arm();
+    queue.move('t1', 'Running', 'Error');
+    queue.auto('t1', 'waiting');
+    queue.auto('t1', 'requeueing');
+    queue.move('t1', 'Error', 'ReadyWithInfo');
+    queue.move('t1', 'ReadyWithInfo', 'Running');
+    queue.move('t1', 'Running', 'Error');
+    queue.auto('t1', 'stopped');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({
+      armed: false, phase: 'canceled', reason: 'failed', failedTasks: 1,
+    });
+  });
+
+  it('普通首次失败（无自动重试资格）仍按旧规则立即失败', () => {
+    const { service, queue, spawns } = bootAuto([{ id: 't1', state: 'Running' }]);
+    service.arm();
+    queue.move('t1', 'Running', 'Error');
+    queue.auto('t1', 'stopped');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ armed: false, phase: 'canceled', reason: 'failed', failedTasks: 1 });
+  });
+
+  it('pending-error 决策窗口内有另一任务完成：队列仍视为忙，不提前开火', () => {
+    const { service, queue, spawns } = bootAuto([
+      { id: 't1', state: 'Running' }, { id: 't2', state: 'Running' },
+    ]);
+    service.arm();
+    queue.move('t1', 'Running', 'Error'); // decision pending
+    queue.move('t2', 'Running', 'Completed');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ armed: true, phase: 'idle' });
+
+    queue.auto('t1', 'waiting');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ armed: true, phase: 'idle', failedTasks: 0 });
+
+    queue.auto('t1', 'exhausted');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ armed: false, phase: 'canceled', reason: 'failed', failedTasks: 1 });
+  });
+});

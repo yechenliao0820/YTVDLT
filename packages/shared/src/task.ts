@@ -1,5 +1,5 @@
 /** Task state machine + serializable snapshots. Pure types only. */
-import type { AppError } from './errors.js';
+import type { AppError, ErrorCode } from './errors.js';
 import type { MediaInfo } from './media.js';
 import type { DownloadRequest } from './request.js';
 import type { EngineEvent, EngineStage } from './events.js';
@@ -124,7 +124,24 @@ export interface TaskSnapshot {
   tasks: TaskRecord[];
 }
 
-/** TaskQueue outward events: state changes + frozen engine events. */
+/**
+ * D-382: runtime auto-retry lifecycle signal (never persisted, no TaskRecord
+ * field). `waiting` = a timer is armed; `requeueing` = the timer fired and the
+ * task is re-entering the FIFO; `exhausted` = all automatic retries were used
+ * and the last failure is still retryable; `stopped` = the cycle ended for any
+ * other reason (non-retryable error, allowlist miss, snapshot write failure).
+ */
+export type AutoRetryEventPhase = 'waiting' | 'requeueing' | 'exhausted' | 'stopped';
+
+export interface AutoRetryEvent {
+  readonly type: 'auto-retry';
+  readonly taskId: string;
+  readonly phase: AutoRetryEventPhase;
+  readonly errorCode?: ErrorCode;
+}
+
+/** TaskQueue outward events: state changes + auto-retry lifecycle + frozen engine events. */
 export type TaskEvent =
   | { type: 'state-changed'; taskId: string; from: TaskState; to: TaskState }
+  | AutoRetryEvent
   | EngineEvent;

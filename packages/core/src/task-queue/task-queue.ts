@@ -10,10 +10,10 @@
  * write history.
  */
 import type {
-  DownloadEngine, EngineEvent, EngineStage, TaskRecord, TaskEvent, TaskState, AppError,
-  CorePorts, ExpectedArtifactManifest, TaskSnapshot,
-  SubtitleFileLink, DownloadRequest, ErrorCode,
-} from '@ytvdlt/shared';
+    DownloadEngine, EngineEvent, EngineStage, TaskRecord, TaskEvent, TaskState, AppError,
+    CorePorts, ExpectedArtifactManifest, TaskSnapshot,
+    SubtitleFileLink, DownloadRequest, ErrorCode, AutoRetryEventPhase,
+  } from '@ytvdlt/shared';
 import { isForwardStage } from '@ytvdlt/shared';
 import type { ICancelHandle, IArtifactVerifier, IHistoryStore, ITaskQueue, ITaskStore } from '../ports.js';
 import { detectPostprocessed } from '../download-flags.js';
@@ -316,6 +316,12 @@ export class TaskQueue implements ITaskQueue {
   private readonly autoRetryUsed = new Map<string, number>();
   /** The auto-retry attempt currently executing (used for success / final-failure logs). */
   private readonly autoRetryRuns = new Map<string, AutoRetryRunInfo>();
+  /**
+   * D-382: ids whose cycle ended because the retry budget was exhausted (not
+   * because the final error was non-retryable). Drives the UI's
+   * "auto retries exhausted" status without mislabelling a plain stop.
+   */
+  private readonly autoRetryExhausted = new Set<string>();
   private readonly autoRetryScheduler: AutoRetryScheduler;
 
   constructor(deps: TaskQueueDeps) {
@@ -372,8 +378,7 @@ export class TaskQueue implements ITaskQueue {
         return { phase: 'requeueing', attempt: plan.attempt, maxAttempts: plan.maxAttempts };
       }
     }
-    if (record !== undefined && record.state === 'Error'
-      && (this.autoRetryUsed.get(taskId) ?? 0) >= AUTO_RETRY_MAX_ATTEMPTS) {
+    if (record !== undefined && record.state === 'Error' && this.autoRetryExhausted.has(taskId)) {
       return {
         phase: 'exhausted',
         attempt: AUTO_RETRY_MAX_ATTEMPTS,
@@ -381,6 +386,22 @@ export class TaskQueue implements ITaskQueue {
       };
     }
     return undefined;
+  }
+
+  /**
+   * D-382 (audit P1-1): drop every pending automatic retry without starting
+   * anything — called by the quit pipeline BEFORE cancelling active downloads.
+   * Without this a plan expiring inside the (up to 8 s) shutdown window would
+   * re-queue its task and spawn a fresh yt-dlp child after the quit already
+   * stopped waiting for children. Never throws; idempotent.
+   */
+  disposeAutoRetry(): void {
+    for (const plan of [...this.autoRetryPlans.values()]) {
+      this.cancelAutoRetryPlan(plan.taskId);
+    }
+    this.autoRetryUsed.clear();
+    this.autoRetryRuns.clear();
+    this.autoRetryExhausted.clear();
   }
 
   /**
@@ -1213,6 +1234,15 @@ export class TaskQueue implements ITaskQueue {
     this.cancelAutoRetryPlan(taskId);
     this.autoRetryUsed.delete(taskId);
     this.autoRetryRuns.delete(taskId);
+    this.autoRetryExhausted.delete(taskId);
+  }
+
+  /** D-382: persist-free lifecycle signal for listeners (power-off sees waiting/exhausted). */
+  private emitAutoRetry(taskId: string, phase: AutoRetryEventPhase, errorCode?: ErrorCode): void {
+    this.emit({
+      type: 'auto-retry', taskId, phase,
+      ...(errorCode === undefined ? {} : { errorCode }),
+    });
   }
 
   /**
@@ -1229,11 +1259,16 @@ export class TaskQueue implements ITaskQueue {
       // A success ends the cycle: no plan, no counter survives.
       this.cancelAutoRetryPlan(taskId);
       this.autoRetryUsed.delete(taskId);
+      this.autoRetryExhausted.delete(taskId);
       return;
     }
     if (record.state === 'Canceled') {
+      // D-382 (P4-1): a cancelled run is not a failure — its consumed counter
+      // and exhausted marker must not leak into the next cycle.
       this.autoRetryRuns.delete(taskId);
       this.cancelAutoRetryPlan(taskId);
+      this.autoRetryUsed.delete(taskId);
+      this.autoRetryExhausted.delete(taskId);
       return;
     }
     if (record.state !== 'Error') return;
@@ -1258,8 +1293,8 @@ export class TaskQueue implements ITaskQueue {
     const used = this.autoRetryUsed.get(record.id) ?? 0;
     const decision = decideAutoRetry(record.error, used);
     if (!decision.allowed) {
+      const finalErrorCode: ErrorCode = record.error?.code ?? previousRun?.errorCode ?? 'UNKNOWN';
       if (previousRun !== undefined) {
-        const finalErrorCode = record.error?.code ?? previousRun.errorCode;
         if (decision.reason === 'exhausted') {
           this.logAutoRetry('WARNING', 'auto-retry.exhausted', record.id, previousRun, { finalErrorCode });
         } else {
@@ -1268,8 +1303,18 @@ export class TaskQueue implements ITaskQueue {
           });
         }
       }
+      // D-382: the lifecycle event every listener waits for — exhausted keeps
+      // its own marker (P4-2: a plain stop must not pose as exhausted).
+      if (decision.reason === 'exhausted') {
+        this.autoRetryExhausted.add(record.id);
+        this.emitAutoRetry(record.id, 'exhausted', finalErrorCode);
+      } else {
+        this.autoRetryExhausted.delete(record.id);
+        this.emitAutoRetry(record.id, 'stopped', finalErrorCode);
+      }
       return;
     }
+    this.autoRetryExhausted.delete(record.id);
     const now = this.deps.ports.clock.nowEpochMs();
     const plan: AutoRetryTimerPlan = {
       taskId: record.id,
@@ -1288,6 +1333,7 @@ export class TaskQueue implements ITaskQueue {
       this.onAutoRetryDue(plan);
     });
     this.logAutoRetry('INFO', 'auto-retry.scheduled', record.id, decision);
+    this.emitAutoRetry(record.id, 'waiting', decision.errorCode);
   }
 
   /**
@@ -1319,6 +1365,7 @@ export class TaskQueue implements ITaskQueue {
       errorCode: plan.errorCode,
       delayMs: plan.delayMs,
     });
+    this.emitAutoRetry(plan.taskId, 'requeueing', plan.errorCode);
     void this.requeueAutoRetry(plan);
   }
 
@@ -1328,11 +1375,13 @@ export class TaskQueue implements ITaskQueue {
    * request / auth binding) is identical by construction. Enters the FIFO tail.
    */
   private async requeueAutoRetry(plan: AutoRetryTimerPlan): Promise<void> {
+    let requeueFailed = false;
     try {
       await this.restartTask(plan.taskId, 'auto');
     } catch {
       // Snapshot persistence failed: restartTask rolled the record back to its
       // exact Error state. Never report success — log the real failure once.
+      requeueFailed = true;
       const info = this.autoRetryRuns.get(plan.taskId) ?? {
         attempt: plan.attempt, maxAttempts: plan.maxAttempts,
         errorCode: plan.errorCode, delayMs: plan.delayMs,
@@ -1344,6 +1393,9 @@ export class TaskQueue implements ITaskQueue {
     } finally {
       this.cancelAutoRetryPlan(plan.taskId, plan);
     }
+    // D-382: emit AFTER the plan is gone — a `stopped` listener must observe
+    // the final (non-busy) state, not the dying requeueing plan.
+    if (requeueFailed) this.emitAutoRetry(plan.taskId, 'stopped', plan.errorCode);
   }
 
   /** D-381: structured log through the EXISTING logSink — no URL, no credentials. */

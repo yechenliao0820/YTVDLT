@@ -274,18 +274,13 @@
         failure.setAttribute('data-failure-kind', isFailureKind(task.failureKind) ? task.failureKind : 'unknown');
         meta.appendChild(failure);
       }
-      // D-381: runtime auto-retry status (waiting countdown / re-queuing /
-      // exhausted). Never disguised as downloading and never hides the real error.
+      // D-381 / D-382: runtime auto-retry status (waiting countdown / re-queuing
+      // / exhausted). Copy comes from the ONE formatter (ctx.autoRetryText); the
+      // real error stays visible and the task is never shown as downloading.
       var autoRetry = task.autoRetry;
       if (autoRetry) {
-        var retryText = autoRetry.phase === 'requeueing' ? t('queue.autoRetry.requeueing')
-          : autoRetry.phase === 'exhausted' ? t('queue.autoRetry.exhausted')
-            : t('queue.autoRetry.waiting', {
-              attempt: autoRetry.attempt, max: autoRetry.maxAttempts,
-              seconds: Math.max(0, Math.ceil((autoRetry.remainingMs || 0) / 1000))
-            });
         meta.appendChild(doc.createTextNode(' · '));
-        var retryNote = el('span', 'card-auto-retry', retryText);
+        var retryNote = el('span', 'card-auto-retry', ctx.autoRetryText(task));
         retryNote.setAttribute('data-auto-retry', autoRetry.phase);
         retryNote.setAttribute('role', 'status');
         meta.appendChild(retryNote);

@@ -1733,12 +1733,28 @@ describe('D-381 · auto-retry card projection and rendering', () => {
     expect(noteOf('r-nan')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 1, max: 3, seconds: 0 }));
     expect(noteOf('r-neg')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 2, max: 3, seconds: 0 }));
 
-    // A changed remaining second changes paintKey and repaints the countdown.
+    // D-382: a changed remaining second is patched IN PLACE — the card node is
+    // reused (no full rebuild / cover flicker), only the note text changes.
+    setList([wire({
+      id: 'r-empty', state: 'Error',
+      autoRetry: { phase: 'waiting', attempt: 1, maxAttempts: 3, remainingMs: 2500 },
+    })]);
+    await pollOnce();
+    // The fake DOM keeps old children on `textContent = ''`; start from one
+    // clean card so `cardOf` (first match in a real DOM) hits the live node.
+    node('queue-cards').children.length = 0;
+    queue.render();
+    const cardBefore = cardById('r-empty');
+    const noteBefore = noteOf('r-empty');
+    expect(noteBefore?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 1, max: 3, seconds: 3 }));
+
     setList([wire({
       id: 'r-empty', state: 'Error',
       autoRetry: { phase: 'waiting', attempt: 1, maxAttempts: 3, remainingMs: 900 },
     })]);
     await pollOnce();
+    expect(cardById('r-empty')).toBe(cardBefore); // same node — patched, not rebuilt
+    expect(noteOf('r-empty')).toBe(noteBefore);
     expect(noteOf('r-empty')?.textContent).toBe(T('queue.autoRetry.waiting', { attempt: 1, max: 3, seconds: 1 }));
   });
 });
