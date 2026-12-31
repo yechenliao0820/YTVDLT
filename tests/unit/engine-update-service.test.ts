@@ -72,6 +72,8 @@ function setup(options: {
   spawn?: (file: string, argv: readonly string[], opts: any) => Promise<any>;
   /** D-369: replace the default checkLatest answer (e.g. a deferred check). */
   checkLatest?: () => Promise<any>;
+  /** D-378: replace the default persistLatest (e.g. a gated one). */
+  persistLatest?: (version: string) => Promise<void>;
   /** D-369: seed the persisted hint so the panel starts `available`. */
   persistedLatest?: string;
 } = {}): Setup {
@@ -117,10 +119,10 @@ function setup(options: {
       error: null,
     })),
     readPersistedLatest: () => options.persistedLatest ?? '',
-    persistLatest: async (version: string) => {
+    persistLatest: options.persistLatest ?? (async (version: string) => {
       if (control.persistThrows) throw new Error('EACCES: read-only');
       persisted.push(version);
-    },
+    }),
     intakeGate: null,
     ...(options.portable === undefined ? {} : { portable: options.portable }),
     hostPolicy: () => true,
@@ -525,6 +527,43 @@ describe('D-369 · post-swap version probe failure never commits an empty versio
     expect(engineContent(s)).toBe(OLD);
     expect(s.persisted).toEqual([]);
     expect(existsSync(join(s.dataDir, 'runtime-state.json'))).toBe(false);
+  });
+});
+
+describe('D-378 · check() single-flight spans the async persistLatest', () => {
+  it('a second check() during persistLatest is refused and never starts a second lookup', async () => {
+    let releasePersist: () => void = () => undefined;
+    const persistGate = new Promise<void>((resolve) => { releasePersist = resolve; });
+    let markPersistStarted: () => void = () => undefined;
+    const persistStarted = new Promise<void>((resolve) => { markPersistStarted = resolve; });
+    let checkCalls = 0;
+    const s = setup({
+      checkLatest: async () => {
+        checkCalls += 1;
+        return {
+          id: 'yt-dlp', label: 'yt-dlp', installedVersion: '2026.10.26',
+          latestVersion: NEW_VERSION, updateAvailable: true, error: null,
+        };
+      },
+      persistLatest: async () => { markPersistStarted(); await persistGate; },
+    });
+    const first = s.service.check();
+    await persistStarted;
+    expect(s.service.stateOf().phase).toBe('checking');
+    // Previously `checking` was cleared right after checkLatest(), so this
+    // second call slipped through and ran checkLatest/persistLatest concurrently.
+    const second = await s.service.check();
+    expect(second.ok).toBe(false);
+    expect(second.message).toBe('已有更新任务在进行');
+    expect(checkCalls).toBe(1);
+    releasePersist();
+    const firstResult = await first;
+    expect(firstResult.ok).toBe(true);
+    expect(firstResult.state.phase).toBe('available');
+    // The single-flight flag is released once the first check settles.
+    const third = await s.service.check();
+    expect(third.ok).toBe(true);
+    expect(checkCalls).toBe(2);
   });
 });
 

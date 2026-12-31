@@ -295,6 +295,13 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
       return;
     }
     issued = true;
+    // D-378: rule 3 cannot be bypassed by the confirmation window. A failure
+    // recorded while `/s` was awaiting its exit code means this shutdown must
+    // still be taken back, exactly like one seen before the command was sent.
+    if (failures > 0) {
+      cancelWanted = true;
+      cancelReason = 'failed';
+    }
     if (cancelWanted) {
       // The user gave up while we were confirming: now that we own it, cancel
       // OUR shutdown (and only ours).
@@ -337,7 +344,12 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
       // D-350: the `/s` is not confirmed yet. A task arriving now means the
       // queue is busy again — record the cancellation so `settleSchedule`
       // aborts our own shutdown the moment the OS confirms it.
-      if (!queueIdle()) {
+      // D-378: a task that already ended Error/Canceled during the same window
+      // must cancel it too (rule 3); the queue can look idle again right after.
+      if (failures > 0) {
+        cancelWanted = true;
+        cancelReason = 'failed';
+      } else if (!queueIdle()) {
         cancelWanted = true;
         cancelReason = 'new-task';
       }

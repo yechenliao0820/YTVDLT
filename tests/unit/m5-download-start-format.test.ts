@@ -355,4 +355,42 @@ describe('format selection · real production chain', () => {
       url: WATCH, kind: 'video', formatPreviewId: first, videoFormatId: '137',
     })).toMatchObject({ accepted: false, code: 'PREVIEW_CONSUMED' });
   });
+
+  it('D-378: ticket-stage refusals carry their owner and spent tickets for picker attribution', async () => {
+    const h = await harness();
+    expect(await h.start({ url: WATCH, kind: 'video', videoFormatId: '137' }))
+      .toMatchObject({ accepted: false, code: 'FORMAT_PREVIEW_REQUIRED', ticket: 'format', spent: [] });
+
+    // A subtitle ticket refusal (PREVIEW_* code!) after the format ticket was
+    // already consumed: owned by the SUBTITLE ticket, spent lists format.
+    const formatA = await previewTicket(h);
+    const formatB = await previewTicket(h);
+    expect(await h.start({
+      url: WATCH, kind: 'video', previewId: formatA, subtitleLanguages: ['en'],
+      formatPreviewId: formatB, videoFormatId: '137',
+    })).toMatchObject({
+      accepted: false, code: 'PREVIEW_UNKNOWN', ticket: 'subtitle', spent: ['format'],
+    });
+    // That request really did spend its format ticket (single use).
+    expect(await h.start({
+      url: WATCH, kind: 'video', formatPreviewId: formatB, videoFormatId: '137',
+    })).toMatchObject({ accepted: false, code: 'PREVIEW_CONSUMED', ticket: 'format', spent: [] });
+
+    // Embed + audio-derived selection is refused by the (pre-spend) subtitle
+    // rule: owned by the subtitle stage, and NO ticket has been spent yet.
+    const formatC = await previewTicket(h);
+    const sub = await h.handlers.get(IPC_CHANNELS.SUBTITLE_PREVIEW)!({ url: WATCH }) as {
+      ok: true; preview: { previewId: string };
+    };
+    expect(await h.start({
+      url: WATCH, kind: 'video', previewId: sub.preview.previewId, subtitleLanguages: ['en'],
+      subtitleEmbed: true, formatPreviewId: formatC, videoFormatId: null, audioFormatIds: ['251'],
+    })).toMatchObject({
+      accepted: false, code: 'SUBTITLE_EMBED_UNSUPPORTED', ticket: 'subtitle', spent: [],
+    });
+    // The format ticket was NOT burned by that refusal.
+    expect(await h.start({
+      url: WATCH, kind: 'video', formatPreviewId: formatC, videoFormatId: null, audioFormatIds: ['251'],
+    })).toMatchObject({ accepted: true });
+  });
 });

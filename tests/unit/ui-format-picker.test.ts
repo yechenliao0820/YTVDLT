@@ -291,6 +291,55 @@ describe('format picker · invalidation, error states and ticket release', () =>
     }
   });
 
+  it('D-378: a SUBTITLE-ticket refusal (even a PREVIEW_* code) never blames the format preview', async () => {
+    const h = harness();
+    for (const code of ['PREVIEW_EXPIRED', 'PREVIEW_CONSUMED', 'PREVIEW_URL_MISMATCH', 'SUBTITLE_NO_MANUAL_TRACK']) {
+      h.picker.open();
+      await Promise.resolve();
+      findById(h.body, 'format-recommend')?.click();
+      const result = h.picker.onEnqueueResult({
+        accepted: false, code, enqueued: false, ticket: 'subtitle', spent: ['format'],
+      });
+      // Silent: the subtitle picker (or the page) owns the real sentence.
+      expect(result).toBeNull();
+      expect(h.notifies.some((key) => String(key).startsWith('format.error.'))).toBe(false);
+      // The format ticket was already consumed by this request → stale confirmation gone.
+      expect(h.picker.state.confirmed).toBeNull();
+      expect(h.picker.state.preview).toBeNull();
+      expect(h.picker.state.phase).toBe('idle');
+      expect(h.picker.getSelection()).toBeNull();
+    }
+  });
+
+  it('D-378: a subtitle refusal issued BEFORE the format ticket was spent keeps the format selection', async () => {
+    const h = harness();
+    h.picker.open();
+    await Promise.resolve();
+    findById(h.body, 'format-recommend')?.click();
+    const result = h.picker.onEnqueueResult({
+      accepted: false, code: 'SUBTITLE_EMBED_UNSUPPORTED', enqueued: false, ticket: 'subtitle', spent: [],
+    });
+    expect(result).toBeNull();
+    expect(h.picker.state.confirmed).not.toBeNull();
+    expect(h.picker.state.phase).not.toBe('expired');
+    expect(h.picker.getSelection()).not.toBe(false);
+  });
+
+  it('D-378: an enqueue-stage refusal (post both tickets) clears the stale format confirmation silently', async () => {
+    const h = harness();
+    h.picker.open();
+    await Promise.resolve();
+    findById(h.body, 'format-recommend')?.click();
+    const result = h.picker.onEnqueueResult({
+      accepted: false, code: 'PRIVATE_DIR_UNRESOLVABLE', enqueued: false,
+      ticket: 'enqueue', spent: ['format', 'subtitle'],
+    });
+    expect(result).toBeNull();
+    expect(h.picker.state.confirmed).toBeNull();
+    expect(h.picker.state.phase).toBe('idle');
+    expect(h.picker.getSelection()).toBeNull();
+  });
+
   it('FORMAT_COMBO_UNSUPPORTED is a dead-ticket refusal with its own sentence', async () => {
     const h = harness();
     h.picker.open();

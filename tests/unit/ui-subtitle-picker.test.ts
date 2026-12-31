@@ -1084,7 +1084,7 @@ describe('subtitle-picker · enqueue result and URL invalidation', () => {
     expect(frozen).not.toBeNull();
   });
 
-  it('onEnqueueResult without a receipt or without a confirmed choice is a no-op branch', async () => {
+  it('D-378: a missing receipt never claims the ticket expired and keeps the confirmation', async () => {
     const fresh = boot();
     expect(fresh.component.onEnqueueResult({ accepted: false })).toBeNull();
     expect(fresh.component.onEnqueueResult(undefined)).toBeNull();
@@ -1093,9 +1093,80 @@ describe('subtitle-picker · enqueue result and URL invalidation', () => {
     await openReady(b, fullDto());
     select(b, 'en');
     clickId(b, 'subtitle-confirm');
-    expect(b.component.onEnqueueResult(undefined)).toBe('subtitle.error.expired');
-    expect(b.component.state.phase).toBe('expired');
+    expect(b.component.onEnqueueResult(undefined)).toBeNull();
+    expect(b.component.state.phase).not.toBe('expired');
     expect(b.component.state.confirmed).not.toBeNull();
+    expect(b.component.getSelection()).not.toBe(false);
+  });
+
+  it('D-378: a pre-ticket refusal (site gate / cancelled pre-check) keeps the confirmation and stays silent', async () => {
+    for (const result of [
+      { accepted: false, enqueued: false, code: 'SITE_UNSUPPORTED' },
+      { accepted: false, enqueued: false, code: 'PRECHECK_CANCELLED' },
+      null,
+    ]) {
+      const b = boot();
+      await openReady(b, fullDto());
+      select(b, 'en');
+      clickId(b, 'subtitle-confirm');
+      expect(b.component.onEnqueueResult(result)).toBeNull();
+      expect(b.component.state.confirmed).not.toBeNull();
+      expect(b.component.state.phase).not.toBe('expired');
+      expect(b.component.getSelection()).not.toBe(false);
+    }
+  });
+
+  it('D-378: a post-spend non-subtitle refusal drops the stale confirmation without blaming subtitle expiry', async () => {
+    const b = boot();
+    await openReady(b, fullDto());
+    select(b, 'en');
+    clickId(b, 'subtitle-confirm');
+    expect(b.component.onEnqueueResult({
+      accepted: false, enqueued: false, code: 'PRIVATE_DIR_UNRESOLVABLE',
+      ticket: 'enqueue', spent: ['format', 'subtitle'],
+    })).toBeNull();
+    expect(b.component.state.confirmed).toBeNull();
+    expect(b.component.state.preview).toBeNull();
+    expect(b.component.state.phase).toBe('idle');
+    expect(b.component.getSelection()).toBeNull();
+  });
+
+  it('D-378: a FORMAT-ticket refusal never touches the live subtitle ticket', async () => {
+    const b = boot();
+    await openReady(b, fullDto());
+    select(b, 'en');
+    clickId(b, 'subtitle-confirm');
+    expect(b.component.onEnqueueResult({
+      accepted: false, enqueued: false, code: 'PREVIEW_EXPIRED', ticket: 'format', spent: [],
+    })).toBeNull();
+    expect(b.component.state.confirmed).not.toBeNull();
+    expect(b.component.state.phase).not.toBe('expired');
+    expect(b.component.getSelection()).not.toBe(false);
+  });
+
+  it('D-378: a SUBTITLE-ticket dead refusal still expires and reports the subtitle sentence', async () => {
+    const b = boot();
+    await openReady(b, fullDto());
+    select(b, 'en');
+    clickId(b, 'subtitle-confirm');
+    expect(b.component.onEnqueueResult({
+      accepted: false, enqueued: false, code: 'PREVIEW_EXPIRED', ticket: 'subtitle', spent: ['format'],
+    })).toBe('subtitle.error.expired');
+    expect(b.component.state.phase).toBe('expired');
+    expect(b.component.getSelection()).toBe(false);
+  });
+
+  it('D-378: embed-in-audio refusal keeps the live subtitle ticket and reports its own sentence', async () => {
+    const b = boot();
+    await openReady(b, fullDto());
+    select(b, 'en');
+    clickId(b, 'subtitle-confirm');
+    expect(b.component.onEnqueueResult({
+      accepted: false, enqueued: false, code: 'SUBTITLE_EMBED_UNSUPPORTED', ticket: 'subtitle', spent: [],
+    })).toBe('subtitle.error.embedAudio');
+    expect(b.component.state.confirmed).not.toBeNull();
+    expect(b.component.state.phase).not.toBe('expired');
+    expect(b.component.getSelection()).not.toBe(false);
   });
 
   it('onUrlChanged tracks silently when idle, invalidates with a selection, and is idempotent', async () => {

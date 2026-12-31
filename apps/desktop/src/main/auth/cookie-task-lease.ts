@@ -106,6 +106,8 @@ export function createCookieTaskLease(deps: {
   const root = stripTrailing(deps.authWorkDir);
   /** scopeId → the one lease that scope owns. */
   const active = new Map<string, { leaseId: string; dir: string }>();
+  /** D-378: scopes with an acquire in flight, reserved synchronously. */
+  const inflight = new Set<string>();
   /** Lease ids whose cleanup failed; retried by the next sweep. */
   const pending = new Set<string>();
   const pendingCodes = new Set<string>();
@@ -205,33 +207,42 @@ export function createCookieTaskLease(deps: {
 
     async acquire(input) {
       if (!AUTH_ID_RE.test(input.profileId)) return { ok: false, code: 'AUTH_PROFILE_NOT_FOUND' };
-      if (active.has(input.scopeId)) return { ok: false, code: 'AUTH_LEASE_FAILED' };
-
-      const read = await deps.readProfileCookies(input.profileId);
-      if (!read.ok) return { ok: false, code: read.code };
-      // 「凭据失效」是明确拒绝：绑定了一个已失效的账号，不等于可以匿名下载。
-      if (!isCredentialUsable(read.value.profile.validationStatus)) {
-        return { ok: false, code: 'AUTH_CREDENTIAL_EXPIRED' };
-      }
-      // D-348: the copy carries this SITE's cookies (parent / child hosts of the
-      // download URL included), never another site's — see `cookieBelongsToSite`.
-      const cookies = filterBySite(read.value.cookies, input.host);
-      if (cookies.length === 0) return { ok: false, code: 'AUTH_NO_COOKIES_FOR_HOST' };
-
-      const leaseId = deps.newId();
-      if (!AUTH_ID_RE.test(leaseId)) return { ok: false, code: 'AUTH_LEASE_FAILED' };
-      const dir = join(root, leaseId);
-      const cookiesFile = join(dir, AUTH_COOKIE_FILE_NAME);
-      try {
-        await deps.io.mkdir(dir);
-        await deps.io.writeTextAtomic(cookiesFile, serializeNetscape(cookies));
-      } catch {
-        // 不留半成品：目录或文件写失败都当场回收，失败本身仍然如实上报。
-        await removeLeaseDir(leaseId).catch(() => undefined);
+      if (active.has(input.scopeId) || inflight.has(input.scopeId)) {
         return { ok: false, code: 'AUTH_LEASE_FAILED' };
       }
-      active.set(input.scopeId, { leaseId, dir });
-      return { ok: true, leaseId, cookiesFile, cookieCount: cookies.length };
+      // D-378: reserve the scope before the first await — two concurrent
+      // acquires for the same scope both passed the map check and minted two
+      // plaintext working copies (one became an orphan for the next sweep).
+      inflight.add(input.scopeId);
+      try {
+        const read = await deps.readProfileCookies(input.profileId);
+        if (!read.ok) return { ok: false, code: read.code };
+        // 「凭据失效」是明确拒绝：绑定了一个已失效的账号，不等于可以匿名下载。
+        if (!isCredentialUsable(read.value.profile.validationStatus)) {
+          return { ok: false, code: 'AUTH_CREDENTIAL_EXPIRED' };
+        }
+        // D-348: the copy carries this SITE's cookies (parent / child hosts of the
+        // download URL included), never another site's — see `cookieBelongsToSite`.
+        const cookies = filterBySite(read.value.cookies, input.host);
+        if (cookies.length === 0) return { ok: false, code: 'AUTH_NO_COOKIES_FOR_HOST' };
+
+        const leaseId = deps.newId();
+        if (!AUTH_ID_RE.test(leaseId)) return { ok: false, code: 'AUTH_LEASE_FAILED' };
+        const dir = join(root, leaseId);
+        const cookiesFile = join(dir, AUTH_COOKIE_FILE_NAME);
+        try {
+          await deps.io.mkdir(dir);
+          await deps.io.writeTextAtomic(cookiesFile, serializeNetscape(cookies));
+        } catch {
+          // 不留半成品：目录或文件写失败都当场回收，失败本身仍然如实上报。
+          await removeLeaseDir(leaseId).catch(() => undefined);
+          return { ok: false, code: 'AUTH_LEASE_FAILED' };
+        }
+        active.set(input.scopeId, { leaseId, dir });
+        return { ok: true, leaseId, cookiesFile, cookieCount: cookies.length };
+      } finally {
+        inflight.delete(input.scopeId);
+      }
     },
 
     async release(scopeId) {

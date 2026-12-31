@@ -161,7 +161,7 @@ ui（零依赖） ← preload ← apps/desktop
 - 复核方法：`git diff --color-moved=dimmed-zebra` 看搬移，再做一次**具名函数归一化比对**（去掉全部空白与 `export` 关键字后逐字相等）——眼睛看不出的改动只有机器比对能兜住。
 - 新文件门槛：**<400 行不写预算**；400–600 只 warning；**>600 直接 violation**（`check-file-size.mjs`）。旧文件预算必须同步下调到新行数，否则它能悄悄长回去。
 - 单一状态 owner：有 DOM / bridge / timer / 进程 / 隐式全局 / 闭包可变状态 → 留在原 owner；纯函数 / 纯 DTO / 纯字符串规则 → 进新模块。**拆出去的状态只能有一份**（范例：`queue-module-loader.js` 的八个挂载变量全随迁，页面只经 `get*` 访问）。
-- 预算只降不升：`--write-baseline` 取 `min(已记录, 当前)`（D-313）。**合法的上调必须手工改预算文件并写进决策记录**——`queue/index.html` 因两批拆分各加一条必备 `<script>` 从 373 调到 375 就是唯一的例外，理由是「装载链必需」。
+- 预算只降不升：`--write-baseline` 取 `min(已记录, 当前)`（D-313）。**合法的上调必须手工改预算文件并写进决策记录**——`queue/index.html` 因两批拆分各加一条必备 `<script>` 从 373 调到 375（D-376 再上调到 378）就是唯一的例外，理由是「装载链必需」。
 - **注释也算行**：`check-file-size` 按行计，注释和空行一样占预算。T3 实测两处头注释只多写 1–5 行就被 VIOLATION 拦下（`queue.js` 1303 > 1302、`bootstrap.ts` 587 > 582）——要么压缩措辞，要么同时删等量行，别指望「只是注释」能过。
 - 拆分提交**一批只做一件事**（S1 / S2 / S3.1 / S3.2 / S5 各自一个 commit），任何一步测试红了回滚那一步，不许靠改基线过。
 
@@ -169,10 +169,10 @@ ui（零依赖） ← preload ← apps/desktop
 
 | 文件 | 行数 | 为什么不拆 |
 |---|---:|---|
-| `pages/queue/queue.js` | 1302 | S3 之后剩下的是页面状态 owner：`render` / `patchProgress` / 轮询 / 动作派发 / 工具栏接线。再拆会把单一状态源拆散（S4 toolbar 已按任务书停止条件放弃：需要把 choice / model / subtitlePicker / taskActions 改成十几个 getter/setter） |
+| `pages/queue/queue.js` | 1368 | S3 之后剩下的是页面状态 owner：`render` / `patchProgress` / 轮询 / 动作派发 / 工具栏接线。再拆会把单一状态源拆散（S4 toolbar 已按任务书停止条件放弃：需要把 choice / model / subtitlePicker / taskActions 改成十几个 getter/setter） |
 | `subtitles/subtitle-picker.js` | 959 | D-225 缓拆：对话框与状态机拆开会制造第二份状态；最多抽 `isHttpUrl` / `isExpired` / `unique` / `usableFormats` / `trackLabel` 这类纯规则（约 80 行） |
 | `playlists/playlist-import.js` | 623 | 动态加载的单文件组件；拆 view 需要再加一条动态依赖加载链，收益约 150 行，不划算 |
-| `startup/host.ts` | 616 | createHost 装配根；依赖注入面大，等下次改更新链路时一起做，不单独动 |
+| `startup/host.ts` | 831 | createHost 装配根；依赖注入面大，等下次改更新链路时一起做，不单独动 |
 
 D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规则不登记预算）：
 `node-ports.ts` 227 + `node-fs-port.ts` 206 + `node-process-port.ts` 263；
@@ -711,7 +711,7 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 88. **在途探测槽必须「settle 即清」，失败也不许留尸**（D-373）：`FormatPreviewService` 的 in-flight 去重表若只在「最后一个 waiter 离开」时才删槽（`leaveProbe`），探测抛错时 `joinProbe` 先 reject、`preview()` 的 `key` 还是空串，清理永远不执行——那条**被拒绝的 Promise 永久留在表里**，之后同账号同 URL 的每次预览都直接继承旧失败，重试再也打不出去。正确形态：槽在建的时候就挂上 `runProbe(...).finally(按 token 身份删自己)`，成功或失败都在 settle 那一刻清槽；`leaveProbe` 只负责「最后一个 waiter 放弃时 abort」的兜底。字幕预览 `SubtitlePreviewService.probeKeyed` 用的是同一形态（finally 里按 Promise 身份 `delete`），新增任何带 in-flight 去重的预览型服务照抄它，别照抄 `FormatPreviewService` 旧版。
 
-89. **渲染层的拒绝码映射必须按「谁的错误」分流**（D-373）：`format-picker.js::onEnqueueResult` 旧逻辑是「`enqueued !== true` 且已有确认 ⇒ 一律判成格式过期」——站点预检拒绝（`SITE_UNSUPPORTED`）、预检取消、IPC 传输错误都会把真实的拒绝原因盖成「格式预览已过期」，还把**并未消费的票据**当成作废清掉。现在只有 `format-picker-dom.js::TICKET_DEAD` 列出的格式票据/格式业务拒绝码才清确认并返回提示；其他拒绝返回 `null`，把话语权交回 `enqueueFailureText()` 显示真实原因，确认保留可重试。另：格式/字幕票据与「表单」三者的消费顺序是 `站点预检 → 格式票据 → 字幕票据`，任何**与票据无关的拒绝**（如音频派生选择 + 字幕内嵌）必须在消费前判掉，否则会白烧一张一次性票据。**新增拒绝码要同时回答两个问题：它是否证明格式票据已死？该由哪个 picker 说这句话？**
+89. **渲染层的拒绝码映射必须按「谁的错误」分流**（D-373）：`format-picker.js::onEnqueueResult` 旧逻辑是「`enqueued !== true` 且已有确认 ⇒ 一律判成格式过期」——站点预检拒绝（`SITE_UNSUPPORTED`）、预检取消、IPC 传输错误都会把真实的拒绝原因盖成「格式预览已过期」，还把**并未消费的票据**当成作废清掉。现在只有 `format-picker-dom.js::TICKET_DEAD` 列出的格式票据/格式业务拒绝码才清确认并返回提示；其他拒绝返回 `null`，把话语权交回 `enqueueFailureText()` 显示真实原因，确认保留可重试。另：格式/字幕票据与「表单」三者的消费顺序是 `站点预检 → 格式票据 → 字幕票据`，任何**与票据无关的拒绝**（如音频派生选择 + 字幕内嵌）必须在消费前判掉，否则会白烧一张一次性票据。**新增拒绝码要同时回答两个问题：它是否证明格式票据已死？该由哪个 picker 说这句话？**（D-378 补全：格式票与字幕票**共用 `PREVIEW_*` 码**，只看 code 分不清是谁的票——`DOWNLOAD_START` 的票据级拒绝现在带 `ticket`（`format` / `subtitle` / `enqueue`）与 `spent`（本请求已消费的票据列表）；两个 picker 都只处理自己票据的拒绝，自身票据已消费的非本票拒绝只静默清掉过期确认、返回 `null` 让页面显示真实原因，未消费的票保持确认不动；字幕组件与格式组件同一套规则。）
 
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 

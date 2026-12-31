@@ -639,7 +639,7 @@ describe('stage 6 · subtitle state regressions', () => {
       .toEqual(['kind', 'operationId', 'quality', 'url']);
   });
 
-  it.each(['PREVIEW_EXPIRED', 'PREVIEW_CONSUMED', 'SUBTITLE_NO_MANUAL_TRACK', 'ENQUEUE_FAILED'])('blocks repeated submissions after Main rejects %s until clear or re-preview', async (code) => {
+  it.each(['PREVIEW_EXPIRED', 'PREVIEW_CONSUMED', 'SUBTITLE_NO_MANUAL_TRACK'])('blocks repeated submissions after Main rejects %s until clear or re-preview', async (code) => {
     const h = subtitleHarness();
     await ready(h);
     select(h, 'en');
@@ -660,6 +660,29 @@ describe('stage 6 · subtitle state regressions', () => {
     expect(h.picker.getSelection()).not.toBe(false);
     h.picker.clearSelection();
     expect(h.picker.getSelection()).toBe(null);
+  });
+
+  it('D-378: a non-ticket refusal keeps the choice and reports the real reason instead of "preview expired"', async () => {
+    const cases = [
+      ['SITE_UNSUPPORTED', '不支持该站点'],
+      ['PRECHECK_CANCELLED', '已取消，未加入队列'],
+    ] as const;
+    for (const [code, expected] of cases) {
+      const h = subtitleHarness();
+      await ready(h);
+      select(h, 'en');
+      h.picker.confirm();
+      h.setEnqueue({ accepted: false, enqueued: false, code });
+      enqueue(h);
+      await tick();
+      expect(h.status.textContent, code).not.toContain('已过期');
+      expect(h.status.textContent, code).toContain(expected);
+      expect(h.picker.getSelection(), code).not.toBe(false);
+      // The ticket is still valid: a second submit is not swallowed locally.
+      enqueue(h);
+      await tick();
+      expect(enqueueCalls(h), code).toHaveLength(2);
+    }
   });
 
   it('reports the Main automatic-source rejection with translated guidance', async () => {

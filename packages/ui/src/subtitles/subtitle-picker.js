@@ -53,7 +53,16 @@
   var TICKET_DEAD = {
     PREVIEW_EXPIRED: true, PREVIEW_CONSUMED: true, PREVIEW_UNKNOWN: true,
     PREVIEW_URL_MISMATCH: true, PREVIEW_REQUIRED: true,
-    SUBTITLE_LANGUAGE_UNKNOWN: true
+    SUBTITLE_LANGUAGE_UNKNOWN: true, SUBTITLE_NO_MANUAL_TRACK: true
+  };
+
+  // D-378: refusals that arrive AFTER the subtitle ticket was spent but are
+  // not about subtitles (output directory / credentials refused at enqueue).
+  // The confirmation is stale; drop it silently and let the page report the
+  // real reason instead of claiming the subtitle preview expired.
+  var TICKET_SPENT_NON_SUBTITLE = {
+    PRIVATE_DIR_UNRESOLVABLE: true, DOWNLOAD_DIR_UNRESOLVABLE: true,
+    AUTH_VAULT_CORRUPT: true, AUTH_PROFILE_NOT_FOUND: true, AUTH_DOMAIN_NOT_ALLOWED: true
   };
 
   function isHttpUrl(value) { return /^https?:\/\//i.test(String(value || '').trim()); }
@@ -876,7 +885,7 @@
       };
     };
 
-    /** Called after DOWNLOAD_START. A consumed/dead ticket must be forgotten. */
+    /** Called after DOWNLOAD_START. Only a refusal of OUR ticket may expire it. */
     controller.onEnqueueResult = function (result) {
       if (result && result.accepted === true && result.enqueued === true) {
         // The main process consumed the one-shot ticket; nothing to cancel.
@@ -884,8 +893,15 @@
         controller.clearSelection();
         return null;
       }
-      var code = result && result.code;
-      if (state.confirmed && (code === 'SUBTITLE_NO_MANUAL_TRACK' || (code && TICKET_DEAD[code]) || !result || result.enqueued !== true)) {
+      var code = result && typeof result.code === 'string' ? result.code : '';
+      var ticket = result && result.ticket;
+      var spent = result && Array.isArray(result.spent) ? result.spent : null;
+      // D-378: a refusal owned by the FORMAT ticket (consumed before ours) never
+      // reached the subtitle ticket — keep the confirmation and stay silent.
+      if (ticket === 'format') return null;
+      // No receipt / no code is a transport failure, not proof the ticket died.
+      if (!state.confirmed || code === '') return null;
+      if (TICKET_DEAD[code] === true) {
         state.confirmed.expiresAt = '1970-01-01T00:00:00.000Z';
         state.preview = null;
         state.phase = 'expired';
@@ -894,6 +910,25 @@
         render();
         return t(state.errorKey);
       }
+      // D-378: the ticket was already spent, yet the refusal belongs to a later
+      // stage (directory / credentials). Forget the stale confirmation quietly;
+      // returning null lets the page resolve the real code in the active locale.
+      var spentSubtitle = spent !== null
+        ? spent.indexOf('subtitle') !== -1
+        : (TICKET_SPENT_NON_SUBTITLE[code] === true || code.indexOf('AUTH_') === 0);
+      if (spentSubtitle) {
+        state.confirmed = null;
+        state.preview = null;
+        state.selected = {};
+        state.phase = 'idle';
+        state.errorKey = null;
+        onSelectionChange(null);
+        render();
+        return null;
+      }
+      // Our own refusal issued BEFORE the ticket was spent (e.g. embedding in
+      // audio mode): the ticket is still valid — report, keep, let the user fix.
+      if (ERROR_KEYS[code] !== undefined) return t(ERROR_KEYS[code]);
       return null;
     };
 

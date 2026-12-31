@@ -250,6 +250,21 @@ describe('electron auth session adapter · 窗口加固', () => {
     expect(port.isOpen(SPEC.partition)).toBe(false);
     expect((await port.open(SPEC)).ok).toBe(true);
   });
+
+  it('D-378: a late "closed" from the previous window never erases the newly opened one', async () => {
+    const port = createElectronAuthSessionPort();
+    await port.open(SPEC);
+    const first = windowOf();
+    await port.close(SPEC.partition);
+    expect((await port.open(SPEC)).ok).toBe(true);
+    const second = windowOf();
+    expect(second).not.toBe(first);
+    // Electron can deliver the old window's 'closed' after the new window was
+    // registered under the same partition: replay it and the new one must stay.
+    for (const listener of first.windowEvents['closed'] ?? []) listener();
+    expect(port.isOpen(SPEC.partition)).toBe(true);
+    expect(await port.open(SPEC)).toEqual({ ok: false, code: 'AUTH_LOGIN_ACTIVE' });
+  });
 });
 
 describe('electron auth session adapter · Cookie 读写与清理', () => {

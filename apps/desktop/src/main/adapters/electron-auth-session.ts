@@ -118,7 +118,10 @@ export function createElectronAuthSessionPort(log?: AuthSessionLog): AuthLoginSe
       }
 
       windows.set(spec.partition, win);
-      win.on('closed', () => { windows.delete(spec.partition); });
+      // D-378: a late 'closed' from an OLD window must not erase a newer one
+      // registered under the same partition (close() → reopen can beat the
+      // asynchronous 'closed' event; unconditional delete made isOpen lie).
+      win.on('closed', () => { if (windows.get(spec.partition) === win) windows.delete(spec.partition); });
 
       const guard = (details: NavigationDetails): void => {
         if (isOriginAllowed(spec.allowedNavigationOrigins, details.url)) return;

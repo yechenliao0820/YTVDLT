@@ -384,6 +384,33 @@ describe('D-350 · 关机所有权以 exit code 为准，不以 spawn 成功为�
     expect(service.status()).toMatchObject({ phase: 'canceled', reason: 'new-task' });
   });
 
+  it('D-378: a failure inside the confirmation window cancels the confirmed shutdown (rule 3)', () => {
+    const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    expect(spawns).toHaveLength(1);
+    // The queue can look idle again right after a failure — the window must
+    // not swallow it and let `settleSchedule` start the countdown.
+    queue.move('t1', 'Completed', 'Error');
+    exit(0);
+    expect(aborts(spawns)).toBe(1);
+    expect(service.status()).toMatchObject({
+      phase: 'canceled', armed: false, reason: 'failed', failedTasks: 1, secondsLeft: 0,
+    });
+  });
+
+  it('D-378: a new task that starts and fails inside the window also cancels it, citing the failure', () => {
+    const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Completed');
+    queue.add('t2');
+    queue.move('t2', 'Idle', 'FetchingInfo');
+    queue.move('t2', 'FetchingInfo', 'Error');
+    exit(0);
+    expect(aborts(spawns)).toBe(1);
+    expect(service.status()).toMatchObject({ phase: 'canceled', armed: false, reason: 'failed', failedTasks: 1 });
+  });
+
   it('确认期间退出应用：确认成功后 /a，不把关机留给用户', () => {
     const { service, queue, spawns, exit } = bootDeferred({ records: [{ id: 't1', state: 'Running' }] });
     service.arm();
