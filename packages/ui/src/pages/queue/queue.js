@@ -297,7 +297,7 @@
         // D-359: one observed video stream + pending audio also draws a
         // second (placeholder) row, so the flag is part of the shape key.
         task.streams ? task.streams.length : 0,
-        task.awaitsAudioStream === true ? 1 : 0, task.autoRetry ? [task.autoRetry.phase, task.autoRetry.attempt, task.autoRetry.maxAttempts, Math.ceil((task.autoRetry.remainingMs || 0) / 1000)].join(':') : ''
+        task.awaitsAudioStream === true ? 1 : 0, task.autoRetry ? [task.autoRetry.phase, task.autoRetry.attempt, task.autoRetry.maxAttempts].join(':') : ''
       ].join(',');
     }).join('~');
     return [model.tab, model.query, model.sort, list.length, rows].join('#');
@@ -313,7 +313,10 @@
         // D-345: per-stream copy is patched in place as well.
         (task.streams || []).map(function (stream) {
           return stream.streamId + ':' + stream.percent + ':' + stream.status;
-        }).join(';')
+        }).join(';'),
+        // D-382: the auto-retry countdown is patched IN PLACE (D-112) — its
+        // second takes part in the patch key, never in paintKey (no full rebuild).
+        task.autoRetry && task.autoRetry.phase === 'waiting' ? Math.ceil((task.autoRetry.remainingMs || 0) / 1000) : ''
       ].join(',');
     }).join('~');
   }
@@ -355,6 +358,8 @@
     visible.forEach(function (task) {
       var node = cardOf(host, task.id);
       if (node === null) return;
+      // D-382: patch the auto-retry countdown on the EXISTING card (any mode).
+      patchAutoRetry(node, task);
       var mode = progressMode(task.state, hasPercent(task), task.stage);
       // D-115: `working` has no numbers to patch, but merging → finalizing
       // changes the copy, so it is patched here instead of forcing a re-render.
@@ -389,6 +394,14 @@
       patchStreamRows(node, task);
     });
     lastProgress = progressKey(list);
+  }
+
+  /** D-382: refresh `.card-auto-retry` text in place (same copy as first paint). */
+  function patchAutoRetry(node, task) {
+    var note = findByClass(node, 'card-auto-retry');
+    if (note === null || !task.autoRetry) return;
+    var text = autoRetryText(task);
+    if (text !== null) note.textContent = text;
   }
 
   /** D-345: in-place refresh of the `.card-stream` spans (same copy source).
@@ -504,6 +517,8 @@
       return;
     }
     var mapped = action === 'retry' ? 'retry'
+      : action === 'pause' ? 'pause'
+      : action === 'resume' ? 'resume'
       : action === 'folder' ? 'open-folder'
       : action === 'file' ? 'open-file'
       : 'cancel';
@@ -684,6 +699,7 @@
   var unknownProgressText = queueFormat.unknownProgressText;
   var cardText = queueFormat.cardText;
   var streamRows = queueFormat.streamRows;
+  var autoRetryText = queueFormat.autoRetryText;
 
   function emit(action, task, value) {
     var output = doc.getElementById('ytvdlt-output');
@@ -1257,7 +1273,9 @@
     cardText: cardText,
     // D-345: per-stream rows (empty for single-stream tasks) — the same single
     // source feeds the first paint and the in-place patch.
-    streamRows: streamRows
+    streamRows: streamRows,
+    // D-382: the ONE auto-retry copy source (queue-format.js) for card paint.
+    autoRetryText: autoRetryText
   });
   var result = render();
   if (live.active) {

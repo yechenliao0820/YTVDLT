@@ -278,7 +278,8 @@
     return ENQUEUE_REFUSAL_KEYS[code] || null;
   }
 
-  /** 7 states -> the 4 tabs (Error belongs with Canceled: no successful end). */
+  /** 8 states -> the 4 tabs (Error belongs with Canceled: no successful end;
+   *  D-383 Paused stays in the downloading tab — it is a resumable download). */
   function tabOf(state) {
     if (state === 'Completed') return 'finished';
     if (state === 'Canceled' || state === 'Error') return 'canceled';
@@ -338,6 +339,10 @@
       if (stage === 'merging' || stage === 'postprocess' || stage === 'verifying') return 'working';
       return hasValue ? 'value' : 'unknown';
     }
+    // D-383: a paused task keeps its resting progress bar (no sweep animation,
+    // no invented 0%). With a number it paints that saved value; without one
+    // it paints the static paused track and the paused copy.
+    if (state === 'Paused') return hasValue ? 'value' : 'paused';
     if (state === 'Canceled' || state === 'Error') return hasValue ? 'value' : 'none';
     return 'waiting';
   }

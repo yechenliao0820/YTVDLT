@@ -21,12 +21,18 @@ export interface TaskStoreDeps {
 const RECOVER_TO_CANCELED: ReadonlySet<string> = new Set(['Running', 'FetchingInfo']);
 
 /**
- * Every `TaskState` literal, mirroring `packages/shared/src/task.ts` (7 states).
- * A persisted record whose `state` is not one of these is unreadable garbage:
- * recovery and the UI cannot give it a meaning, so the record is isolated.
+ * Every `TaskState` literal, mirroring `packages/shared/src/task.ts` (8 states
+ * since D-383). A persisted record whose `state` is not one of these is
+ * unreadable garbage: recovery and the UI cannot give it a meaning, so the
+ * record is isolated.
+ *
+ * `Paused` is a first-class persisted state: `recover()` keeps it as-is, and
+ * `RECOVER_TO_CANCELED` deliberately does NOT list it — a paused task was
+ * stopped by the user, not interrupted mid-run, so boot recovery must not
+ * relabel it `Canceled` (its partial data is still resumable).
  */
 const TASK_STATES: ReadonlySet<string> = new Set([
-  'Idle', 'FetchingInfo', 'ReadyWithInfo', 'Running', 'Completed', 'Error', 'Canceled',
+  'Idle', 'FetchingInfo', 'ReadyWithInfo', 'Running', 'Completed', 'Error', 'Canceled', 'Paused',
 ]);
 
 /** The five `DownloadRequest` domains; a broken one makes the request unusable. */

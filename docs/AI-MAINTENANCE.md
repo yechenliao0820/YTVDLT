@@ -285,10 +285,14 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 
 **运行时状态全部在 `TaskQueue` 内存里**：`autoRetryPlans`（每 taskId 至多一个，
 含 identity 对象与 `phase: waiting|requeueing`）、`autoRetryUsed`（已消耗次数）、
-`autoRetryRuns`（正在执行的自动重试，供成功/终败日志）。**不加任何 `TaskRecord`
-字段**，也不进 `snapshot-projection.ts`：`tasks.json` 不可能带定时器/倒计时，
-`restore()` 不读也不 arm（D-209 启动不自动下载），重启后是可由用户手动重试的
-普通 `Error`。
+`autoRetryRuns`（正在执行的自动重试，供成功/终败日志）、`autoRetryExhausted`
+（D-382：仅当 `decideAutoRetry` 判 `exhausted` 时加入，`stopped`/新计划/手动重试/
+成功/取消/`enqueue`/`remove`/`dispose` 时删除——`autoRetryOf` 的 exhausted 视图只认
+这个集合，不能再用 `used >= 3` 推，否则第 4 次失败为 403 等非白名单码时会误显示
+「次数已用尽」）。**不加任何 `TaskRecord` 字段**，也不进 `snapshot-projection.ts`：
+`tasks.json` 不可能带定时器/倒计时，`restore()` 不读也不 arm（D-209 启动不自动下载），
+重启后是可由用户手动重试的普通 `Error`。`TaskQueue.disposeAutoRetry()`（D-382）取消
+全部 plan 计时器并清空上述四个容器（幂等、不抛错）。
 
 **接线点（都在 `task-queue.ts`，类是唯一 owner）**：
 - `run()` 的 `finally`：`handles`/`running` 释放、租约释放、快照写完**之后**调用
@@ -304,9 +308,29 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
   `pending.push` 进 FIFO 尾部（不抢在已排队任务前）；快照写失败回滚为原 `Error`
   并记 `auto-retry.requeue.failed`，**绝不记成功日志**。
 - 手动 `restart()`（`restartTask(..., 'manual')`）：入口先 `clearAutoRetryState`
-  （取消计时器 + 清零 `autoRetryUsed`，开始全新的手动重试周期）；`enqueue()`
-  与 `remove()` 同样清理；`Completed` 清计数/计划。计数器在**排程时**消耗，
+  （取消计时器 + 清零 `autoRetryUsed/autoRetryExhausted`，开始全新的手动重试周期）；
+  `enqueue()` 与 `remove()` 同样清理；`Completed` 与 `Canceled` 都清计数/计划/耗尽标记
+  （D-382 P4-1：取消不是失败，不能把已消耗计数漏进下一轮）。计数器在**排程时**消耗，
   故重启/崩溃不会重置预算循环；手动重试才会重置预算。
+- **退出清理（D-382 P1-1，必须保持顺序）**：`startup/shutdown.ts` 的 quit gate 在
+  `cancelRunningTasksForShutdown(queue)` **之前**先调 `queue.disposeAutoRetry()` 与
+  `queue.pauseIntake()`。否则等待重试的 `Error` 任务（不在 `activeTaskIds`/`isPending`
+  取消名单）若计划在清窗窗口（cancel 5 s + purge 3 s）内到期，会 requeue → `pump()`
+  拉起新的 yt-dlp 子进程而 quit 已不再等它（D-247 同类孤儿）。新增任何退出步骤都
+  不得把这两行挪到 cancel 之后或删掉。
+- **生命周期事件（D-382 P3-1）**：`TaskEvent` 追加
+  `{type:'auto-retry', taskId, phase:'waiting'|'requeueing'|'exhausted'|'stopped', errorCode?}`
+  （纯运行时，不落盘）。`scheduleAutoRetry` 装填/判尽/停止分别发 `waiting`/`exhausted`/
+  `stopped`（普通无资格首次失败也发 `stopped`；`requeueAutoRetry` 快照写失败在 plan
+  清除**之后**补发 `stopped`），`onAutoRetryDue` 发 `requeueing`。监听方
+  `power-off-service.ts`：`queueIdle()` 把 `autoRetryOf` 的 `waiting`/`requeueing`
+  视为未完成；`pendingErrorDecisions` 把「`state-changed → Error` 已发、决策事件未到」
+  的窗口也算忙；对具备 `autoRetryOf` 的队列不在 Error 上立即记失败，等 `exhausted`/
+  `stopped` 才 `failures += 1`（`Canceled` 仍立即记）。**产品口径**：等待重试期间
+  视为「队列未完成」→ 已 arm 的关机既不取消也不开火；重试成功→倒计时；耗尽/停止→
+  失败取消（`reason: 'failed'`）。旧的无 `autoRetryOf` 测试替身走原即时逻辑。
+  修改自动重试判定时，确保每条 Error 收尾路径**恰好**发一个终态事件（`waiting` 或
+  `exhausted` 或 `stopped`），否则关机的 pending 计数会失衡。
 - 日志走既有 `ports.logSink.appendJsonl`：`auto-retry.scheduled` / `succeeded`
   （INFO）、`exhausted` / `stopped` / `requeue.failed`（WARNING）。payload 仅
   `taskId/errorCode/attempt/maxAttempts/delayMs`（+终败 `finalErrorCode`/`reason`），
@@ -318,14 +342,97 @@ D-317 已把四个原 >600 文件拆到 600 以下（新文件均 <400，按规�
 queue wrapper → `m5-task-handlers.ts` → `m5-contracts.ts::toTaskListItem/toTaskDetail`
 的可选 `autoRetry` 字段下发（无计划时键缺席，旧 DTO 形状不变）。
 `queue-model.js::toTask` 清洗为 `task.autoRetry`；`queue-card.js` 在 meta 行渲染
-`.card-auto-retry[data-auto-retry]`（不隐藏错误徽标/错误码/失败简报，不伪装下载中）；
-`queue.js::paintKey` 已含 phase/attempt/max/剩余秒，倒计时变化触发整卡重绘（保持
-行数不超预算）；任务详情页在 live 模式动态注入 `#detail-auto-retry-label` /
+`.card-auto-retry[data-auto-retry]`（不隐藏错误徽标/错误码/失败简报，不伪装下载中）。
+**倒计时必须就地 patch（D-382 P3-2，D-96/D-112 防闪烁）**：文案唯一来源是
+`queue-format.js::autoRetryText(task)`（经 `queue.js` 委托与卡片 ctx 下发，勿在
+`queue-card.js`/`queue.js` 再写第二份）；`queue.js::paintKey` **只含**
+`phase/attempt/maxAttempts`（形状键，变了才整卡重绘）；`progressKey` 才含 waiting
+的 `Math.ceil(remainingMs/1000)`；`patchProgress` 先调 `patchAutoRetry(node, task)`
+更新既有 `.card-auto-retry` 文本，再走原进度 patch。**不要把秒数写回 `paintKey`**，
+否则等待期每 1.2 s 清空重建 `#queue-cards`（封面闪烁、丢滚动/焦点）。
+任务详情页在 live 模式动态注入 `#detail-auto-retry-label` /
 `#detail-auto-retry` 行并按 1 秒轮询刷新，静态 fixture 基线 DOM 不变。
 i18n 键：`queue.autoRetry.waiting`（`{attempt}/{max}/{seconds}`）、
 `queue.autoRetry.requeueing`、`queue.autoRetry.exhausted`、`detail.autoRetry.label`
 （zh/en 同键同占位符）。**新增可自动重试错误码必须先改白名单 + 决策记录 + 测试**；
 不要改动 D-107/D-115 重置语义，也不要让自动重试绕过 `restartTask` 另写一份重置。
+
+### 3.3 视频下载暂停 / 断点续传与更新安装包续传（D-383 / D-384，两套独立状态机）
+
+**视频下载（D-383）**
+- 状态机：`Paused` 是第八态（`TASK_STATES` 8 项，`LEGAL_TRANSITIONS` 16 条 = 原 13 条 +
+  `Running→Paused` / `Paused→ReadyWithInfo` / `Paused→Canceled`；`STATE_ORDINAL.Paused = 7`，
+  原 0…6 不动）。`isActive` / `isSettled` / `isRestartable` 都不含 `Paused`；新增
+  `isPausedState()`。不要新增 `Paused→Running` 直边——继续必须走 FIFO（`ReadyWithInfo`）。
+- 队列入口：`TaskQueue.pause(taskId)` / `resume(taskId)`（`ITaskQueue` 可选方法；生产实现），
+  经 `TaskDetailService.perform('pause'|'resume')` → `m5-task-handlers.ts::TASK_ACTIONS` →
+  `TASK_ACTION` 通道（action 名 `pause` / `resume`，payload 键不变）。**不要**把暂停做成
+  `cancel` 的别名或改 `cancel()` 的返回语义。
+- 暂停意图标记：`pauseRequested` 在杀进程树**之前**写入；引擎把手动暂停与取消都报成
+  `canceled` 事件，`run()` 按 `pauseRequested.delete(id)` 的结果决定 `Paused` 还是
+  `Canceled`。显式 `cancel()` 胜出（句柄分支可把 `Paused` 转 `Canceled`）；正常完成抢在
+  终止前则按 `Completed` 走，`pause()` 抛「暂停未生效」。终止失败（`handle.cancel()` 返回
+  false）**不得**转 Paused：保留 `Running` 与槽位，意图标记留在集合里（引擎已锁存取消，
+  进程真正退出时落为 `Paused`）。`pause()` 在 `run().finally` 的快照写入完成后才收到
+  `{state, persisted}`，写失败必须抛出「快照未能写入磁盘」。**意图标记的生命周期（审计坑）**：
+  `outcome.kind !== 'canceled'`（完成/失败抢占）时与 `restartTask()` / `enqueue()` / `remove()` /
+  `resume()` 时必须 `delete pauseRequested`（连同 `pauseWaiters`），否则陈旧标记会让同一
+  taskId 下一轮的 `cancel()` 被误判成 `Paused`。
+- 可暂停阶段：`pausableAtStage(lastStage)` 只放行 `null` / `fetching` / `downloading`；
+  `merging` / `postprocess` / `verifying` 拒绝。UI 的 `actionsFor` / `availability` 用同一
+  判据隐藏按钮，但**主进程仍是权威**。
+- 继续：独立 `resume()`（**禁止**复用 `restartTask`，`restart()` 对 Paused 直接拒绝）。
+  不触碰 `.part` / tempDir / request / mediaInfo；清 `lastPercent/lastDownloadedBytes/
+  lastTotalBytes/lastSpeedBps/lastEtaSec/artifactBytes/streams/streamMode/overall*/lastStage`
+  后 `Paused→ReadyWithInfo` → `pending.push` → `pump()`；快照写失败回滚原 `Paused` 对象。
+- 自动重试：`settleAutoRetryAfterRun` 对 `Paused` 清 `autoRetryRuns` 并 `clearAutoRetryState`
+  且**不排程**；`resume()` 开头也 `clearAutoRetryState`。`Paused` 不进历史、不进
+  `HISTORY_STATES`、不占槽位、重启不自动启动（`restore()` 原样保留 `Paused`）。
+- 快照：`TaskStore.TASK_STATES` 必须包含 `'Paused'`；`RECOVER_TO_CANCELED` 只有
+  `Running`/`FetchingInfo`——**不要**把 `Paused` 加进恢复改写集合。删除（`remove`）与
+  取消照常可用，main 侧 `discardTaskTempDir` 仍按原守卫清理任务临时目录。
+- 测试：`tests/unit/task-pause-resume.test.ts`（T1/T2）、
+  `tests/integration/offline/pause-resume-local.test.ts`（真实 yt-dlp 完整 vs 暂停恢复
+  逐字节对比）。
+
+**更新安装包（D-384）**
+- 链路：`AppUpdateService.download()` 默认走 `adapters/http-download.ts::resumableDownloadToFile`
+  （原 `downloadToFile` 一次性路径保持不动；注入 `downloadInstaller` 的旧离线测试仍走旧路径）。
+  `AppUpdatePhase` 含 `paused`；动作 `pause-download` / `resume-download`（`m5-settings-handlers.ts`
+  的 `APP_UPDATE_ACTIONS` 与 `shared/src/app-update.ts` 同步），`cancel-download` 语义不变。
+- 稳定路径由 `AppUpdateService.stagingTargetOf(release, asset)` 生成：
+  `<updatesDir>/<safeName>.<sha256(version|name|size|digest|url) 前16位>.download`；
+  旁路文件 `<staging>.part`（稳定部分文件）与 `<staging>.resume.json`（原子写元数据）。
+  **不要**改回随机 UUID staging 名（重启就无法发现部分下载），也**不要**把重定向后的
+  CDN 签名 URL 写进元数据（只存原始 asset URL）。
+- 恢复校验（`readValidResumeState` / `parseResumeMetadata`）：schemaVersion===1、版本/资产名/
+  原始 URL/预期大小/发布端 SHA-256 全等、`.part` 存在且大小 === `downloadedBytes`、
+  至少有一个验证器（仅强 ETag；弱 `W/` 拒收；无强 ETag 才用 Last-Modified）。任何不符 →
+  丢弃并从头下载。**不得**仅凭 `.part` 存在就续传。
+- 响应规则：206 必须校验 `Content-Range` 起始 === 本地偏移、`end === total-1`、total 匹配
+  预期大小、Content-Length 与分片一致、验证器未冲突，任一失败禁止追加并回退一次完整下载；
+  200（服务器忽略 Range 或 If-Range 失败）**绝不追加**，截断 `.part` 从 0 重写；416 本地
+  已完整（offset===expected 或 ===`bytes */total` 且 total===expected）→ 流式校验哈希
+  通过即完成，否则丢弃并最多一次从零重试，防循环；其余状态报错。恢复前必须用独立读句柄
+  流式重算已有前缀 SHA-256，不要信任缓存哈希。
+- 暂停 = 中止读取 + sync/关闭句柄 + 原子写元数据 + 保留 `.part`，返回 `{kind:'paused'}`；
+  取消 = 清理 `.part` + 元数据，返回 `{kind:'canceled'}`；网络中断保留一致部分文件后抛出；
+  大小/SHA 失败清理无效数据后抛出。校验（大小、SHA-256、PE）→ 发布（aside rename）→
+  `ready` 仍由 `finishVerifiedDownload` 完成；**未完成/未校验字节永远不能进 `ready`/`install`**。
+- 重启发现：`startup/host.ts` 启动时先调 `appUpdater.discoverPaused()`（仅本地 fs 扫描
+  `updatesDir` 的 `*.resume.json`，用 `readStoredResumeMetadata` + 重建 `AppRelease` +
+  重新推导 staging 路径 + `inspectResumeDownload` 复验，**不联网、不自动下载、不抛错**），
+  再按 `shouldAutoCheck()` 决定是否 `check()`——否则 6 h 节流会把暂停入口吞掉。
+  `check()` 不再被 `paused` 阻断：它会刷新 `latest`/说明并在同版本有效部分存在时由
+  `discoverPartial()` 恢复 `paused`；**任何失败/无新版本分支都必须先 `restorePaused()`**，
+  不能让一次失败的检查把暂停态抹成 error/idle。不同版本的旧部分不复用（staging 路径由
+  身份哈希决定）。`stagingTargetOf` 的哈希输入（version/name/size/digest/url）与
+  `discoverPaused` 重建对象必须一致，改字段时两处同步。
+- UI：`update-dialog.js` 的 `ytvdlt-update-pause`（仅 downloading）与 `ytvdlt-update-cancel`
+  （仅 paused）；主按钮 downloading 仍为取消（D-187 契约）、paused 为继续下载。设置页
+  `#settings-app-pause` **只在 live 模式动态注入**（静态 preview DOM 冻结），主按钮 paused
+  为继续下载（`resume-download`）、downloading 仍为取消下载。
+
 
 ---
 
@@ -349,6 +456,9 @@ i18n 键：`queue.autoRetry.waiting`（`{attempt}/{max}/{seconds}`）、
 | **e2e 全红** | ① 是否刚改了 UI（DOM/像素必然变）② 失败 case 的 `dom=true` 是否仍成立 ③ 是否只有预期 case 失败 | 基线是冻结快照，改 UI 不等于改坏 | 按 §6 逐 case 重建；**不要**改松断言或全量覆盖 |
 | **打包后界面还是旧的** | ① 是否先跑 `build-desktop.mjs` ② asar 内对应文件是否是新内容 ③ `package.json` 是否被构建改写未还原 | 顺序反了会把上一版前端塞进包 | 再查缓存、`dist/` 与输出目录、图标是否重生成 |
 | **改了代码没效果 / 行为异常** | ① `grep` 定位真实实现（别猜文件名）② 是否违反分层 ③ 是否改到了 fixture 分支 | 项目有多处同名的 M3/M4/M5 通道 | 再按 §1 优先级查日志与当场输出 |
+| **暂停按钮点了没反应 / 提示「当前阶段不可暂停」** | ① 任务是否已过传输阶段（`lastStage` 为 `merging` / `postprocess` / `verifying`，按 D-383 有意拒绝，等待该阶段结束）；② `logs/app-*.jsonl` / 界面消息里 `pause()` 抛出的真实原因（「无法确认下载进程已终止」= `taskkill` 失败，任务仍是 `Running` 且占槽位）；③ 是否用 `restart` 重试了暂停任务（会被拒绝，必须 `resume`）；④ 队列卡片 buttons 来自 `queue-card.js::actionsFor`，详情页来自 live 动态注入按钮 | 检查 `handle.cancel()` 的 taskkill 路径（`process-streaming.ts`，**禁止**改成 `child.kill()`）、`pauseRequested` 是否被 `cancel()` 提前清掉、`run().finally` 的 waiter 是否已回报 |
+| **暂停后恢复显示 0% / 从头上传，或重启后暂停任务消失** | ① `resume()` 清空的是运行期进度，不以暂停前百分比冒充新进度，首条进度来自引擎；② 引擎是否真在续传：看同 taskDir 的 `.part` 是否还在、恢复后第一次 `engine.download` 的 argv 是否仍在同一 tempDir（不得加 `--no-continue`）；③ 重启后消失 → 查 `tasks.json` 是否含 `"state": "Paused"`（快照写失败 `pause()` 会抛错；`TaskStore.TASK_STATES` 与 `restore()` 必须放行 Paused）；④ `.part` 只有 0 字节 → 低于随包 yt-dlp 约 256 KiB 的落盘块，见 §9 坑 92 | 查 `task-queue.ts` 的 `pauseRequested` / `settleAutoRetryAfterRun(Paused)`、`TaskStore.recover()` 是否误把 Paused 改写为 Canceled；真机 yt-dlp 续传以 L2 `pause-resume-local` 为准 |
+| **更新下载暂停后「继续」变成从头下载 / 重启后没有暂停入口** | ① 是否在恢复前触发了 `check()` 换了 `latest` 或版本/资产身份（identityHash 变化 → 旧 `.part` 不复用，安全行为）；② `.part` 与 `.resume.json` 是否存在且长度一致（不一致会按要求拒绝续传）；③ 服务器是否忽略 `Range`/`If-Range`（看是否收到 200 → 设计上必须整包重下）；④ 重启后 `paused` 只在 `check()` 命中同一版本后由 `discoverPartial()` 恢复（需 `digest` 存在）；⑤ 看 `http-download.ts` 是否仍以 `openResponse` seam 走 Electron 传输 | 检查 `stagingTargetOf` 哈希输入、`.resume.json` 的 `etag` 是否被写成弱 ETag（`W/` 会被拒）、`.part` 长度是否与 `downloadedBytes` 一致；真机网络/CDN 兼容未验收（D-384 未覆盖 ①②） |
 | **下载进度一直转圈、随后「秒完成」** | ① argv 里有没有 `--downloader aria2c`（外置下载器下 yt-dlp 不报字节，`--progress-template` 一行都不出）② `logs/app-*.jsonl` 的 `engine.download` argv 是否含 `--progress-template` ③ 用同一 URL 手工跑一次随包 yt-dlp，看 stdout 是否出现 `YTVDLT\|` 行 | 引擎只能解析它真的收到的字节；外置下载器让整条链路「安静地成功」 | 再查 `record.lastPercent` 是否被 `restart()` 清空、UI 的 `progressMode` 分支 |
 | **文件名不可读 / 中文标题变成下划线** | ① argv 里有没有 `--restrict-filenames`（语义是「只保留 ASCII」，CJK 会被删除）② `config.json` 的 `paths.restrictFilenames` ③ 模板里的空格被 `sanitizeToken` 换成 `_` 属正常（D-270 起预览与实际同链——预览同样显示 `_`） | 这两类各造成过一次业主可见的退化 | 再查 `paths.outputTemplate` 与 `withCopySuffix()` 的 `(1)` 插入位置 |
 | **主题只在设置页生效 / 重启回浅色** | ① 设置页是否还在走 `CONFIG_SET`（M3 fixture，不持久化）② `theme.js` 的 `ytvdlt.appearance` 本地缓存与 `SETTINGS_GET` 回读 ③ `<html>` 上的 `data-theme` | 真正的持久化只走 `SETTINGS_SET` → `general.theme` | 再查 `config.json` 是否被只读目录回落、`theme.css` 是否被覆盖 |
@@ -404,6 +514,9 @@ i18n 键：`queue.autoRetry.waiting`（`{attempt}/{max}/{seconds}`）、
 24. **认证通道不接受路径、不回 Cookie 值**（D-342）：`AUTH_PROFILE_LIST`（零参数）/ `AUTH_PROFILE_IMPORT`（零参数，主进程弹原生对话框并做有界读取）/ `AUTH_PROFILE_IMPORT_CONFIRM`（`importId` + 可选 `displayName` / `domains`）/ `AUTH_PROFILE_DELETE`（`profileId`）。`importId` 与 `profileId` 必须是主进程颁发的 UUID 形状，形状不对 handler 直接抛错——**渲染层没有任何字符串能进 vault 路径**（同 D-98 / D-103 的「通道不接受路径」原则）。票据绑定发起导入的 webContents（`M5Handler` 的第二个可选参数 `event`，由 `bootstrap` → `ipcRegistrar` → `mergeGateways` 一路透传），单次消费、5 分钟 TTL、最多 4 张；**票据只驻留主进程内存，不落盘暂存**。DTO 只含非敏感字段（profileId / providerId / displayName / cookieDomains / source / 时间戳 / 状态 / 计数），错误只回稳定码、不回含 Cookie 值或路径的自由文本。`deps.auth` 缺席时四个通道一律回 `AUTH_UNAVAILABLE`，不回落 fixture。
 
 25. **应用内登录通道只收 `providerId` / `profileId`**（D-346）：`AUTH_PROVIDER_LIST`（零参数）/ `AUTH_LOGIN_START` / `AUTH_LOGIN_COMPLETE` / `AUTH_LOGIN_CANCEL`（`providerId`）/ `AUTH_LOGOUT`（`profileId`）。**通道不接受 URL、来源、分区名、路径或 Cookie**——登录地址、Session Partition 与 Cookie 导出全部在主进程（`auth/auth-provider-registry.ts` + `adapters/electron-auth-session.ts`）。`providerId` 必须是注册表 id 形状（`^[a-z0-9][a-z0-9-]*$`，≤64），`profileId` 必须是 UUID 形状，形状不对 handler 直接抛错。DTO 只含非敏感字段（Provider：id / 显示名 / loginMode / supportsEmbeddedLogin；登录结果：Profile 元数据 + 验证状态 + 导出与丢弃计数）。`deps.authLogin` 缺席时五个通道一律回 `AUTH_UNAVAILABLE`；`AUTH_PROFILE_DELETE` 在 `authLogin` 在位时改走 `deleteAccount`（嵌入式账号同时清站点会话），缺席时保持 A1 行为。**`AUTH_LOGOUT` 的失败形状带 `profileRemoved`**：凭据已删、只是会话没清掉时必须如实回报，UI 不得报成「什么都没发生」。**D-351 起 `AUTH_LOGIN_COMPLETE` 不再要求登录窗口仍开着**：`active` 指向该 provider 即可读分区导出——扫码确认后用户关掉窗口是正常动作，「取消登录」才是放弃（它同时清分区）；被导航白名单拒绝的跳转会写 `auth.session` / `navigation refused`（只记 origin+path，query 永不入日志）。
+
+26. **暂停 / 继续是 `TASK_ACTION` 的独立动作**（D-383）：`TASK_ACTIONS` 与 `TaskDetailAction` 追加 `pause` / `resume`；payload 仍只允许 `taskId` / `action` / `withFiles`，不新增通道、不新增字段。失败原因由主进程 `result.message` 原样透出（不编造、不映射成取消）。`withFiles` 仍只允许 `remove`。渲染层不能传任何状态名、路径或进程号。
+27. **更新动作扩展**（D-384）：`APP_UPDATE_ACTION` 的 payload 仍只有 `action` 一键，白名单追加 `pause-download` / `resume-download`；`APP_UPDATE_STATUS` 的 `phase` 新增 `paused`（旧客户端不认识的相位应降级显示为可用/查询状态）。任何新的更新动作都必须同时改 `shared/src/app-update.ts`、`m5-settings-handlers.ts` 与 `ui` 分发，并保持 `cancel-download` 为唯一「放弃并清理」语义。
 
 ---
 
@@ -774,7 +887,10 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 
 90. **跨 `await` 的共享状态写必须串行，跨 config 域的一次保存必须一次原子写**（D-380）：`AuthLoginService` 的 `complete()` 跨 `readCookies` / HTTP probe / `saveLoginProfile` 三个异步步骤，只靠入口检查 `active` 挡不住 `cancel()` 在中间清分区并报「已取消」——随后 `complete()` 仍把已放弃会话的 Cookie 写进 Vault。所有触碰 `active` / 登录分区的操作（`start` / `complete` / `cancel` / `logout` / `deleteAccount`）必须走同一条永不 reject 的 Promise 串行队列；`ConfigStore` 的 `setDomain()` 只保证单域 persist-first，一次 IPC 保存同时写 `network` 与 `general` 时两次调用会在第二次写盘失败后留下半应用状态，必须用 `setDomains()` 一次 `persist` 落两域；`TaskQueue` 写失败回滚内存后必须再对账一次磁盘（写队列里可能还有已定格旧投影的写入），但**不要**把投影挪到写执行时——那会破坏 D-163「快照内容定格在触发写的状态」的契约。判断同类问题：找「入口检查 → 多个 await → 落盘/写凭据」或「一次用户操作 → 多次 `setDomain`」的形状，别只看单步是否原子。
 
-91. **自动重试是运行时计划，不是任务状态，更不是第二个任务队列**（D-381）：不要新增 `Retrying` / `WaitingRetry` 状态（保持 7 态 13 边），也不要把计划写进 `TaskRecord` / `tasks.json`（重启会复活定时器，违反 D-209），也不要另写一份「重置字段后重新入队」——必须复用 `restartTask`（内部统一走 `restart()` 的转移与 D-107/D-115/D-345 重置、保留 mediaInfo/request/auth 绑定）。定时器回调必须以 plan 对象 identity + 记录状态 + 错误码三重校验后才动作，否则迟到的旧回调会启动已删除/已被手动重试/已被重新排程的任务；计划只在 `running` 槽位释放后的 `run()` finally 里 arm，绝不能在 `sleep()` 里占槽。计数在排程时消耗，只有手动重试/成功/删除/重新入队才清零。
+91. **自动重试是运行时计划，不是任务状态，更不是第二个任务队列**（D-381，D-382 补齐生命周期）：不要新增 `Retrying` / `WaitingRetry` 状态（保持 7 态 13 边），也不要把计划写进 `TaskRecord` / `tasks.json`（重启会复活定时器，违反 D-209），也不要另写一份「重置字段后重新入队」——必须复用 `restartTask`（内部统一走 `restart()` 的转移与 D-107/D-115/D-345 重置、保留 mediaInfo/request/auth 绑定）。定时器回调必须以 plan 对象 identity + 记录状态 + 错误码三重校验后才动作，否则迟到的旧回调会启动已删除/已被手动重试/已被重新排程的任务；计划只在 `running` 槽位释放后的 `run()` finally 里 arm，绝不能在 `sleep()` 里占槽。计数在排程时消耗，只有手动重试/成功/取消/删除/重新入队才清零。**三个容易漏的边（D-382 审计教训）**：① 退出清理必须先 `disposeAutoRetry()` + `pauseIntake()` 再 `cancelRunningTasksForShutdown()`，否则等待重试的 Error 任务若在退出窗口内到期会拉起新的 yt-dlp 孤儿；② 自动重试决策是 run 收尾的异步结果，监听方（如自动关机）不能把 `state-changed → Error` 当最终失败，必须等 `auto-retry` 生命周期事件，并把 waiting/requeueing 当「队列未完成」；③ 倒计时秒数属于 `progressKey` 的原地 patch，不属于 `paintKey` 的整表重绘键。
+
+92. **暂停不是取消：意图由队列记，不由引擎猜；`Paused` 不许伪装成别的状态**（D-383）：引擎对「被 `taskkill /T /F` 杀死的进程」只发一条 `canceled` 事件，它不知道是暂停还是取消——`pauseRequested` 必须在杀进程**之前**写入，`run()` 只在记录仍为 `Running` 时才转 `Paused`（`cancel()` 可以把 `Paused` 再转 `Canceled`，显式取消胜出；正常完成抢占时走 `Completed`）。`handle.cancel()` 返回 false 时**不得**设置 `Paused`：保持 `Running` + 槽位，意图标记留着，等进程真正退出后诚实落为 `Paused`。`pause()` 要等 `run().finally` 里快照写入的 `{state, persisted}`，写失败必须报错（`persisted=false`）。`resume()` 是独立实现：不改 taskId/request/tempDir/`.part`，不调用 `restartTask`（那会清掉断点语义并允许错误重试），只清运行期进度（D-107 精神：不把暂停前百分比当新一轮实时进度），`Paused→ReadyWithInfo→FIFO`（禁止 `Paused→Running` 直边）。`settleAutoRetryAfterRun` 的 `Paused` 分支必须清 `autoRetryRuns` 与全部计时器/计数且不排程——等待重试的 Error 任务与用户暂停是两回事。**yt-dlp 的 `.part` 落盘粒度**：随包 2026.12.12 实测约每 256 KiB 刷新一次磁盘（`0 → 261120 → …`），在这之前暂停会留下 0 字节 `.part`（数据没丢，本来也还没落盘）——写 L2 测试或编写 UI 文案时不要承诺「暂停必有非零字节」，复现请用 ≥300 KB 且节流到暂停点之后仍有 ≥1 s 余量的夹具。`restart()` 对 Paused 必须拒绝，别让 UI 把「重试」当「继续」。
+93. **更新安装包续传：只信验证过的偏移与身份，任何「拿不准」一律回退完整重下**（D-384）：`.part` 存在不等于可续传。续传前必须过 `parseResumeMetadata`（schema/版本/资产名/原始 URL/大小/发布端 SHA-256 全等，且至少有强 ETag 或 Last-Modified；`W/` 弱 ETag 拒收）+ `.part` 实际长度 === `downloadedBytes`；任一不符丢弃重下。**只存原始 asset URL，不存 302 后的 CDN 签名 URL**（会过期、属凭据）。响应处理三原则：**206** 校验 `Content-Range` 起始/末尾/总长、Content-Length 与验证器冲突，任一失败禁止追加；**200 绝不追加**（服务器忽略 Range 或 If-Range 失败时截断 `.part` 从 0 重写）；**416** 只有本地长度已等于声明总长才走完整性校验，否则丢弃并**最多一次**从零重试。恢复前用独立句柄流式重算已有前缀哈希（不信任 checkpoint）；checkpoint 每 ~2 MiB / 1 s 一次（fsync + 原子元数据）。暂停保留 `.part`+元数据，取消删除两者，网络中断保留一致部分后抛出——**不要**把「paused」当错误，也不要在 error 上伪装 paused。staging 基名必须稳定且按身份哈希隔离（`<safeName>.<hash16>.download`），新版本不得复用旧 `.part`；`ready`/`install` 只认校验通过并已发布到 canonical 名称的文件。旧一次性注入通道（`deps.downloadInstaller`）保留给既有离线测试，不要为统一两条流改动其行为。
 
 分诊顺序与这些坑的对应关系见 §4；**§4 给顺序，本节给原理，不重复叙述事故经过**。
 
@@ -822,6 +938,11 @@ remote: - Required status check "typecheck · tests · gates (windows-latest)" i
 | **取消登录会清掉站点会话**（D-349）：这是刻意行为（「取消」= 放弃这次登录），代价是误点后要重新输密码；已保存的 Profile 不受影响。打包版上**未真机验证** `session.clear()` 紧跟 `close()` 的稳定性 | `apps/desktop/src/main/auth/auth-login-service.ts::cancel`；口径见 D-349「未覆盖」④⑦ |
 | **A3 未做真机验证**（铁律 9）：登录窗口、`persist:` 分区、`clearStorageData` / `clearCache` / `flushStore`、探测请求都没有在打包版跑过一次；探测走 Node 栈、不走系统代理，需要代理的站点会得到 `site-unavailable`；D-348 的探针用的是开发树里的 Electron 45.2.2，不是 `dist-*` 安装版 | 同上；口径见 D-346「未覆盖」②⑤、D-348「未覆盖」⑥ |
 | **A4 的条款结论已被 D-348 修正**：D-347 曾以「条款禁止自动化访问 / 下载 / 绕过安全功能」为由把三站全部排除；D-348 改判为**四环节口径**（本人登录 → 导出本人 Cookie → 引擎带 Cookie 发正常请求 → 站点按账号状态返回或拒绝），①②③ 属功能本身、④ 是最终结果，站点拒绝就如实报失败。**仍然禁止的是绕过**（DRM / 付费墙 / 验证码 / 反机器人 / 地区与年龄限制 / PO Token）。**手动导入对某站是否有效仍未实测**（需要真实账号） | `apps/desktop/src/main/auth/auth-provider-registry.ts`（已登记三站）；条款原文见 D-347，改判理由与实测证据见 D-348 |
+
+| **视频暂停 / 续传的安装版真机人工验收未做（D-383）**：源码、L0 单测（`task-pause-resume.test.ts` 25 项）与 L2 真实 yt-dlp 离线测试（`pause-resume-local.test.ts`）已通过，但**未在打包安装版 Electron 窗口**点按队列页／详情页暂停按钮、验证 kill 失败提示、重启后恢复与多任务并发场景 | `packages/core/src/task-queue/task-queue.ts`、`packages/ui/src/pages/queue/queue-card.js`、`docs/DECISIONS.md` D-383「未覆盖」 |
+| **暂停后 `.part` 可能为 0 字节（随包 yt-dlp 约 256 KiB 落盘粒度）**：在第一次刷盘前暂停不会留下可续字节（数据未丢，续传从 0 开始）；真实大文件通常远超阈值，但 UI/文档不得承诺「任何时刻暂停都有非零部分文件」 | `resources/runtime/win-x64/yt-dlp.exe` 行为、`docs/DECISIONS.md` D-383「未覆盖」② |
+| **更新续传未在真实 GitHub/CDN 与 Electron `net.request()` 代理环境验收（D-384）**：本层只经本地 HTTP fixture + `openResponse` seam 验证 206/200/416 与验证器逻辑；真实 CDN 对 `Range`/`If-Range` 的行为、302 跳转后头部保留、安装版 GUI 暂停/继续/取消/重启发现均待业主真机确认 | `apps/desktop/src/main/adapters/http-download.ts`、`app-update-service.ts`、`docs/DECISIONS.md` D-384「未覆盖」①②③ |
+| **未发布的遗留部分文件不主动清理（D-384）**：用户跳过该版本或升级后，旧版本目录里的 `*.download.part` / `*.resume.json` 不会自动删除（与既有 `.replaced-*` 同类边界；未完成文件绝不进入安装流程） | `app-update-service.ts::stagingTargetOf`、`docs/DECISIONS.md` D-384「未覆盖」④ |
 
 > 这张表会随开发推进变短。**完成一项就删一行**，不要留着写「已做」——那是本手册最容易腐烂的地方。
 >

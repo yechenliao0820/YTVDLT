@@ -1,15 +1,21 @@
 /** Task state machine + serializable snapshots. Pure types only. */
-import type { AppError } from './errors.js';
+import type { AppError, ErrorCode } from './errors.js';
 import type { MediaInfo } from './media.js';
 import type { DownloadRequest } from './request.js';
 import type { EngineEvent, EngineStage } from './events.js';
 import type { StreamAggregateMode, StreamProgressSnapshot } from './progress.js';
 import type { SubtitleFileLink, SubtitleOutcome } from './subtitle-artifact.js';
 
-/** 7 states, aligned with Seal `Task.kt`. `Completed` is terminal. */
+/**
+ * 8 states, aligned with Seal `Task.kt` (the original 7) plus D-383 `Paused`.
+ * `Completed` is terminal. `Paused` is a resting state: not terminal, not a
+ * failure, not canceled — it keeps its partial files and resumes through the
+ * ordinary FIFO (Paused -> ReadyWithInfo -> Running).
+ */
 export type TaskState =
   | 'Idle' | 'FetchingInfo' | 'ReadyWithInfo'
-  | 'Running' | 'Completed' | 'Error' | 'Canceled';
+  | 'Running' | 'Completed' | 'Error' | 'Canceled'
+  | 'Paused';
 
 export type DownloadKind = 'video' | 'audio';
 
@@ -124,7 +130,24 @@ export interface TaskSnapshot {
   tasks: TaskRecord[];
 }
 
-/** TaskQueue outward events: state changes + frozen engine events. */
+/**
+ * D-382: runtime auto-retry lifecycle signal (never persisted, no TaskRecord
+ * field). `waiting` = a timer is armed; `requeueing` = the timer fired and the
+ * task is re-entering the FIFO; `exhausted` = all automatic retries were used
+ * and the last failure is still retryable; `stopped` = the cycle ended for any
+ * other reason (non-retryable error, allowlist miss, snapshot write failure).
+ */
+export type AutoRetryEventPhase = 'waiting' | 'requeueing' | 'exhausted' | 'stopped';
+
+export interface AutoRetryEvent {
+  readonly type: 'auto-retry';
+  readonly taskId: string;
+  readonly phase: AutoRetryEventPhase;
+  readonly errorCode?: ErrorCode;
+}
+
+/** TaskQueue outward events: state changes + auto-retry lifecycle + frozen engine events. */
 export type TaskEvent =
   | { type: 'state-changed'; taskId: string; from: TaskState; to: TaskState }
+  | AutoRetryEvent
   | EngineEvent;

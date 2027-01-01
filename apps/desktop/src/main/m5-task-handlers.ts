@@ -22,6 +22,8 @@ import { discardTaskTempDir, tempDirOf } from './task-temp-cleanup.js';
 
 const TASK_ACTIONS: readonly TaskDetailAction[] = [
   'open-file', 'open-folder', 'copy-url', 'copy-error-report', 'cancel', 'remove', 'retry',
+  // D-383: pause / resume — distinct intents, never aliases of cancel / retry.
+  'pause', 'resume',
 ];
 
 const MAX_TEMPLATE_ARGS = 32;

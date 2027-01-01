@@ -191,11 +191,31 @@
       hide();
     });
 
+    // D-383: pause button (downloading only) and a secondary cancel button
+    // (paused only). The primary button keeps its existing cancel role while
+    // downloading (D-187 contract), becomes 继续下载 when paused.
+    var pause = el('button', buttonStyle, t('update.pauseDownload'));
+    pause.type = 'button';
+    pause.id = 'ytvdlt-update-pause';
+    pause.style.display = 'none';
+    pause.addEventListener('click', function () {
+      if (state !== null && state.phase === 'downloading') act('pause-download', false);
+    });
+
+    var cancelSecondary = el('button', buttonStyle, t('update.cancelDownload'));
+    cancelSecondary.type = 'button';
+    cancelSecondary.id = 'ytvdlt-update-cancel';
+    cancelSecondary.style.display = 'none';
+    cancelSecondary.addEventListener('click', function () {
+      if (state !== null && state.phase === 'paused') act('cancel-download', false);
+    });
+
     var primary = el('button', primaryStyle, t('update.download'));
     primary.type = 'button';
     primary.id = 'ytvdlt-update-primary';
     primary.addEventListener('click', function () {
       if (downloadPending || (state !== null && state.phase === 'downloading')) { act('cancel-download', false); return; }
+      if (state !== null && state.phase === 'paused') { act('resume-download', false); return; }
       if (state !== null && state.phase === 'ready') { act('install', false); return; }
       act('download', false);
     });
@@ -203,6 +223,8 @@
     actions.appendChild(spacer);
     actions.appendChild(page);
     actions.appendChild(later);
+    actions.appendChild(pause);
+    actions.appendChild(cancelSecondary);
     actions.appendChild(primary);
     box.appendChild(actions);
 
@@ -220,7 +242,8 @@
       backdrop: backdrop, sub: sub, notes: notes, notesTitle: notesTitle,
       progress: progress,
       bar: fill, progressText: progressText, hint: hint,
-      primary: primary, page: page, skip: skipBox
+      primary: primary, page: page, skip: skipBox,
+      pause: pause, cancelSecondary: cancelSecondary
     };
   }
 
@@ -349,8 +372,9 @@
     paintNotes(blocks, omitted);
 
     var downloading = state.phase === 'downloading' || downloadPending;
+    var paused = state.phase === 'paused' && !downloadPending;
     var ready = state.phase === 'ready';
-    var showProgress = downloading || ready;
+    var showProgress = downloading || ready || paused;
     nodes.progress.style.display = showProgress ? 'flex' : 'none';
     nodes.progress.setAttribute('hidden', showProgress ? 'false' : 'true');
     if (showProgress) {
@@ -360,10 +384,13 @@
         ? Math.max(0, Math.min(100, (downloaded / totalBytes) * 100))
         : 0;
       nodes.bar.style.width = percent.toFixed(1) + '%';
-      nodes.progressText.textContent = t('update.downloading', {
+      nodes.progressText.textContent = (paused ? t('update.paused', {
         done: formatBytes(downloaded),
         total: totalBytes === null ? '—' : formatBytes(totalBytes)
-      }) + ' · ' + percent.toFixed(1) + '%';
+      }) : t('update.downloading', {
+        done: formatBytes(downloaded),
+        total: totalBytes === null ? '—' : formatBytes(totalBytes)
+      })) + ' · ' + percent.toFixed(1) + '%';
     }
 
     if (actionError !== '') {
@@ -385,10 +412,20 @@
       nodes.hint.textContent = '';
     }
 
-    nodes.primary.textContent = downloading ? t(cancelling ? 'update.cancelling' : 'update.cancelDownload') : (ready ? t('update.install') : t('update.download'));
-    nodes.primary.disabled = downloading ? cancelling : (busy || (!state.canAutoInstall && !ready));
+    nodes.primary.textContent = downloading ? t(cancelling ? 'update.cancelling' : 'update.cancelDownload')
+      : paused ? t('update.resumeDownload')
+        : (ready ? t('update.install') : t('update.download'));
+    nodes.primary.disabled = downloading ? cancelling : (busy || (!state.canAutoInstall && !ready && !paused));
     nodes.page.disabled = busy;
     nodes.skip.disabled = busy;
+    if (nodes.pause) {
+      nodes.pause.style.display = downloading ? '' : 'none';
+      nodes.pause.disabled = busy || cancelling;
+    }
+    if (nodes.cancelSecondary) {
+      nodes.cancelSecondary.style.display = paused ? '' : 'none';
+      nodes.cancelSecondary.disabled = busy;
+    }
   }
 
   function apply(next) {
@@ -405,13 +442,13 @@
     // `checking` keeps an open dialog open (e.g. a manual re-check); it must not
     // pop a NEW dialog, and it must not close one the user is reading.
     var visible = nodes !== null && nodes.backdrop.getAttribute('hidden') === 'false';
-    if (next.phase === 'available' && !suppressed && !visible) {
+    if ((next.phase === 'available' || next.phase === 'paused') && !suppressed && !visible) {
       show();
       paint();
       return;
     }
-    if (next.phase === 'available' || next.phase === 'downloading' || next.phase === 'ready'
-      || next.phase === 'error') {
+    if (next.phase === 'available' || next.phase === 'downloading' || next.phase === 'paused'
+      || next.phase === 'ready' || next.phase === 'error') {
       if (visible) paint();
       return;
     }
@@ -425,8 +462,9 @@
     var api = bridge();
     if (api === null) return;
     if (action === 'cancel-download' && cancelling) return;
+    if (action === 'pause-download' && state !== null && state.phase === 'paused') return;
     var version = ++actionVersion;
-    if (action === 'download') downloadPending = true;
+    if (action === 'download' || action === 'resume-download') downloadPending = true;
     if (action === 'cancel-download') cancelling = true;
     actionError = '';
     busy = true;
@@ -444,7 +482,7 @@
     }
     Promise.resolve(pending).then(function (result) {
       if (version !== actionVersion) return;
-      if (action === 'cancel-download') actionVersion += 1;
+      if (action === 'cancel-download' || action === 'pause-download') actionVersion += 1;
       downloadPending = false;
       cancelling = false;
       busy = false;

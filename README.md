@@ -217,6 +217,24 @@ filesystem. `scripts/check-layering.mjs` enforces the boundary.
   exhausted — retry manually" while keeping the real error and manual retry; manual
   retry or removal cancels a pending wait immediately, and a restart never resumes
   an unstarted retry. (D-381)
+- **Pause and resume downloads (D-383).** A running transfer can be paused in the
+  queue card or the detail page; the process tree is killed with `taskkill /T /F`
+  (no orphaned ffmpeg), the `.part` data in the per-task temp dir is kept, the
+  slot is released and the FIFO starts the next task. Resuming uses the same
+  task id / request / temp dir, re-enters the FIFO and lets yt-dlp continue
+  natively. Paused is a real state (`Running→Paused→ReadyWithInfo`, never
+  Completed / Canceled / Error, never auto-retried, never auto-started on boot,
+  never written to history). Pausing is refused once merging / post-processing
+  / verification has started. A task left Paused survives a restart.
+- **Pause and resume the app-update download (D-384).** The installer download
+  is pausable too: a stable `.part` file plus atomic resume metadata (version,
+  asset, size, published SHA-256, original asset URL, strong ETag or
+  Last-Modified) live beside the staging file. Resume sends `Range` + `If-Range`
+  and validates `206 Content-Range`, `416` and validator conflicts strictly;
+  `200` falls back to a full re-download and never appends. A restarted app
+  detects a valid partial as `paused` and never resumes the network on its own;
+  `cancel` deletes the partial; only bytes that pass size + SHA-256 + PE checks
+  and the existing publish-aside flow ever become `ready` / installable.
 - Cancel, retry, open file, open folder, multi-select, sort, bulk delete and
   clear history.
 
@@ -501,8 +519,8 @@ state of the repository (per-release numbers live in
 | Gate | Result |
 |---|---|
 | `pnpm typecheck` | 5/5 workspace packages successful (per-package `tsc --noEmit`) |
-| Unit / contract / integration tests | **4,316 passed, 6 skipped (capability-gated), 0 failed across 248 files** (unit / contract: 235 files, 4,273 passed; integration: 13 files, 43 passed) |
-| Coverage | statements 93.35% / branches 86.83% / functions 94.28% / lines 93.35% (floor 70, not raised; the zero-dependency UI itself is covered too) |
+| Unit / contract / integration tests | **4,328 passed, 6 skipped (capability-gated), 0 failed across 248 files** (unit / contract: 235 files, 4,285 passed; integration: 13 files, 43 passed) |
+| Coverage | statements 93.37% / branches 86.89% / functions 94.29% / lines 93.37% (floor 70, not raised; the zero-dependency UI itself is covered too) |
 | Screenshot E2E | 31/31 cases + 5/5 deliberate negative checks; screenshot baselines untouched by the recent audit-repair rounds |
 | `check-layering` / `frozen-gate` / `request.ts` freeze | 0 violations / passed / byte-identical |
 | CI | GitHub Actions (`ci.yml`, `windows-latest`) runs typecheck, the full suite with coverage, layering and the frozen-file gate on every push to `main` and every PR; branch protection requires it to pass before merge, and all actions are pinned to commit SHAs |

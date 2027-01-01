@@ -6,6 +6,26 @@
 
 ## 未发布（待下一版）
 
+- **视频下载暂停 / 断点续传（D-383）**：任务状态机追加 `Paused`（`Running→Paused`、
+  `Paused→ReadyWithInfo`、`Paused→Canceled`；原有 13 条合法转移全部保留，共 8 态 16 边）。
+  队列新增 `pause(taskId)` / `resume(taskId)` 与 `TASK_ACTION` 的 `pause` / `resume` 动作；
+  暂停经引擎句柄的 `taskkill /T /F` 终止进程树并等待运行真正结束，保留 `.part`／分片数据，
+  释放并发槽位并由 FIFO 补位；继续下载沿用原 taskId／请求／输出目录／tempDir，重新进入
+  FIFO 由 yt-dlp 原生续传，清除运行期进度显示但保留断点文件。仅在传输阶段可暂停（合并／
+  后处理／校验阶段明确拒绝）；终止失败保持 `Running` 且不释放槽位；暂停请求与正常完成／
+  取消竞态按真实结果回报；`Paused` 不属于失败，不触发智能自动重试、不写历史、不进
+  `tasks.json` 之外的状态转换，重启后保留为 `Paused` 且不自动启动；删除／取消路径保持原
+  有的所有权与清理规则。队列卡片与详情页新增暂停／继续／取消按钮（静态 fixture 基线 DOM
+  不变）。另记录：本机随包 yt-dlp 的 `.part` 落盘粒度为约 256 KiB，早于首次刷盘暂停会得到
+  0 字节 `.part`（详见 D-383「未覆盖」）。
+- **软件本体更新安装包暂停 / HTTP Range 断点续传（D-384）**：`AppUpdatePhase` 追加
+  `paused`，`AppUpdateAction` 追加 `pause-download` / `resume-download`（IPC 白名单同步）。
+  新增可恢复下载器（稳定 `.part`、原子续传元数据、流式 SHA-256 初始化、`Range` +
+  `If-Range`、206/200/416 与验证器严格校验、失败保留一致部分文件、取消清理、暂停保留），
+  `AppUpdateService` 下载改用该链路，暂停中止网络并保留已保存字节，继续从真实文件大小续传，
+  重启后识别有效部分文件为 `paused` 且不自动联网，取消删除部分文件；校验和安装阶段不允许
+  暂停，未完成／未验证文件永不进入 `ready` 与安装。更新弹窗与设置页新增暂停／继续／取消
+  入口（中英同步），静态基线 DOM 不变。旧的一次性注入下载通道保留给既有离线测试。
 - **智能失败自动重试（Smart Automatic Retry，D-381）**：任务因可恢复的临时故障失败时
   （`NETWORK_TIMEOUT` / `DNS_FAILURE` / `HTTP_429` / `SITE_UNAVAILABLE` / `EJS_FAILED`，
   且 `retryable === true`），自动等待后重新入队，最多自动重试 3 次（总计最多 4 次执行）：

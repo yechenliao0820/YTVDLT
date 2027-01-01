@@ -236,6 +236,20 @@ export interface ITaskQueue {
    * dir, manifest and output file.
    */
   restart(taskId: string): Promise<void>;
+  /**
+   * D-383 (append-only, optional): pause a Running task in its transfer stage.
+   * Resolves once the process tree is dead, the record is `Paused` and the
+   * snapshot was written; throws with a user-readable reason otherwise (the
+   * record then keeps Running and its slot). Optional so legacy test doubles
+   * keep compiling; the production queue always implements it.
+   */
+  pause?(taskId: string): Promise<void>;
+  /**
+   * D-383 (append-only, optional): resume a `Paused` task through the FIFO
+   * (Paused -> ReadyWithInfo -> Running), keeping taskId / request / tempDir /
+   * partial files. Throws when the task is not Paused or the write failed.
+   */
+  resume?(taskId: string): Promise<void>;
   get(taskId: string): TaskRecord | undefined;
   list(): readonly TaskRecord[];
   onEvent(listener: (e: TaskEvent) => void): () => void;

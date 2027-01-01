@@ -7,7 +7,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import {
   AUTO_RETRY_ALLOWLIST, AUTO_RETRY_MAX_ATTEMPTS, AUTO_RETRY_DELAYS_MS,
-  AUTO_RETRY_429_DELAYS_MS, autoRetryDelayMs, decideAutoRetry, isAutoRetryEligible,
+  AUTO_RETRY_429_DELAYS_MS, autoRetryDelayMs, decideAutoRetry,
   createDefaultAutoRetryScheduler,
 } from '@ytvdlt/core';
 import type { AppError, ErrorCode } from '@ytvdlt/shared';
@@ -29,7 +29,6 @@ describe('D-381 · error classification', () => {
     (code) => {
       const decision = decideAutoRetry(err(code, true), 0);
       expect(decision).toMatchObject({ allowed: true, errorCode: code, attempt: 1, maxAttempts: 3 });
-      expect(isAutoRetryEligible(err(code, true))).toBe(true);
     },
   );
 
@@ -37,7 +36,6 @@ describe('D-381 · error classification', () => {
     'allowlisted %s with retryable:false is refused — the flag is an independent veto',
     (code) => {
       expect(decideAutoRetry(err(code, false), 0)).toEqual({ allowed: false, reason: 'not-retryable' });
-      expect(isAutoRetryEligible(err(code, false))).toBe(false);
     },
   );
 

@@ -6,10 +6,13 @@
  * state a human can observe (queue state, DTO view, snapshot, log lines).
  */
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   TaskQueue, HistoryStore, type AutoRetryScheduler, type AutoRetryTimerHandle, type TaskQueueDeps,
 } from '@ytvdlt/core';
 import { toTaskDetail, toTaskListItem } from '../../apps/desktop/src/main/m5-contracts.js';
+import { cancelRunningTasksForShutdown } from '../../apps/desktop/src/main/shutdown-cancel.js';
+import { createPowerOffService } from '../../apps/desktop/src/main/power-off-service.js';
 import type {
   AppError, DownloadEngine, DownloadRequest, EngineEvent, ErrorCode, MediaInfo, TaskRecord, TaskSnapshot,
 } from '@ytvdlt/shared';
@@ -864,5 +867,245 @@ describe('D-381 · the retry reuses restart() semantics exactly', () => {
     expect(serialised).not.toContain('SECRET-TOKEN-123');
     expect(serialised).not.toContain('cookies');
     expect(serialised).not.toContain('https://example.org');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// D-382 (audit P1-1 / P3-1 / P4-1 / P4-2) — shutdown, lifecycle events, markers
+// ---------------------------------------------------------------------------
+
+describe('D-382 · disposeAutoRetry and quit-time safety (audit P1-1)', () => {
+  it('disposeAutoRetry cancels every armed timer and clears runtime state; a late advance starts nothing', async () => {
+    const { queue, engine, scheduler } = setup();
+    engine.scripts.set('t1', [{ fail: appError('NETWORK_TIMEOUT') }, 'completed']);
+    engine.scripts.set('t2', [{ fail: appError('HTTP_429') }, 'completed']);
+    await queue.enqueue(record('t1'));
+    await queue.enqueue(record('t2'));
+    await flush();
+    expect(queue.autoRetryOf('t1')?.phase).toBe('waiting');
+    expect(queue.autoRetryOf('t2')?.phase).toBe('waiting');
+    expect(scheduler.liveTimers()).toBe(2);
+
+    queue.disposeAutoRetry();
+    expect(scheduler.liveTimers()).toBe(0);
+    expect(queue.autoRetryOf('t1')).toBeUndefined();
+    expect(queue.autoRetryOf('t2')).toBeUndefined();
+    const internal = queue as unknown as {
+      autoRetryPlans: Map<string, unknown>; autoRetryUsed: Map<string, number>;
+      autoRetryRuns: Map<string, unknown>; autoRetryExhausted: Set<string>;
+    };
+    expect(internal.autoRetryPlans.size).toBe(0);
+    expect(internal.autoRetryUsed.size).toBe(0);
+    expect(internal.autoRetryRuns.size).toBe(0);
+    expect(internal.autoRetryExhausted.size).toBe(0);
+
+    scheduler.advance(600000);
+    await flush();
+    expect(engine.downloadCalls.get('t1')).toBe(1);
+    expect(engine.downloadCalls.get('t2')).toBe(1);
+    expect(queue.get('t1')?.state).toBe('Error');
+    expect(queue.get('t2')?.state).toBe('Error');
+
+    // A callback that was already queued before cancel still cannot start anything.
+    scheduler.scheduled[0]?.onDue();
+    await flush();
+    expect(engine.downloadCalls.get('t1')).toBe(1);
+  });
+
+  it('quit sequence (dispose + pauseIntake + cancel) never spawns a fresh run for a waiting task', async () => {
+    const { queue, engine, scheduler } = setup({ concurrency: 1 });
+    engine.scripts.set('t1', [{ fail: appError('NETWORK_TIMEOUT') }, 'completed']);
+    engine.scripts.set('t2', ['hold']);
+    engine.scripts.set('t3', ['completed']);
+    await queue.enqueue(record('t1'));
+    await flush();
+    expect(queue.autoRetryOf('t1')?.phase).toBe('waiting');
+    await queue.enqueue(record('t2'));
+    await flush();
+    expect(engine.active.has('t2')).toBe(true);
+    await queue.enqueue(record('t3'));
+    await flush();
+    expect(queue.isPending('t3')).toBe(true);
+
+    // The quit pipeline's D-382 prefix: disarm auto retries and stop intake
+    // BEFORE cancelling in-flight downloads.
+    queue.disposeAutoRetry();
+    queue.pauseIntake();
+    const report = await cancelRunningTasksForShutdown(queue);
+    // D-247/D-255: the running download and the parked queued task are both
+    // cancelled (the queued one is dropped from the FIFO, never started).
+    expect(report.tasks.map((task) => `${task.taskId}=${task.outcome}`))
+      .toEqual(['t2=confirmed', 't3=confirmed']);
+    expect(queue.get('t2')?.state).toBe('Canceled');
+
+    // The 3 s plan would have fired here; nothing starts a fresh run.
+    scheduler.advance(3000);
+    await flush();
+    expect(engine.downloadCalls.get('t1')).toBe(1);
+    expect(queue.get('t1')?.state).toBe('Error');
+    expect(queue.get('t3')).toBeUndefined();
+    expect(engine.downloadCalls.get('t3')).toBeUndefined();
+  });
+
+  it('the production quit pipeline disarms auto retry and pauses intake before cancelling', () => {
+    const source = readFileSync(
+      new URL('../../apps/desktop/src/main/startup/shutdown.ts', import.meta.url), 'utf8',
+    );
+    const dispose = source.indexOf('queue.disposeAutoRetry();');
+    const pause = source.indexOf('queue.pauseIntake();');
+    const cancel = source.indexOf('cancelRunningTasksForShutdown(queue)');
+    expect(dispose).toBeGreaterThan(-1);
+    expect(pause).toBeGreaterThan(-1);
+    expect(cancel).toBeGreaterThan(-1);
+    expect(dispose).toBeLessThan(cancel);
+    expect(pause).toBeLessThan(cancel);
+  });
+});
+
+describe('D-382 · lifecycle events, cancel cleanup and exhausted marker (audit P3-1 / P4-1 / P4-2)', () => {
+  it('emits waiting → requeueing for a retryable failure, and stopped for a plain non-eligible failure', async () => {
+    const { queue, engine, scheduler } = setup();
+    const events: string[] = [];
+    queue.onEvent((event) => {
+      if (event.type === 'auto-retry') {
+        events.push(`${event.phase}:${event.taskId}:${event.errorCode ?? 'none'}`);
+      }
+    });
+    engine.scripts.set('t1', [{ fail: appError('NETWORK_TIMEOUT') }, 'completed']);
+    engine.scripts.set('t2', [{ fail: appError('HTTP_403', false) }]);
+    await queue.enqueue(record('t1'));
+    await flush();
+    expect(events).toEqual(['waiting:t1:NETWORK_TIMEOUT']);
+
+    scheduler.advance(3000);
+    await flush();
+    expect(queue.get('t1')?.state).toBe('Completed');
+    expect(events).toEqual(['waiting:t1:NETWORK_TIMEOUT', 'requeueing:t1:NETWORK_TIMEOUT']);
+
+    await queue.enqueue(record('t2'));
+    await flush();
+    expect(events.at(-1)).toBe('stopped:t2:HTTP_403');
+    expect(queue.autoRetryOf('t2')).toBeUndefined();
+  });
+
+  it('a canceled auto-retry run clears its consumed counter (audit P4-1)', async () => {
+    const { queue, engine, scheduler } = setup();
+    engine.scripts.set('t1', [{ fail: appError('NETWORK_TIMEOUT') }, 'hold']);
+    await queue.enqueue(record('t1'));
+    await flush();
+    scheduler.advance(3000);
+    await flush();
+    expect(engine.active.has('t1')).toBe(true); // second run is executing
+    expect(queue.get('t1')?.state).toBe('Running');
+
+    await expect(queue.cancel('t1')).resolves.toBe(true);
+    await flush();
+    expect(queue.get('t1')?.state).toBe('Canceled');
+    const internal = queue as unknown as {
+      autoRetryUsed: Map<string, number>; autoRetryExhausted: Set<string>;
+      autoRetryRuns: Map<string, unknown>; autoRetryPlans: Map<string, unknown>;
+    };
+    expect(internal.autoRetryUsed.has('t1')).toBe(false);
+    expect(internal.autoRetryExhausted.has('t1')).toBe(false);
+    expect(internal.autoRetryRuns.size).toBe(0);
+    expect(internal.autoRetryPlans.size).toBe(0);
+    expect(queue.autoRetryOf('t1')).toBeUndefined();
+  });
+
+  it('a 4th failure with a non-retryable code is STOPPED, never shown as "retries exhausted" (audit P4-2)', async () => {
+    const { queue, engine, scheduler, mem } = setup();
+    const transient = { fail: appError('NETWORK_TIMEOUT') } as const;
+    const blocked = { fail: appError('HTTP_403', false) } as const;
+    engine.scripts.set('t1', [transient, transient, transient, blocked]);
+    await queue.enqueue(record('t1'));
+    await flush();
+    scheduler.advance(3000); await flush();
+    scheduler.advance(9000); await flush();
+    scheduler.advance(27000); await flush();
+
+    expect(engine.downloadCalls.get('t1')).toBe(4);
+    expect(queue.get('t1')?.state).toBe('Error');
+    expect(queue.get('t1')?.error?.code).toBe('HTTP_403');
+    // Budget is numerically spent, but the cycle ended because the final error
+    // is not auto-retryable — no misleading "exhausted" badge.
+    expect(queue.autoRetryOf('t1')).toBeUndefined();
+    const logs = logsOf(mem);
+    expect(logs.some((line) => line['event'] === 'auto-retry.exhausted')).toBe(false);
+    expect(logs.find((line) => line['event'] === 'auto-retry.stopped')).toMatchObject({
+      payload: { taskId: 't1', finalErrorCode: 'HTTP_403', reason: 'not-retryable' },
+    });
+
+    // Control: the same budget ending on a retryable failure IS exhausted.
+    const control = setup();
+    control.engine.scripts.set('t2', [transient, transient, transient, transient]);
+    await control.queue.enqueue(record('t2'));
+    await flush();
+    control.scheduler.advance(3000); await flush();
+    control.scheduler.advance(9000); await flush();
+    control.scheduler.advance(27000); await flush();
+    expect(control.queue.autoRetryOf('t2')).toEqual({ phase: 'exhausted', attempt: 3, maxAttempts: 3 });
+  });
+
+  it('real TaskQueue × PowerOffService: waiting/retry success starts the countdown, exhaustion cancels as failed', async () => {
+    const spawnRecorder = () => {
+      const calls: Array<{ args: readonly string[] }> = [];
+      return {
+        calls,
+        spawn: (command: string, args: readonly string[]) => {
+          calls.push({ args: [...args] });
+          return {
+            once(event: string, listener: (value: never) => void) {
+              if (event === 'exit') (listener as unknown as (code: number) => void)(0);
+            },
+            unref: () => undefined,
+          };
+        },
+      };
+    };
+
+    // Success path: a retryable failure must NOT cancel the armed shutdown;
+    // only the successful retry's Completed event lets the countdown begin.
+    const first = setup();
+    const firstSpawn = spawnRecorder();
+    const firstPower = createPowerOffService({
+      supported: true, queue: first.queue, spawn: firstSpawn.spawn,
+      now: () => first.scheduler.now, schedule: () => () => undefined,
+    });
+    first.engine.scripts.set('t1', [{ fail: appError('NETWORK_TIMEOUT') }, 'completed']);
+    firstPower.arm();
+    await first.queue.enqueue(record('t1'));
+    await flush();
+    expect(firstPower.status()).toMatchObject({ armed: true, phase: 'idle', failedTasks: 0 });
+    expect(firstSpawn.calls).toHaveLength(0);
+
+    first.scheduler.advance(3000);
+    await flush();
+    expect(first.queue.get('t1')?.state).toBe('Completed');
+    expect(firstSpawn.calls).toHaveLength(1);
+    expect(firstSpawn.calls[0]?.args[0]).toBe('/s');
+    expect(firstPower.status()).toMatchObject({ phase: 'counting', armed: true, failedTasks: 0 });
+    firstPower.dispose();
+
+    // Exhaustion path: only the 4th (final) failure cancels the shutdown.
+    const second = setup();
+    const secondSpawn = spawnRecorder();
+    const secondPower = createPowerOffService({
+      supported: true, queue: second.queue, spawn: secondSpawn.spawn,
+      now: () => second.scheduler.now, schedule: () => () => undefined,
+    });
+    const fail = { fail: appError('NETWORK_TIMEOUT') } as const;
+    second.engine.scripts.set('t2', [fail, fail, fail, fail]);
+    secondPower.arm();
+    await second.queue.enqueue(record('t2'));
+    await flush();
+    second.scheduler.advance(3000); await flush();
+    second.scheduler.advance(9000); await flush();
+    second.scheduler.advance(27000); await flush();
+    expect(second.queue.autoRetryOf('t2')).toEqual({ phase: 'exhausted', attempt: 3, maxAttempts: 3 });
+    expect(secondPower.status()).toMatchObject({
+      armed: false, phase: 'canceled', reason: 'failed', failedTasks: 1,
+    });
+    expect(secondSpawn.calls).toHaveLength(0);
+    secondPower.dispose();
   });
 });

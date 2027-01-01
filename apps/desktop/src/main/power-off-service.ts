@@ -65,6 +65,8 @@ export interface PowerOffStatus {
 export interface PowerOffQueue {
   list(): readonly { readonly id: string; readonly state: string }[];
   isPending?(taskId: string): boolean;
+  /** D-382: runtime auto-retry view; waiting/requeueing mean "still unfinished". */
+  autoRetryOf?(taskId: string): { readonly phase: string } | undefined;
   onEvent(listener: (event: TaskEvent) => void): () => void;
 }
 
@@ -168,6 +170,13 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
   let cancelWanted = false;
   let cancelReason: PowerOffReason = 'user';
   let settleTimer: (() => void) | null = null;
+  /**
+   * D-382: Errors whose auto-retry decision has not arrived yet. The queue
+   * emits the decision only after releasing the slot and writing the snapshot,
+   * so the task must read as "unfinished" in between (never triggers a
+   * premature shutdown, never counts as a final failure yet).
+   */
+  let pendingErrorDecisions = 0;
 
   function status(): PowerOffStatus {
     const secondsLeft = phase === 'counting'
@@ -185,6 +194,7 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
 
   /** Every record settled AND nothing parked in the FIFO. */
   function queueIdle(): boolean {
+    if (pendingErrorDecisions > 0) return false;
     const records = queue.list();
     for (const record of records) {
       if (ACTIVE_STATES.indexOf(record.state) !== -1) return false;
@@ -192,6 +202,15 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
     if (typeof queue.isPending === 'function') {
       for (const record of records) {
         if (queue.isPending(record.id) === true) return false;
+      }
+    }
+    // D-382: a failed task waiting for (or re-entering after) its automatic
+    // retry is not "unfinished queue" in the old sense, but the queue has NOT
+    // finished: "shut down when the queue finishes" must wait for the outcome.
+    if (typeof queue.autoRetryOf === 'function') {
+      for (const record of records) {
+        const view = queue.autoRetryOf(record.id);
+        if (view !== undefined && (view.phase === 'waiting' || view.phase === 'requeueing')) return false;
       }
     }
     return true;
@@ -379,9 +398,20 @@ export function createPowerOffService(deps: PowerOffServiceDeps): PowerOffServic
 
   function onEvent(event: TaskEvent): void {
     if (disposed) return;
-    if (event.type === 'state-changed'
-      && (event.to === 'Error' || event.to === 'Canceled')
-      && armed) {
+    if (event.type === 'state-changed' && event.to === 'Error') {
+      if (typeof queue.autoRetryOf === 'function') {
+        // D-382: the auto-retry decision lands asynchronously (after the slot
+        // is released and the snapshot is written). Defer both failure
+        // accounting AND evaluation to the `auto-retry` lifecycle event;
+        // counting here cancelled an armed shutdown before a retry was armed.
+        pendingErrorDecisions += 1;
+        return;
+      }
+      if (armed) failures += 1;
+    } else if (event.type === 'auto-retry') {
+      if (pendingErrorDecisions > 0) pendingErrorDecisions -= 1;
+      if (armed && (event.phase === 'exhausted' || event.phase === 'stopped')) failures += 1;
+    } else if (event.type === 'state-changed' && event.to === 'Canceled' && armed) {
       failures += 1;
     }
     evaluate();

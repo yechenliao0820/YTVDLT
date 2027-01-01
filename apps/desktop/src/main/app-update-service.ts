@@ -36,8 +36,8 @@
  * version they never ran. That lookup is best-effort — failing it must never
  * turn a perfectly good "update available" into an error.
  */
-import { rename } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { readdir, readFile, rename } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import {
   isolateFile, installBaseline, readSidecar, safeFileName, writeSidecar, type IsolateResult,
@@ -56,7 +56,10 @@ import {
 } from './github-releases.js';
 import {
   downloadToFile, fileSize, looksLikeExecutable, PartialCleanupError,
-  type DownloadRequest, type DownloadResult,
+  discardResumeDownload, inspectResumeDownload, readStoredResumeMetadata,
+  resumableDownloadToFile,
+  type DownloadRequest, type DownloadResult, type ResumableDownloadIdentity,
+  type ResumableDownloadOutcome, type ResumableDownloadRequest,
 } from './adapters/http-download.js';
 import { isPublicResolvedAddress } from './adapters/http-policy.js';
 import { createUpdateCleanupFiles, rememberPendingUpdate } from './app-update-cleanup.js';
@@ -108,6 +111,14 @@ export interface AppUpdateServiceDeps {
    * `net.request()`. The state machine and all verification steps are unchanged.
    */
   readonly downloadInstaller?: (request: DownloadRequest) => Promise<DownloadResult>;
+  /**
+   * D-383 (append-only, OPTIONAL): the resumable installer downloader used by
+   * default (HTTP Range + stable `.part` + resume metadata). Tests inject a
+   * controllable implementation; absent = the real `resumableDownloadToFile`.
+   * Presence of `downloadInstaller` above selects the legacy one-shot flow
+   * instead (kept verbatim for the pre-D-383 offline tests).
+   */
+  readonly resumeDownloader?: (request: ResumableDownloadRequest) => Promise<ResumableDownloadOutcome>;
   /**
    * D-243 (append-only, OPTIONAL): the rename primitive used when a verified
    * staging file is published under its release name. Defaults to
@@ -167,6 +178,14 @@ export interface AppUpdateService {
   /** True when this launch should run an automatic check. */
   shouldAutoCheck(): boolean;
   perform(action: AppUpdateAction): Promise<AppUpdateActionResult>;
+  /**
+   * D-384: offline boot discovery. Scans `<updatesDir>` for a valid paused
+   * installer partial (metadata + `.part` + identity re-check) and exposes it
+   * as `paused` with the saved byte count. NEVER touches the network and
+   * never starts a download — it only makes the resume entry visible even when
+   * the 6 h auto-check throttle would skip `check()`.
+   */
+  discoverPaused(): Promise<void>;
   /** Stop responding to anything new (called on `before-quit`). */
   dispose(): void;
 }
@@ -209,6 +228,8 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
   let disposed = false;
   let downloadController: AbortController | null = null;
   let downloadFinished: Promise<void> | null = null;
+  /** D-383: abort that PAUSES the resumable download (partial kept + metadata). */
+  let pauseController: AbortController | null = null;
 
   const skippedVersion = (): string => {
     const value = config.get<string>(APP_UPDATE_CONFIG.domain, APP_UPDATE_CONFIG.skippedKey);
@@ -290,9 +311,157 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     }
   }
 
+  /**
+   * D-383: identity that binds a resume metadata file to ONE release asset
+   * (version + asset name + expected size + published SHA-256 + original URL).
+   * The URL stored is the original release-asset URL, never a CDN redirect /
+   * signed URL.
+   */
+  function resumeIdentityOf(release: AppRelease, asset: AppReleaseAsset): ResumableDownloadIdentity {
+    return {
+      version: release.version,
+      assetName: asset.name,
+      url: asset.url,
+      expectedBytes: asset.sizeBytes > 0 ? asset.sizeBytes : null,
+      expectedSha256: (asset.sha256 ?? '').trim().toLowerCase(),
+    };
+  }
+
+  /**
+   * D-383: STABLE staging path for one release asset — the same version and
+   * asset always resolve to the same `.download` base, so a paused partial is
+   * found again after a restart. It is namespaced by a hash of the identity so
+   * a new version (or a re-cut asset) can never reuse an older partial.
+   */
+  function stagingTargetOf(release: AppRelease, asset: AppReleaseAsset): string {
+    const key = createHash('sha256')
+      .update([release.version, asset.name, String(asset.sizeBytes), asset.sha256 ?? '', asset.url].join('\n'), 'utf8')
+      .digest('hex')
+      .slice(0, 16);
+    return `${deps.updatesDir}/${safeFileName(asset.name)}.${key}.download`;
+  }
+
+  /**
+   * D-383: after a release is known, show a VALID leftover partial as
+   * `paused` (bytes already saved). Read-only, never touches the network: a
+   * boot must never resume a download by itself.
+   */
+  async function discoverPartial(release: AppRelease): Promise<void> {
+    const asset = release.installer;
+    if (asset === null || asset.sha256 === null) return;
+    const found = await inspectResumeDownload(stagingTargetOf(release, asset), resumeIdentityOf(release, asset))
+      .catch(() => null);
+    if (found === null) return;
+    phase = 'paused';
+    downloadedBytes = found.downloadedBytes;
+    totalBytes = found.totalBytes;
+    message = `已暂停下载 ${asset.name}（已保存 ${formatBytesForMessage(found.downloadedBytes)}），可继续下载`;
+  }
+
+  function formatBytesForMessage(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  /**
+   * D-384: rebuild a minimal AppRelease from stored resume metadata. The six
+   * identity fields in the metadata are exactly what `stagingTargetOf` and
+   * `resumeIdentityOf` consume, so the reconstructed object re-derives the SAME
+   * staging path and identity hash the paused download used.
+   */
+  function releaseFromResumeMeta(meta: {
+    readonly version: string; readonly assetName: string; readonly url: string;
+    readonly expectedBytes: number; readonly expectedSha256: string;
+  }): AppRelease {
+    return {
+      version: meta.version,
+      tag: `v${meta.version}`,
+      name: `YTVDLT ${meta.version}`,
+      notes: '',
+      pageUrl: '',
+      publishedAt: '',
+      installer: {
+        name: meta.assetName,
+        url: meta.url,
+        sizeBytes: meta.expectedBytes,
+        sha256: meta.expectedSha256,
+      },
+    };
+  }
+
+  /**
+   * D-384: offline boot discovery (see interface doc). Read-only, never throws:
+   * a corrupt metadata file or an unreadable directory simply yields nothing.
+   */
+  async function discoverPaused(): Promise<void> {
+    if (disposed || phase !== 'idle' || latest !== null) return;
+    let names: string[];
+    try {
+      names = await readdir(deps.updatesDir);
+    } catch {
+      return;
+    }
+    const found: Array<{ updatedAt: string; release: AppRelease; downloadedBytes: number; totalBytes: number | null }> = [];
+    for (const name of names) {
+      if (!name.endsWith('.resume.json')) continue;
+      const metaPath = `${deps.updatesDir}/${name}`;
+      const target = metaPath.slice(0, -'.resume.json'.length);
+      const meta = await readStoredResumeMetadata(metaPath).catch(() => null);
+      if (meta === null) continue;
+      if (!isNewerVersion(meta.version, deps.currentVersion)) continue;
+      if (!isTrustedReleaseHost(meta.url)) continue;
+      const release = releaseFromResumeMeta(meta);
+      const asset = release.installer;
+      if (asset === null) continue;
+      // The metadata must be the one THIS identity derives — a renamed or
+      // hand-copied file for another path is ignored, never resumed.
+      if (stagingTargetOf(release, asset) !== target) continue;
+      const state = await inspectResumeDownload(target, resumeIdentityOf(release, asset)).catch(() => null);
+      if (state === null) continue;
+      found.push({
+        updatedAt: meta.updatedAt,
+        release,
+        downloadedBytes: state.downloadedBytes,
+        totalBytes: state.totalBytes,
+      });
+    }
+    if (found.length === 0) return;
+    // Newest metadata first; a stale orphan for another version is ignored.
+    found.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+    const best = found[0] as (typeof found)[number];
+    latest = best.release;
+    installerPath = null;
+    verifiedSha256 = null;
+    releaseNotes = [];
+    omittedReleaseNotes = 0;
+    downloadedBytes = best.downloadedBytes;
+    totalBytes = best.totalBytes ?? (best.release.installer?.sizeBytes ?? null);
+    phase = 'paused';
+    message = `已暂停下载 ${best.release.installer?.name ?? ''}（已保存 ${formatBytesForMessage(best.downloadedBytes)}），可继续下载`;
+    await logger.info('app-update', 'paused installer partial discovered at boot', {
+      version: best.release.version, bytes: best.downloadedBytes,
+    });
+  }
+
   async function check(options: { manual?: boolean } = {}): Promise<AppUpdateState> {
     if (disposed) return state();
+    // D-384 audit: a paused download no longer blocks a check — the check may
+    // refresh notes/latest, and `discoverPartial(release)` re-establishes the
+    // paused phase when the SAME asset's partial is still valid. Every failure
+    // or "nothing newer" exit restores the paused snapshot first so a failed
+    // check never erases the resume entry.
     if (phase === 'checking' || phase === 'downloading') return state();
+    const pausedBefore = phase === 'paused'
+      ? { latest, downloadedBytes, totalBytes, message }
+      : null;
+    const restorePaused = (): boolean => {
+      if (pausedBefore === null) return false;
+      latest = pausedBefore.latest;
+      downloadedBytes = pausedBefore.downloadedBytes;
+      totalBytes = pausedBefore.totalBytes;
+      message = pausedBefore.message;
+      phase = 'paused';
+      return true;
+    };
     const manual = options.manual === true;
 
     if (!manual) {
@@ -309,10 +478,16 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       // update-only HttpPort — one proxy-aware Chromium session, same GitHub
       // URL allowlist on hop 0 and every redirect.
       const http = deps.updateHttp ?? ports.http;
-      if (http === undefined) return fail('当前构建不支持网络请求');
+      if (http === undefined) {
+        if (restorePaused()) return state();
+        return fail('当前构建不支持网络请求');
+      }
       const release = await fetchLatestRelease(http, deps.source);
       await persistCheckTime(ports.clock.nowIso());
-      if (release === null) return fail('未能读取发布信息（GitHub 无可用版本）');
+      if (release === null) {
+        if (restorePaused()) return state();
+        return fail('未能读取发布信息（GitHub 无可用版本）');
+      }
 
       if (!isNewerVersion(release.version, deps.currentVersion)) {
         latest = null;
@@ -322,6 +497,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         omittedReleaseNotes = 0;
         phase = 'idle';
         message = `已是最新版本（${deps.currentVersion}）`;
+        if (restorePaused()) return state();
         return state();
       }
 
@@ -342,10 +518,14 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         latest: release.version,
         notesFor: releaseNotes.length,
       });
+      // D-383: a valid partial from an earlier session turns this into `paused`
+      // (resume offered, never started automatically).
+      await discoverPartial(release);
       return state();
     } catch (error) {
       const detail = messageOf(error);
       await logger.warn('app-update', 'check failed; staying on the current build', { detail });
+      if (restorePaused()) return state();
       return fail(`检查更新失败：${detail}`);
     }
   }
@@ -448,6 +628,76 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     }
   }
 
+  /**
+   * D-383: share the post-download verification + publish tail between the
+   * legacy one-shot flow and the resumable flow. Every check is unchanged:
+   * published digest presence, declared size, SHA-256, PE header, then the
+   * D-233 publish-aside swap. Only bytes that passed ALL checks become `ready`.
+   */
+  async function finishVerifiedDownload(
+    release: AppRelease,
+    asset: AppReleaseAsset,
+    canonical: string,
+    target: string,
+    result: DownloadResult,
+    signal: AbortSignal,
+  ): Promise<AppUpdateState> {
+    signal.throwIfAborted();
+    const problems: string[] = [];
+    if (asset.sha256 === null) {
+      problems.push('发布数据缺少 SHA-256 摘要，无法证明安装包完整性，拒绝自动安装');
+    }
+    if (asset.sizeBytes > 0 && result.bytes !== asset.sizeBytes) {
+      problems.push(`大小不符（${result.bytes}/${asset.sizeBytes}）`);
+    }
+    if (asset.sha256 !== null && result.sha256 !== asset.sha256) {
+      problems.push('SHA-256 不匹配');
+    }
+    if (!(await looksLikeExecutable(target))) problems.push('不是有效的 Windows 可执行文件');
+
+    signal.throwIfAborted();
+    if (problems.length > 0) {
+      const rejected = await isolateFile(target, 'rejected');
+      await logger.error('app-update', 'installer verification failed', { problems });
+      installerPath = null;
+      verifiedSha256 = null;
+      phase = 'error';
+      message = `安装包校验失败：${problems.join('；')}（${rejected.moved
+        ? `文件已隔离为 ${rejected.path}`
+        : `隔离失败，文件仍在原路径 ${target}`}）`;
+      return state();
+    }
+
+    const published = await publishVerifiedInstaller(target, canonical);
+    if (published.path !== canonical) {
+      await logger.warn('app-update', 'could not publish installer under its release name', {
+        detail: published.reason,
+      });
+      installerPath = null;
+      verifiedSha256 = null;
+      phase = 'error';
+      message = `安装包已校验，但无法发布为 ${canonical}（${published.reason}）；已停止安装。文件保留在 ${published.path}，可重试或前往发布页手动下载`;
+      return state();
+    }
+
+    await writeSidecar(published.path, result.sha256).catch(async (error: unknown) => {
+      await logger.warn('app-update', 'could not write checksum sidecar', {
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    });
+    signal.throwIfAborted();
+    installerPath = published.path;
+    verifiedSha256 = result.sha256.toLowerCase();
+    downloadedBytes = result.bytes;
+    totalBytes = result.bytes;
+    phase = 'ready';
+    message = `已下载并校验 ${asset.name}`;
+    await logger.info('app-update', 'installer downloaded and verified', {
+      version: release.version, bytes: result.bytes,
+    });
+    return state();
+  }
+
   async function download(): Promise<AppUpdateState> {
     if (disposed) return state();
     if (phase === 'downloading') return state();
@@ -469,10 +719,8 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     downloadedBytes = 0;
     totalBytes = asset.sizeBytes > 0 ? asset.sizeBytes : null;
     /**
-     * D-233: the unique staging path of THIS attempt, remembered so the abort
-     * branch can discard a completed-but-unverified staging file. The old code
-     * left a cancelled-after-transfer download at the canonical name (where the
-     * cache could still reuse it); a staging file would just be dead weight.
+     * D-233: the staging path of THIS attempt, remembered so the abort branch
+     * can discard a completed-but-unverified staging file.
      */
     let stagedPath: string | null = null;
     try {
@@ -487,115 +735,75 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         return state();
       }
 
-      // D-233 (audit P3): download into a UNIQUE staging name, verify THAT
-      // file, and only then publish it to the canonical name. The old order
-      // (rename the `.part` onto the canonical path, verify afterwards) meant a
-      // same-name file that had merely failed the cache check — different size,
-      // broken PE header, or a release that publishes no digest, none of which
-      // isolate the cache — was destroyed before anyone knew whether the new
-      // download was usable. The staged name also makes the cache path
-      // single-writer: `verifiedCachedFile` is the only reader of the canonical
-      // name, and it never runs while a download is in flight.
       const canonical = `${deps.updatesDir}/${safeFileName(asset.name)}`;
-      const target = `${deps.updatesDir}/${safeFileName(asset.name)}.${randomUUID()}.download`;
+
+      // ---- legacy injected seam (tests): one-shot flow, unchanged ---------
+      if (deps.downloadInstaller !== undefined) {
+        const target = `${deps.updatesDir}/${safeFileName(asset.name)}.${randomUUID()}.download`;
+        stagedPath = target;
+        const result = await deps.downloadInstaller({
+          url: asset.url,
+          targetPath: target,
+          expectedBytes: asset.sizeBytes > 0 ? asset.sizeBytes : null,
+          hostPolicy: isTrustedReleaseHost,
+          allowResolvedAddress: isPublicResolvedAddress,
+          signal: controller.signal,
+          ...(deps.trashPartial === undefined ? {} : { trashPartial: deps.trashPartial }),
+          onProgress: (progress) => {
+            downloadedBytes = progress.downloadedBytes;
+            if (progress.totalBytes !== null) totalBytes = progress.totalBytes;
+          },
+        });
+        return await finishVerifiedDownload(release, asset, canonical, target, result, controller.signal);
+      }
+
+      // ---- D-383 resumable flow (production default) ----------------------
+      if (asset.sha256 === null || !/^[0-9a-f]{64}$/.test(asset.sha256.trim().toLowerCase())) {
+        // No published digest = no trust baseline; resume metadata requires one.
+        return fail('安装包校验失败：发布数据缺少 SHA-256 摘要，无法证明安装包完整性，拒绝自动安装');
+      }
+      const target = stagingTargetOf(release, asset);
       stagedPath = target;
-      const result = await (deps.downloadInstaller ?? downloadToFile)({
-        url: asset.url,
+      const pause = new AbortController();
+      pauseController = pause;
+      // Resume UI starts from the REAL on-disk size, never from 0 %.
+      const existing = await inspectResumeDownload(target, resumeIdentityOf(release, asset)).catch(() => null);
+      if (existing !== null) {
+        downloadedBytes = existing.downloadedBytes;
+        totalBytes = existing.totalBytes;
+      }
+      const outcome = await (deps.resumeDownloader ?? resumableDownloadToFile)({
         targetPath: target,
-        expectedBytes: asset.sizeBytes > 0 ? asset.sizeBytes : null,
-        // D-137 / D-214: the allowlist is checked again on EVERY redirect hop —
-        // by `fetchFollowingRedirects` on the default transport, or by the
-        // injected Electron transport's manual `redirect` event. It is NEVER
-        // widened for proxy compatibility.
+        ...resumeIdentityOf(release, asset),
         hostPolicy: isTrustedReleaseHost,
-        // D-143: DNS rebinding guard for the DEFAULT (node:http(s)) transport.
-        // The D-214 Electron transport ignores it: Chromium resolves the target
-        // through the proxy / TUN itself, so Node-level address pinning does not
-        // apply to this channel. Keeping the field preserves the default path
-        // and every existing offline test unchanged.
         allowResolvedAddress: isPublicResolvedAddress,
-        signal: controller.signal,
+        pauseSignal: pause.signal,
+        cancelSignal: controller.signal,
         ...(deps.trashPartial === undefined ? {} : { trashPartial: deps.trashPartial }),
+        nowIso: () => ports.clock.nowIso(),
         onProgress: (progress) => {
           downloadedBytes = progress.downloadedBytes;
           if (progress.totalBytes !== null) totalBytes = progress.totalBytes;
         },
       });
 
-      controller.signal.throwIfAborted();
-      // Verification order matters: digest presence, size, hash, then the PE
-      // header. A failure renames the file instead of deleting it, so support
-      // can inspect it.
-      const problems: string[] = [];
-      // A release without a digest cannot prove its installer at all: matching
-      // a self-computed hash would only prove we downloaded the same bytes
-      // twice, so digest-less releases never become installable.
-      if (asset.sha256 === null) {
-        problems.push('发布数据缺少 SHA-256 摘要，无法证明安装包完整性，拒绝自动安装');
-      }
-      if (asset.sizeBytes > 0 && result.bytes !== asset.sizeBytes) {
-        problems.push(`大小不符（${result.bytes}/${asset.sizeBytes}）`);
-      }
-      if (asset.sha256 !== null && result.sha256 !== asset.sha256) {
-        problems.push('SHA-256 不匹配');
-      }
-      if (!(await looksLikeExecutable(target))) problems.push('不是有效的 Windows 可执行文件');
-
-      controller.signal.throwIfAborted();
-      if (problems.length > 0) {
-        // The rejection quarantines the STAGED file; whatever sits at the
-        // canonical name was never touched, so an earlier copy survives.
-        const rejected = await isolateFile(target, 'rejected');
-        await logger.error('app-update', 'installer verification failed', { problems });
-        installerPath = null;
-        verifiedSha256 = null;
-        phase = 'error';
-        message = `安装包校验失败：${problems.join('；')}（${rejected.moved
-          ? `文件已隔离为 ${rejected.path}`
-          : `隔离失败，文件仍在原路径 ${target}`}）`;
+      if (outcome.kind === 'paused') {
+        phase = 'paused';
+        downloadedBytes = outcome.downloadedBytes;
+        totalBytes = outcome.totalBytes ?? totalBytes;
+        message = `已暂停下载 ${asset.name}（已保存 ${formatBytesForMessage(outcome.downloadedBytes)}），可继续下载`;
+        await logger.info('app-update', 'installer download paused; partial kept', {
+          version: release.version, bytes: outcome.downloadedBytes,
+        });
         return state();
       }
-
-      // D-233: verified bytes → publish. Nothing is overwritten; an existing
-      // same-name installer is moved aside (never deleted) first.
-      const published = await publishVerifiedInstaller(target, canonical);
-      if (published.path !== canonical) {
-        // D-243 (audit P2): fail closed. The staged name is `<asset>.<uuid>.download`
-        // — handing THAT to `shell.openPath()` lets Windows pick a program by
-        // file association, so the old code could open the wrong thing and
-        // still report "installer launched" (then quit the app). The verified
-        // bytes are kept untouched for support; the state carries the reason and
-        // the path, and `install()` stays unreachable (`installerPath === null`).
-        await logger.warn('app-update', 'could not publish installer under its release name', {
-          detail: published.reason,
-        });
-        installerPath = null;
-        verifiedSha256 = null;
-        phase = 'error';
-        message = `安装包已校验，但无法发布为 ${canonical}（${published.reason}）；已停止安装。文件保留在 ${published.path}，可重试或前往发布页手动下载`;
+      if (outcome.kind === 'canceled') {
+        phase = 'available';
+        message = '已取消下载，可以重新下载';
+        downloadedBytes = 0;
         return state();
       }
-
-      // D-104 (tightened): persist the verified hash as a DIAGNOSTIC sidecar.
-      // Reuse requires the current release's published digest (see
-      // `verifiedCachedFile`) — a self-computed hash is not a trust root, so
-      // the sidecar never authorizes reuse by itself.
-      await writeSidecar(published.path, result.sha256).catch(async (error: unknown) => {
-        await logger.warn('app-update', 'could not write checksum sidecar', {
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      });
-      controller.signal.throwIfAborted();
-      installerPath = published.path;
-      verifiedSha256 = result.sha256.toLowerCase();
-      downloadedBytes = result.bytes;
-      totalBytes = result.bytes;
-      phase = 'ready';
-      message = `已下载并校验 ${asset.name}`;
-      await logger.info('app-update', 'installer downloaded and verified', {
-        version: release.version, bytes: result.bytes,
-      });
-      return state();
+      return await finishVerifiedDownload(release, asset, canonical, target, outcome.result, controller.signal);
     } catch (error) {
       if (controller.signal.aborted && !(error instanceof PartialCleanupError)) {
         // D-233: an abort that lands between "bytes finished" and "verified"
@@ -620,13 +828,57 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       await logger.warn('app-update', 'installer download failed', { detail });
       return fail(`下载失败：${detail}`);
     } finally {
+      pauseController = null;
       downloadController = null;
       downloadFinished = null;
       finishDownload();
     }
   }
 
+  /**
+   * D-383: pause the installer download. Resolves only when the resumable
+   * pipeline really answered `paused` (bytes saved + metadata written); a
+   * network error or a completion that beat the pause is reported honestly
+   * (never shown as a clean paused state).
+   */
+  async function pauseDownload(): Promise<AppUpdateActionResult> {
+    if (phase === 'paused') return result(true, 'pause-download', message);
+    if (phase !== 'downloading') {
+      return result(false, 'pause-download', '当前没有正在下载的更新');
+    }
+    if (pauseController === null) {
+      return result(false, 'pause-download', '当前下载方式不支持暂停');
+    }
+    pauseController.abort();
+    const pending = downloadFinished;
+    if (pending !== null) await pending;
+    // Read through a helper: the awaited pause changed `phase` across the
+    // await boundary and TS control-flow narrowing cannot see it.
+    const after = currentPhase();
+    if (after === 'paused') {
+      return result(true, 'pause-download', message);
+    }
+    return result(false, 'pause-download', after === 'ready' ? '下载已完成，无需暂停' : (message || '暂停未生效'));
+  }
+
+  function currentPhase(): AppUpdateState['phase'] {
+    return phase;
+  }
+
   async function cancelDownload(): Promise<AppUpdateActionResult> {
+    // D-383: cancelling while paused abandons the saved partial for real —
+    // both the `.part` and its resume metadata are removed.
+    if (phase === 'paused' && latest !== null && latest.installer !== null) {
+      const target = stagingTargetOf(latest, latest.installer);
+      await discardResumeDownload(target, deps.trashPartial).catch(() => undefined);
+      installerPath = null;
+      verifiedSha256 = null;
+      downloadedBytes = 0;
+      phase = 'available';
+      message = '已取消下载，已清理未完成的部分文件';
+      await logger.info('app-update', 'paused installer download cancelled; partial removed', {});
+      return result(true, 'cancel-download', message);
+    }
     const pending = downloadFinished;
     if (pending === null || downloadController === null) {
       return result(false, 'cancel-download', '当前没有正在下载的更新');
@@ -839,7 +1091,10 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
   }
 
   function dismiss(): AppUpdateState {
-    if (phase !== 'downloading') phase = latest === null ? 'idle' : 'available';
+    // D-383: dismissing the dialog must not lose a paused download's phase.
+    if (phase !== 'downloading' && phase !== 'paused') {
+      phase = latest === null ? 'idle' : 'available';
+    }
     return state();
   }
 
@@ -866,6 +1121,15 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       }
       case 'cancel-download':
         return cancelDownload();
+      case 'pause-download':
+        return pauseDownload();
+      case 'resume-download': {
+        if (phase !== 'paused') {
+          return result(false, 'resume-download', '当前没有已暂停的更新下载');
+        }
+        const next = await download();
+        return { ok: next.phase !== 'error', action, message: next.message, state: next };
+      }
       case 'install':
         return install();
       case 'open-page':
@@ -893,6 +1157,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     dismiss,
     shouldAutoCheck,
     perform,
+    discoverPaused,
     dispose: () => { disposed = true; },
   };
 }

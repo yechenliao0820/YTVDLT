@@ -196,6 +196,23 @@
       return progressText(task);
     }
 
+    /**
+     * D-381 / D-382: the ONE auto-retry copy source — used by the card's first
+     * paint (queue-card.js) and the in-place countdown patch (queue.js
+     * patchProgress), same single-source rule as cardText (D-298). `null` when
+     * the task carries no runtime auto-retry view (static fixtures unchanged).
+     */
+    function autoRetryText(task) {
+      var r = task.autoRetry;
+      if (!r) return null;
+      if (r.phase === 'requeueing') return t('queue.autoRetry.requeueing');
+      if (r.phase === 'exhausted') return t('queue.autoRetry.exhausted');
+      return t('queue.autoRetry.waiting', {
+        attempt: r.attempt, max: r.maxAttempts,
+        seconds: Math.max(0, Math.ceil((r.remainingMs || 0) / 1000))
+      });
+    }
+
     return {
       fmtBytes: fmtBytes,
       fmtSpeed: fmtSpeed,
@@ -205,7 +222,8 @@
       progressText: progressText,
       unknownProgressText: unknownProgressText,
       cardText: cardText,
-      streamRows: streamRows
+      streamRows: streamRows,
+      autoRetryText: autoRetryText
     };
   };
 })(typeof window === 'undefined' ? this : window);

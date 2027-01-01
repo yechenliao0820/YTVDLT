@@ -76,9 +76,18 @@
       // states since D-199, so offer it for exactly "not pending, not started".
       var restored = task.pending !== true
         && (task.state === 'Idle' || task.state === 'ReadyWithInfo');
+      var paused = task.state === 'Paused';
+      // D-383: pause is offered ONLY in the real transfer stage. Once the
+      // engine announced merging / postprocess (or the queue set verifying)
+      // the action is refused by the queue, so the button is not shown there.
+      var pausableStage = task.stage !== 'merging' && task.stage !== 'postprocess'
+        && task.stage !== 'verifying';
       return {
         cancel: task.state === 'Running' || task.state === 'FetchingInfo'
-          || task.state === 'ReadyWithInfo' || task.pending === true,
+          || task.state === 'ReadyWithInfo' || task.pending === true || paused,
+        pause: task.state === 'Running' && pausableStage,
+        resume: paused,
+        // D-383: a paused task is resumed via resume, never via retry.
         retry: retryable || restored,
         // D-120: live builds expose "open file" on the card so the freshness
         // check is reachable where the user sees the finished task. Injected
@@ -179,6 +188,7 @@
       bar.setAttribute('data-percent', String(task.percent));
       if (task.state === 'Canceled') bar.setAttribute('data-tone', 'canceled');
       else if (task.state === 'Error') bar.setAttribute('data-tone', 'failed');
+      else if (task.state === 'Paused') bar.setAttribute('data-tone', 'paused');
       return bar;
     }
 
@@ -274,18 +284,13 @@
         failure.setAttribute('data-failure-kind', isFailureKind(task.failureKind) ? task.failureKind : 'unknown');
         meta.appendChild(failure);
       }
-      // D-381: runtime auto-retry status (waiting countdown / re-queuing /
-      // exhausted). Never disguised as downloading and never hides the real error.
+      // D-381 / D-382: runtime auto-retry status (waiting countdown / re-queuing
+      // / exhausted). Copy comes from the ONE formatter (ctx.autoRetryText); the
+      // real error stays visible and the task is never shown as downloading.
       var autoRetry = task.autoRetry;
       if (autoRetry) {
-        var retryText = autoRetry.phase === 'requeueing' ? t('queue.autoRetry.requeueing')
-          : autoRetry.phase === 'exhausted' ? t('queue.autoRetry.exhausted')
-            : t('queue.autoRetry.waiting', {
-              attempt: autoRetry.attempt, max: autoRetry.maxAttempts,
-              seconds: Math.max(0, Math.ceil((autoRetry.remainingMs || 0) / 1000))
-            });
         meta.appendChild(doc.createTextNode(' · '));
-        var retryNote = el('span', 'card-auto-retry', retryText);
+        var retryNote = el('span', 'card-auto-retry', ctx.autoRetryText(task));
         retryNote.setAttribute('data-auto-retry', autoRetry.phase);
         retryNote.setAttribute('role', 'status');
         meta.appendChild(retryNote);
@@ -336,6 +341,11 @@
         // win, and "0.0%" would be an invented number.
         main.appendChild(idleBar());
         main.appendChild(progressLine(task, 'none', t('queue.card.noProgress')));
+      } else if (mode === 'paused') {
+        // D-383: paused before any progress number arrived — static track + a
+        // plain paused sentence; never a fake percent.
+        main.appendChild(idleBar());
+        main.appendChild(progressLine(task, 'paused', t('queue.card.paused')));
       } else {
         // 0.2.2 (D-102): 下载尚未开始（Idle / FetchingInfo / ReadyWithInfo）。
         // 复用下载进度条的轨道，换成循环短条：大文件解析较久时也有可见反馈，
@@ -380,6 +390,8 @@
         foot.appendChild(button);
       };
       addButton('cancel', 'queue.action.cancel');
+      addButton('pause', 'queue.action.pause');
+      addButton('resume', 'queue.action.resume');
       addButton('retry', 'queue.action.retry');
       addButton('file', 'detail.openFile');
       addButton('folder', 'queue.action.open-folder');
