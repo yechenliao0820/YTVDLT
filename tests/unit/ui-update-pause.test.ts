@@ -74,6 +74,19 @@ describe('D-383 · update dialog pause / resume', () => {
     h.api.__apply({ ...h.base, phase: 'paused', downloadedBytes: 512, totalBytes: 4096 });
     expect(h.nodes.get('ytvdlt-update').getAttribute('hidden')).toBe('false');
   });
+
+  it('D-385: pause-download failure shows the main-process message without closing', async () => {
+    const h = dialogHarness();
+    h.api.__apply({ ...h.base, phase: 'available' });
+    h.api.__apply({ ...h.base, phase: 'downloading', downloadedBytes: 1024, totalBytes: 4096 });
+    h.nodes.get('ytvdlt-update-pause').click();
+    h.pending.get('pause-download')?.({
+      ok: false, action: 'pause-download', message: '当前下载方式不支持暂停',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.nodes.get('ytvdlt-update').getAttribute('hidden')).toBe('false');
+    expect(h.nodes.get('ytvdlt-update-hint').textContent).toBe('当前下载方式不支持暂停');
+  });
 });
 
 function panelHarness(phase: string, downloadedBytes = 2048) {

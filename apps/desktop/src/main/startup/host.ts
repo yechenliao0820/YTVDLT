@@ -37,6 +37,7 @@ import type { StartupEnvironment } from './environment.js';
 import { createQueueIntakeGate } from '../adapters/queue-intake-gate.js';
 import { LocalDirUpdateSource } from '../adapters/local-dir-update-source.js';
 import { createAppUpdateService, type AppUpdateService } from '../app-update-service.js';
+import { resumableDownloadToFile } from '../adapters/http-download.js';
 import { createThumbnailCache, type ThumbnailCache } from '../thumbnail-cache.js';
 import {
   createComponentUpdater, allowedComponentFeed, type ComponentUpdatePort,
@@ -675,12 +676,11 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
     // 0.2.1 (D-93): the app updater, now on GitHub Releases rather than the
     // electron-updater generic feed (which needs `latest.yml` we do not publish).
     appUpdater = createAppUpdateService({
-      // D-214: `/releases/latest` + `/releases` use the update-only HttpPort;
-      // the installer uses the update-only STREAMING downloader, which is the
-      // existing `downloadToFile` pipeline with `net.request()` as its transport.
+      // D-214 / D-384 / D-385: update-only HttpPort for Releases JSON; the
+      // installer uses resumableDownloadToFile + net.request() for pause/Range.
       ports: updatePorts,
       updateHttp: updateNetwork.httpPort,
-      downloadInstaller: updateNetwork.downloadInstaller,
+      resumeDownloader: (request) => resumableDownloadToFile({ ...request, openResponse: updateNetwork.openResponse }),
       logger,
       config: host.m4.task.config,
       currentVersion: appVersion,

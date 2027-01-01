@@ -486,9 +486,9 @@
       downloadPending = false;
       cancelling = false;
       busy = false;
-      if (result && result.ok === false && closeAfter) {
-        // D-371: propagate the main-process failure for close-after actions
-        // (skip-version). Do NOT close; show the message and stay retryable.
+      if (result && result.ok === false && (closeAfter || action === 'pause-download')) {
+        // D-371 / D-385: show the main-process failure for close-after actions
+        // and pause-download; do NOT close — stay retryable.
         actionError = typeof result.message === 'string' && result.message !== ''
           ? result.message
           : t('update.error', { reason: '—' });

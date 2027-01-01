@@ -11,7 +11,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Logger } from '@ytvdlt/core';
 import type { IConfigStore } from '@ytvdlt/core';
@@ -153,6 +154,12 @@ interface Harness {
   fixture: Fixture;
 }
 
+/** Only the network hop is redirected; the public GitHub URL drives identity. */
+function localTransportOf(fixture: Fixture) {
+  return async (ctx: DownloadResponseContext): Promise<Response> =>
+    fetch(fixture.url, { headers: ctx.headers, signal: ctx.signal });
+}
+
 function makeService(dir: string, fixture: Fixture, release: string = releaseJson(), extra: Partial<AppUpdateServiceDeps> = {}) {
   const base = createInMemoryPorts();
   const http: HttpPort = {
@@ -168,18 +175,12 @@ function makeService(dir: string, fixture: Fixture, release: string = releaseJso
       for (const [key, value] of Object.entries(patch)) values.set(`${domain}.${key}`, value);
     },
   } as unknown as IConfigStore;
-  // Only the network hop is redirected: the public GitHub URL still drives
-  // `isTrustedReleaseHost`, the metadata identity and the trust baseline.
-  const localTransport = async (ctx: DownloadResponseContext): Promise<Response> => {
-    const response = await fetch(fixture.url, { headers: ctx.headers, signal: ctx.signal });
-    return response;
-  };
   const deps: AppUpdateServiceDeps = {
     ports, logger, config, currentVersion: '0.1.10', source: REPO, updatesDir: dir,
     openExternal: async () => undefined,
     quit: () => undefined,
     resumeDownloader: (request) => resumableDownloadToFile({
-      ...request, openResponse: localTransport, hostPolicy: undefined, allowResolvedAddress: undefined,
+      ...request, openResponse: localTransportOf(fixture), hostPolicy: undefined, allowResolvedAddress: undefined,
     }),
     ...extra,
   };
@@ -461,5 +462,62 @@ describe('D-383 T4 · installer pause / resume', () => {
       expect(fixture.ranges[0]?.range).toBe(`bytes=${partBytes}-`);
       expect(shaOfFile(join(dir, ASSET))).toBe(SHA);
     } finally { await fixture.close(); }
+  });
+
+  it('D-385: resumeDownloader wins over a legacy downloadInstaller when both are injected', async () => {
+    const fixture = await startFixture({ delayMs: 12 });
+    const dir = updatesDir();
+    let legacyCalls = 0;
+    let resumableCalls = 0;
+    const svc = makeService(dir, fixture, releaseJson(), {
+      downloadInstaller: async () => {
+        legacyCalls += 1;
+        throw new Error('legacy one-shot channel must not be used when resumeDownloader is present');
+      },
+      resumeDownloader: (request) => {
+        resumableCalls += 1;
+        return resumableDownloadToFile({
+          ...request,
+          openResponse: localTransportOf(fixture),
+          hostPolicy: undefined,
+          allowResolvedAddress: undefined,
+        });
+      },
+    }).service;
+    try {
+      await svc.check({ manual: true });
+      const running = svc.perform('download');
+      for (let i = 0; i < 200 && svc.state().downloadedBytes < 8 * 1024; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const paused = await svc.perform('pause-download');
+      expect(paused.ok).toBe(true);
+      expect(paused.state.phase).toBe('paused');
+      expect(legacyCalls).toBe(0);
+      expect(resumableCalls).toBe(1);
+      await running;
+      const resumed = await svc.perform('resume-download');
+      expect(resumed.ok).toBe(true);
+      expect(resumed.state.phase).toBe('ready');
+      expect(legacyCalls).toBe(0);
+      expect(resumableCalls).toBe(2);
+      expect(shaOfFile(join(dir, ASSET))).toBe(SHA);
+    } finally { await fixture.close(); }
+  });
+
+  it('D-385: production host wires resumeDownloader and never downloadInstaller', () => {
+    const hostPath = join(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../apps/desktop/src/main/startup/host.ts',
+    );
+    const source = readFileSync(hostPath, 'utf8');
+    const start = source.indexOf('appUpdater = createAppUpdateService({');
+    expect(start).toBeGreaterThan(-1);
+    const end = source.indexOf('\n    });', start);
+    expect(end).toBeGreaterThan(start);
+    const wiring = source.slice(start, end);
+    expect(wiring).toContain('resumeDownloader: (request) => resumableDownloadToFile(');
+    expect(wiring).toContain('openResponse: updateNetwork.openResponse');
+    expect(wiring).not.toContain('downloadInstaller:');
   });
 });

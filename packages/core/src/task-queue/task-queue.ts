@@ -1566,6 +1566,13 @@ export class TaskQueue implements ITaskQueue {
       }
       return false;
     }
+    // D-385: an explicit cancel wins over a stale/failed pause intent. Without
+    // clearing it here, a `pause()` whose kill was unconfirmed leaves
+    // `pauseRequested` set, and when the process finally dies the `canceled`
+    // run outcome would misread that marker and land in `Paused` instead of
+    // `Canceled`. An in-flight `pause()` is answered honestly by `settled`
+    // (`outcome.state === 'Canceled'` ⇒ "暂停未生效").
+    this.pauseRequested.delete(taskId);
     const killed = await handle.cancel();
     if (!killed) {
       // D-142: the process tree SURVIVED taskkill. The task is still genuinely

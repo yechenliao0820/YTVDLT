@@ -636,4 +636,12 @@ describe('D-187 · 世界 C：live 模式（D-141 不闪夹具 / D-146 取消矩
     expect(ariaOf('retry')).toBe('true'); // Completed 不可重试
     expect(ariaOf('open-file')).toBe('false'); // Completed 有产物 → 文件入口可用
   });
+
+  it('D-385: stage on the detail DTO hides 暂停 during merging / postprocess / verifying', () => {
+    for (const stage of ['merging', 'postprocess', 'verifying']) {
+      expect(page.availability({ state: 'Running', stage }, true).pause).toBe(false);
+    }
+    expect(page.availability({ state: 'Running', stage: 'downloading' }, true).pause).toBe(true);
+    expect(page.availability({ state: 'Running' }, true).pause).toBe(true);
+  });
 });
