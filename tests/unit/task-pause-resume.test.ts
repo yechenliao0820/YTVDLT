@@ -71,6 +71,10 @@ class ControlledEngine implements DownloadEngine {
   killVerdicts: boolean[] = [];
   /** When true, cancel() does nothing until the test completes (kill unconfirmed). */
   killHangs = false;
+  /** When true, cancel() waits on releaseCancel() to model a concurrent pause window. */
+  cancelHeld = false;
+  private releaseCancelFn: (() => void) | null = null;
+  releaseCancel(): void { this.releaseCancelFn?.(); this.releaseCancelFn = null; }
   /** Raw event sinks, so a test can deliver the engine's late `canceled` event. */
   private readonly events = new Map<string, (e: EngineEvent) => void>();
 
@@ -124,6 +128,9 @@ class ControlledEngine implements DownloadEngine {
     return {
       pid: 4242,
       cancel: async () => {
+        if (this.cancelHeld) {
+          await new Promise<void>((resolve) => { this.releaseCancelFn = resolve; });
+        }
         if (this.killHangs) return false;
         const verdict = this.killVerdicts.shift() ?? true;
         if (!verdict) return false;
@@ -371,6 +378,33 @@ describe('D-383 T1 · pause refusals keep the run honest', () => {
     await tick();
     expect(live.settled).toBe(true);
     expect(h.queue.get('t1')?.state).toBe('Canceled');
+  });
+
+  it('D-386: concurrent pause calls refuse the second instead of overwriting the waiter', async () => {
+    const h = setup();
+    const live = await startRunning(h);
+    h.engine.cancelHeld = true;
+    const first = h.queue.pause('t1');
+    await expect(h.queue.pause('t1')).rejects.toThrow(/正在暂停中/);
+    h.engine.cancelHeld = false;
+    h.engine.releaseCancel();
+    await first;
+    expect(h.queue.get('t1')?.state).toBe('Paused');
+    expect(live.settled).toBe(true);
+  });
+
+  it('D-386: a failed pause kill clears only its own waiter; a later pause retry still works', async () => {
+    const h = setup();
+    await startRunning(h);
+    h.engine.cancelHeld = true;
+    h.engine.killVerdicts = [false, true];
+    const first = h.queue.pause('t1');
+    await expect(h.queue.pause('t1')).rejects.toThrow(/正在暂停中/);
+    h.engine.cancelHeld = false;
+    h.engine.releaseCancel();
+    await expect(first).rejects.toThrow(/无法确认下载进程已终止/);
+    await h.queue.pause('t1');
+    expect(h.queue.get('t1')?.state).toBe('Paused');
   });
 
   it('a cancel arriving after the pause kill wins over Paused', async () => {

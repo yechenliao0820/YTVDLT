@@ -160,10 +160,10 @@ function localTransportOf(fixture: Fixture) {
     fetch(fixture.url, { headers: ctx.headers, signal: ctx.signal });
 }
 
-function makeService(dir: string, fixture: Fixture, release: string = releaseJson(), extra: Partial<AppUpdateServiceDeps> = {}) {
+function makeService(dir: string, fixture: Fixture, release: string | (() => string) = releaseJson(), extra: Partial<AppUpdateServiceDeps> = {}) {
   const base = createInMemoryPorts();
   const http: HttpPort = {
-    getText: async () => release,
+    getText: async () => (typeof release === 'function' ? release() : release),
     getBytes: async () => new Uint8Array(),
   };
   const ports: CorePorts = { ...base.ports, http };
@@ -519,5 +519,56 @@ describe('D-383 T4 · installer pause / resume', () => {
     expect(wiring).toContain('resumeDownloader: (request) => resumableDownloadToFile(');
     expect(wiring).toContain('openResponse: updateNetwork.openResponse');
     expect(wiring).not.toContain('downloadInstaller:');
+  });
+
+  it('D-386: staging identity ignores missing asset sizeBytes so restart discovery still finds the partial', async () => {
+    const fixture = await startFixture({ delayMs: 12 });
+    const dir = updatesDir();
+    const release = releaseJson({ size: 0 });
+    const svc = makeService(dir, fixture, release).service;
+    const boot = makeService(dir, fixture, release).service;
+    try {
+      await svc.check({ manual: true });
+      const running = svc.perform('download');
+      for (let i = 0; i < 200 && svc.state().downloadedBytes < 8 * 1024; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await svc.perform('pause-download');
+      await running;
+      expect(svc.state().phase).toBe('paused');
+      const saved = svc.state().downloadedBytes;
+      await boot.discoverPaused();
+      expect(boot.state().phase).toBe('paused');
+      expect(boot.state().downloadedBytes).toBe(saved);
+      const resumed = await boot.perform('resume-download');
+      expect(resumed.ok).toBe(true);
+      expect(resumed.state.phase).toBe('ready');
+      expect(shaOfFile(join(dir, ASSET))).toBe(SHA);
+    } finally { await fixture.close(); }
+  });
+
+  it('D-386: check() switching to a different release recycles the old paused partial', async () => {
+    const fixture = await startFixture({ delayMs: 12 });
+    const dir = updatesDir();
+    let current = releaseJson({ version: '0.2.1' });
+    const svc = makeService(dir, fixture, () => current).service;
+    try {
+      await svc.check({ manual: true });
+      const running = svc.perform('download');
+      for (let i = 0; i < 200 && svc.state().downloadedBytes < 8 * 1024; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await svc.perform('pause-download');
+      await running;
+      expect(svc.state().phase).toBe('paused');
+      const staged = join(dir, stagedBaseIn(dir));
+      expect(existsSync(resumablePartPath(staged))).toBe(true);
+      expect(existsSync(resumableMetaPath(staged))).toBe(true);
+      current = releaseJson({ version: '0.2.2' });
+      const newer = await svc.check({ manual: true });
+      expect(newer.phase).toBe('available');
+      expect(existsSync(resumablePartPath(staged))).toBe(false);
+      expect(existsSync(resumableMetaPath(staged))).toBe(false);
+    } finally { await fixture.close(); }
   });
 });

@@ -673,7 +673,7 @@ export async function resumableDownloadToFile(
       version: request.version,
       assetName: request.assetName,
       url: request.url,
-      expectedBytes: expectedBytes ?? bytes,
+      expectedBytes: expectedBytes ?? total ?? bytes,
       expectedSha256: expectedSha,
       downloadedBytes: bytes,
       etag,
@@ -794,9 +794,10 @@ export async function resumableDownloadToFile(
         if (value === undefined) continue;
         if (written + value.byteLength > maxBytes) throw new Error(`asset too large: >${maxBytes} bytes`);
         armIdle();
+        const wrote = await handle.write(value, 0, value.byteLength, written);
+        if (wrote.bytesWritten !== value.byteLength) throw new Error(`short write: ${wrote.bytesWritten}/${value.byteLength}`);
         (hash as ReturnType<typeof createHash>).update(value);
-        await handle.write(value, 0, value.byteLength, written);
-        written += value.byteLength;
+        written += wrote.bytesWritten;
         request.onProgress?.({ downloadedBytes: written, totalBytes: progressTotal });
         const sinceBytes = written - lastCheckpointBytes;
         const sinceMs = Date.now() - lastCheckpointAt;
@@ -851,13 +852,11 @@ export async function resumableDownloadToFile(
         await discardResumeDownload(request.targetPath, request.trashPartial);
         return { kind: 'canceled' };
       }
-      // Network interruption / unexpected failure: preserve a consistent
-      // partial (so a later attempt can resume) — EXCEPT when the failure is a
-      // validation/checksum failure that already discarded the files.
+      // D-386: keep a consistent partial; discard a 0-byte one symmetrically to pause.
       if (written > 0) {
         const stillThere = await stat(partPath).then((info) => info.isFile() && info.size === written).catch(() => false);
         if (stillThere) await writeResumeMetadata(metaPath, currentMeta(written)).catch(() => undefined);
-      }
+      } else await discardResumeDownload(request.targetPath, request.trashPartial);
       throw error;
     }
   }
