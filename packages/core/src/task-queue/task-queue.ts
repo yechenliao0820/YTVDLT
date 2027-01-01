@@ -1656,6 +1656,9 @@ export class TaskQueue implements ITaskQueue {
     }
     if (!this.running.has(taskId)) throw new Error('任务当前未在运行，无法暂停');
     if (this.cancelRequested.has(taskId)) throw new Error('任务正在取消中，无法暂停');
+    // D-386: one in-flight pause owns the single `pauseWaiters` slot; a second
+    // call must be refused rather than overwrite it and hang the first caller.
+    if (this.pauseWaiters.has(taskId)) throw new Error('任务正在暂停中，请等待本次暂停结果');
     const handle = this.handles.get(taskId);
     if (handle === undefined) throw new Error('暂停失败：找不到可终止的下载进程，任务可能已进入收尾阶段');
 

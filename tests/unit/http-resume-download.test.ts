@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   resumableDownloadToFile, resumablePartPath, resumableMetaPath, readValidResumeState,
   inspectResumeDownload, discardResumeDownload,
-  type ResumableDownloadRequest, type ResumeMetadata,
+  type ResumableDownloadRequest, type ResumeMetadata, type DownloadResponseContext,
 } from '../../apps/desktop/src/main/adapters/http-download.js';
 
 const BODY = Buffer.from(Array.from({ length: 64 * 1024 }, (_, i) => (i * 31 + 7) % 251));
@@ -35,7 +35,6 @@ type RangeMode =
   | 'bad-total'         // 206 but total claims a different size
   | 'bad-length'        // 206 Content-Length mismatching the range
   | 'always-416'        // 416 for any Range request
-  | 'drop-mid'          // destroy the socket after ~16 KiB
   | 'complete-416';     // 416 with bytes */total
 
 interface FixtureOptions {
@@ -101,11 +100,11 @@ async function startFixture(initial: FixtureOptions = {}): Promise<Fixture> {
         'accept-ranges': 'bytes',
       };
       res.writeHead(206, headers);
-      sendBody(res, slice, opts.delayMs ?? 0, mode === 'drop-mid');
+      sendBody(res, slice, opts.delayMs ?? 0);
       return;
     }
     res.writeHead(200, { ...baseHeaders, 'content-length': String(body.length), 'accept-ranges': 'bytes' });
-    sendBody(res, body, opts.delayMs ?? 0, mode === 'drop-mid');
+    sendBody(res, body, opts.delayMs ?? 0);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -118,8 +117,8 @@ async function startFixture(initial: FixtureOptions = {}): Promise<Fixture> {
   };
 }
 
-function sendBody(res: ServerResponse, body: Buffer, delayMs: number, dropMid: boolean): void {
-  if (delayMs <= 0 && !dropMid) {
+function sendBody(res: ServerResponse, body: Buffer, delayMs: number): void {
+  if (delayMs <= 0) {
     res.end(body);
     return;
   }
@@ -130,11 +129,6 @@ function sendBody(res: ServerResponse, body: Buffer, delayMs: number, dropMid: b
     const next = body.subarray(offset, Math.min(offset + step, body.length));
     res.write(next);
     offset += next.length;
-    if (dropMid && offset >= Math.min(body.length, 16 * 1024)) {
-      clearInterval(timer);
-      res.socket?.destroy();
-      return;
-    }
     if (offset >= body.length) {
       clearInterval(timer);
       res.end();
@@ -462,22 +456,67 @@ describe('D-383 T3 · metadata validation and integrity', () => {
   });
 
   it('a network interruption keeps a resumable partial; the next call resumes from it', async () => {
-    const fixture = await startFixture({ rangeMode: 'drop-mid', delayMs: 5 });
+    const fixture = await startFixture();
     try {
       const dir = workDir();
-      const req = baseRequest(fixture.url, dir);
+      let failStream: (() => void) | null = null;
+      let interrupted = false;
+      // D-386: cut the body stream only AFTER the first 16 KiB is on disk.
+      // Destroying a socket at ~16 KiB raced with the kernel/TCP RST buffer
+      // and produced written=0 on Windows; openResponse makes it deterministic.
+      const openResponse = async (_ctx: DownloadResponseContext): Promise<Response> => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(BODY.subarray(0, 16 * 1024));
+            failStream = () => controller.error(new Error('ECONNRESET'));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'content-length': String(BODY.length),
+            'etag': '"v1"',
+            'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT',
+          },
+        });
+      };
+      const req = baseRequest(fixture.url, dir, {
+        openResponse,
+        onProgress: (progress) => {
+          if (!interrupted && progress.downloadedBytes >= 16 * 1024) {
+            interrupted = true;
+            failStream?.();
+          }
+        },
+      });
       await expect(resumableDownloadToFile(req)).rejects.toThrow();
       const partBytes = statSync(resumablePartPath(req.targetPath)).size;
-      expect(partBytes).toBeGreaterThan(0);
+      expect(partBytes).toBe(16 * 1024);
       expect(partBytes).toBeLessThan(BODY.length);
       const discovered = await inspectResumeDownload(req.targetPath, req);
       expect(discovered?.downloadedBytes).toBe(partBytes);
-      fixture.setOptions({ rangeMode: 'normal', delayMs: 0 });
-      const outcome = await resumableDownloadToFile(req);
+      const outcome = await resumableDownloadToFile({ ...req, openResponse: undefined });
       expect(outcome.kind).toBe('completed');
       expect(fixture.requests.at(-1)?.range).toBe(`bytes=${partBytes}-`);
       expect(readFileSync(req.targetPath).equals(BODY)).toBe(true);
     } finally { await fixture.close(); }
+  });
+
+  it('D-386: a network interruption before any byte arrives leaves no 0-byte .part', async () => {
+    const dir = workDir();
+    const openResponse = async (): Promise<Response> => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) { controller.error(new Error('ECONNRESET')); },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-length': String(BODY.length), 'etag': '"v1"' },
+      });
+    };
+    const req = baseRequest(`http://127.0.0.1:1/asset/${ASSET}`, dir, { openResponse });
+    await expect(resumableDownloadToFile(req)).rejects.toThrow();
+    expect(existsSync(resumablePartPath(req.targetPath))).toBe(false);
+    expect(existsSync(resumableMetaPath(req.targetPath))).toBe(false);
   });
 
   it('discardResumeDownload removes both files (and tolerates already-missing ones)', async () => {

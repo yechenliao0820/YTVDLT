@@ -335,8 +335,14 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
    * a new version (or a re-cut asset) can never reuse an older partial.
    */
   function stagingTargetOf(release: AppRelease, asset: AppReleaseAsset): string {
+    // D-386: identity excludes sizeBytes — when the release omits a size,
+    // `currentMeta` falls back to the downloaded byte count while a rebuild
+    // from metadata carries that count as `sizeBytes`, so hashing size made
+    // restart discovery compute a different path. The published SHA-256
+    // already pins the exact content (and therefore its size).
+    const identity = resumeIdentityOf(release, asset);
     const key = createHash('sha256')
-      .update([release.version, asset.name, String(asset.sizeBytes), asset.sha256 ?? '', asset.url].join('\n'), 'utf8')
+      .update([identity.version, identity.assetName, identity.expectedSha256, identity.url].join('\n'), 'utf8')
       .digest('hex')
       .slice(0, 16);
     return `${deps.updatesDir}/${safeFileName(asset.name)}.${key}.download`;
@@ -519,6 +525,16 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         latest: release.version,
         notesFor: releaseNotes.length,
       });
+      // D-386: switching check() to a different asset leaves the previous
+      // paused partial with no UI entry until a restart. Recycle it now.
+      const pausedAsset = pausedBefore?.latest?.installer ?? null;
+      const oldTarget = pausedBefore?.latest !== null && pausedBefore?.latest !== undefined && pausedAsset !== null
+        ? stagingTargetOf(pausedBefore.latest, pausedAsset)
+        : null;
+      const newTarget = release.installer === null ? null : stagingTargetOf(release, release.installer);
+      if (oldTarget !== null && oldTarget !== newTarget) {
+        await discardResumeDownload(oldTarget, deps.trashPartial).catch(() => undefined);
+      }
       // D-383: a valid partial from an earlier session turns this into `paused`
       // (resume offered, never started automatically).
       await discoverPartial(release);
