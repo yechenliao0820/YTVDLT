@@ -115,9 +115,11 @@ export interface PowerOffService {
  * The states that mean "work is still queued or running". `Idle` counts: it is
  * both "waiting for a slot" and "restored, will only run when the user retries"
  * (D-209) — powering off with a parked record still in the list would be a
- * surprise, so the conservative side wins.
+ * surprise, so the conservative side wins. `Paused` counts for the same reason
+ * (D-383 / D-385): a paused task is unfinished and resumable, so pausing the
+ * last download must NOT start the shutdown countdown.
  */
-const ACTIVE_STATES: readonly string[] = ['Idle', 'FetchingInfo', 'ReadyWithInfo', 'Running'];
+const ACTIVE_STATES: readonly string[] = ['Idle', 'FetchingInfo', 'ReadyWithInfo', 'Running', 'Paused'];
 
 /** `shutdown.exe` comment: what the OS dialog shows during the countdown. */
 function shutdownComment(seconds: number): string {

@@ -105,18 +105,19 @@ export interface AppUpdateServiceDeps {
    * stay offline — the old global-`fetch` stub stopped working when the
    * transport moved to `node:http`/`node:https`.
    *
-   * D-214: production injects `ElectronUpdateNetwork.downloadInstaller` here —
-   * the SAME `downloadToFile` pipeline (`.part`, byte ceiling, SHA-256, PE
-   * check, cancellation) with its `openResponse` seam swapped to
-   * `net.request()`. The state machine and all verification steps are unchanged.
+   * D-214: legacy one-shot seam kept verbatim for the pre-D-383 offline tests
+   * (`.part`, byte ceiling, SHA-256, PE check, cancellation with `net.request()`
+   * as its transport). Production does NOT inject it (D-385) and the resumable
+   * flow takes precedence whenever `resumeDownloader` is present.
    */
   readonly downloadInstaller?: (request: DownloadRequest) => Promise<DownloadResult>;
   /**
    * D-383 (append-only, OPTIONAL): the resumable installer downloader used by
    * default (HTTP Range + stable `.part` + resume metadata). Tests inject a
    * controllable implementation; absent = the real `resumableDownloadToFile`.
-   * Presence of `downloadInstaller` above selects the legacy one-shot flow
-   * instead (kept verbatim for the pre-D-383 offline tests).
+   * Production injects `createProductionResumeDownloader` (D-385). Only when
+   * `resumeDownloader` is absent AND `downloadInstaller` is present does the
+   * legacy one-shot flow below run.
    */
   readonly resumeDownloader?: (request: ResumableDownloadRequest) => Promise<ResumableDownloadOutcome>;
   /**
@@ -738,7 +739,9 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       const canonical = `${deps.updatesDir}/${safeFileName(asset.name)}`;
 
       // ---- legacy injected seam (tests): one-shot flow, unchanged ---------
-      if (deps.downloadInstaller !== undefined) {
+      // D-385: the resumable flow wins when both are present, so a stray
+      // `downloadInstaller` can never silently disable pause / Range resume.
+      if (deps.downloadInstaller !== undefined && deps.resumeDownloader === undefined) {
         const target = `${deps.updatesDir}/${safeFileName(asset.name)}.${randomUUID()}.download`;
         stagedPath = target;
         const result = await deps.downloadInstaller({

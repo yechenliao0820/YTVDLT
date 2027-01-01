@@ -255,6 +255,13 @@ describe('m5 ipc · task detail masks the link', () => {
     expect(detail.url).toContain('token=');
   });
 
+  it('D-385: detail DTO carries stage so the detail page hides pause during post stages', () => {
+    expect(toTaskDetail(record('t1')).stage).toBeNull();
+    for (const stage of ['downloading', 'merging', 'postprocess', 'verifying']) {
+      expect(toTaskDetail(record('t1', { lastStage: stage as TaskRecord['lastStage'] })).stage).toBe(stage);
+    }
+  });
+
   it('returns found=false for an unknown task', async () => {
     const { handlers } = await harness();
     expect(await handlers.get(IPC_CHANNELS.TASK_DETAIL)?.({ taskId: 'nope' })).toEqual({ found: false, task: null });

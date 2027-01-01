@@ -278,11 +278,7 @@ export interface TaskDetailDto {
   readonly percent: number | null;
   readonly errorCode: string | null;
   readonly errorMessage: string | null;
-  /**
-   * Stage 4: subtitle files with their language / format / source. Paths are
-   * already exposed through `artifacts`, so this adds no new exposure — it adds
-   * the classification the renderer must not try to derive from a file name.
-   */
+  /** Stage 4: subtitle files with language / format / source (paths already in `artifacts`). */
   readonly subtitleFiles?: readonly {
     readonly path: string;
     readonly language: string;
@@ -290,6 +286,7 @@ export interface TaskDetailDto {
     readonly source: SubtitleArtifactSource;
   }[];
   readonly subtitleOutcome?: SubtitleOutcome;
+  readonly stage?: string | null;
   /** D-381: runtime-only auto-retry view; absent when no plan/counter applies. */
   readonly autoRetry?: TaskAutoRetryState;
 }
@@ -426,6 +423,7 @@ export function toTaskDetail(record: TaskRecord, pending = false, autoRetry?: Ta
     url: maskUrlSecrets(record.url),
     artifacts: [...record.artifacts],
     percent: record.lastPercent,
+    stage: record.lastStage ?? null,
     errorCode: record.error?.code ?? null,
     errorMessage: record.error?.message ?? null,
     ...(record.subtitleFiles === undefined

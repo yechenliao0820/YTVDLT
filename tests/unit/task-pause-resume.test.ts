@@ -71,6 +71,8 @@ class ControlledEngine implements DownloadEngine {
   killVerdicts: boolean[] = [];
   /** When true, cancel() does nothing until the test completes (kill unconfirmed). */
   killHangs = false;
+  /** Raw event sinks, so a test can deliver the engine's late `canceled` event. */
+  private readonly events = new Map<string, (e: EngineEvent) => void>();
 
   async version(): Promise<string> { return 'fake'; }
 
@@ -118,6 +120,7 @@ class ControlledEngine implements DownloadEngine {
       },
     };
     this.live.set(taskId, entry);
+    this.events.set(taskId, onEvent);
     return {
       pid: 4242,
       cancel: async () => {
@@ -132,6 +135,18 @@ class ControlledEngine implements DownloadEngine {
         return true;
       },
     };
+  }
+
+  /** The engine has already latched `canceled`; the killed process finally exits. */
+  lateCancel(taskId: string): void {
+    const entry = this.live.get(taskId);
+    const emit = this.events.get(taskId);
+    if (entry !== undefined) {
+      entry.settled = true;
+      this.live.delete(taskId);
+    }
+    this.events.delete(taskId);
+    emit?.({ type: 'canceled', taskId });
   }
 
   async selfUpdate() {
@@ -341,6 +356,20 @@ describe('D-383 T1 · pause refusals keep the run honest', () => {
     expect(h.queue.get('t1')?.state).toBe('Running');
     expect(await h.queue.cancel('t1')).toBe(true);
     await tick();
+    expect(h.queue.get('t1')?.state).toBe('Canceled');
+  });
+
+  it('D-385: explicit cancel after a failed pause kill lands in Canceled, never Paused', async () => {
+    const h = setup();
+    const live = await startRunning(h);
+    h.engine.killVerdicts = [false, false];
+    await expect(h.queue.pause('t1')).rejects.toThrow(/无法确认下载进程已终止/);
+    expect(h.queue.get('t1')?.state).toBe('Running');
+    expect(await h.queue.cancel('t1')).toBe(false);
+    expect(h.queue.get('t1')?.state).toBe('Running');
+    h.engine.lateCancel('t1');
+    await tick();
+    expect(live.settled).toBe(true);
     expect(h.queue.get('t1')?.state).toBe('Canceled');
   });
 

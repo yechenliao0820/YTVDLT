@@ -550,3 +550,37 @@ describe('D-382 · power-off × auto-retry lifecycle', () => {
     expect(service.status()).toMatchObject({ armed: false, phase: 'canceled', reason: 'failed', failedTasks: 1 });
   });
 });
+
+describe('D-385 · Paused counts as an unfinished queue', () => {
+  it('pausing the last running task does not start the countdown; only resuming and completing does', () => {
+    const { service, queue, spawns, clock } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    clock.advance(60_000);
+    queue.move('t1', 'Running', 'Paused');
+    expect(shutdownCalls(spawns)).toBe(0);
+    expect(service.status()).toMatchObject({ armed: true, phase: 'idle', failedTasks: 0 });
+    clock.advance(10 * 60 * 1000);
+    expect(shutdownCalls(spawns)).toBe(0);
+
+    queue.move('t1', 'Paused', 'ReadyWithInfo');
+    queue.move('t1', 'ReadyWithInfo', 'Running');
+    expect(shutdownCalls(spawns)).toBe(0);
+    queue.move('t1', 'Running', 'Completed');
+    expect(shutdownCalls(spawns)).toBe(1);
+    expect(spawns[0]?.args[0]).toBe('/s');
+    expect(service.status()).toMatchObject({ phase: 'counting', armed: true, failedTasks: 0 });
+  });
+
+  it('disarming while a task is paused cancels the arm cleanly', () => {
+    const { service, queue, spawns } = boot({ records: [{ id: 't1', state: 'Running' }] });
+    service.arm();
+    queue.move('t1', 'Running', 'Paused');
+    expect(shutdownCalls(spawns)).toBe(0);
+    const status = service.disarm();
+    expect(status).toMatchObject({ armed: false, phase: 'idle' });
+    queue.move('t1', 'Paused', 'ReadyWithInfo');
+    queue.move('t1', 'ReadyWithInfo', 'Running');
+    queue.move('t1', 'Running', 'Completed');
+    expect(shutdownCalls(spawns)).toBe(0);
+  });
+});
