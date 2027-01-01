@@ -117,6 +117,13 @@
           done: formatBytes(update.downloadedBytes || 0),
           total: total === null ? '—' : formatBytes(total)
         });
+      } else if (phase === 'paused') {
+        // D-383: paused keeps the saved byte count visible and offers resume.
+        var pausedTotal = typeof update.totalBytes === 'number' ? update.totalBytes : null;
+        text = t('update.paused', {
+          done: formatBytes(update.downloadedBytes || 0),
+          total: pausedTotal === null ? '—' : formatBytes(pausedTotal)
+        });
       } else if (phase === 'ready') text = t('update.ready');
       else if (phase === 'error') text = t('settings.app.error', { reason: update.message || '—' });
       else if (update.message) text = update.message;
@@ -132,11 +139,23 @@
         // cancel affordance. It used to stay disabled with the label
         // 「检查更新」 for the whole transfer — the only way out was quitting
         // the app (the dialog had a cancel button, Settings never did).
-        checkButton.disabled = phase === 'downloading' ? false : (appBusy || phase === 'checking');
+        checkButton.disabled = (phase === 'downloading' || phase === 'paused')
+          ? false : (appBusy || phase === 'checking');
         checkButton.removeAttribute('data-i18n');
         checkButton.textContent = phase === 'downloading' ? t('update.cancelDownload')
-          : phase === 'ready' ? t('update.install')
-            : phase === 'available' ? t('update.download') : t('settings.app.check');
+          : phase === 'paused' ? t('update.resumeDownload')
+            : phase === 'ready' ? t('update.install')
+              : phase === 'available' ? t('update.download') : t('settings.app.check');
+      }
+      // D-383: the secondary button pauses while downloading and cancels a
+      // paused download (the primary button resumes / cancels as before).
+      var pauseButton = doc.getElementById('settings-app-pause');
+      if (pauseButton !== null) {
+        var showPause = phase === 'downloading' || phase === 'paused';
+        pauseButton.setAttribute('hidden', showPause ? 'false' : 'true');
+        pauseButton.disabled = appBusy && phase !== 'downloading' && phase !== 'paused';
+        pauseButton.removeAttribute('data-i18n');
+        pauseButton.textContent = phase === 'paused' ? t('update.cancelDownload') : t('update.pauseDownload');
       }
       if (pageButton !== null) {
         var hasPage = Boolean(update.latest && update.latest.pageUrl);
@@ -157,7 +176,7 @@
       // answers `download` only when it finishes or fails), so the guard used
       // to swallow the one action that must break that wait. Cancelling is the
       // exception; every other action still queues behind the download.
-      if (appBusy && action !== 'cancel-download') return;
+      if (appBusy && action !== 'cancel-download' && action !== 'pause-download') return;
       appBusy = true;
       appFeedback = '';
       var button = doc.getElementById('settings-app-update');
@@ -262,9 +281,33 @@
           // D-320: one button, four states. `downloading` must reach the
           // cancel channel — the poll keeps `data-update-state` in sync even
           // while the download action's own promise is still pending (D-141).
+          // D-383: `paused` becomes the resume affordance (cancel moves to the
+          // secondary button below while paused).
           appAction(phase === 'downloading' ? 'cancel-download'
+            : phase === 'paused' ? 'resume-download'
             : phase === 'ready' ? 'install'
               : phase === 'available' ? 'download' : 'check');
+        });
+      }
+      // D-383: the pause / cancel-paused button is injected ONLY in the live
+      // app (a real preload bridge exists) — the file:// static preview keeps
+      // its frozen DOM and screenshot baseline byte for byte.
+      if (doc.getElementById('settings-app-pause') === null
+          && typeof global !== 'undefined' && global.ytvdltBridge
+          && typeof doc.createElement === 'function' && appCheck !== null
+          && typeof appCheck.insertAdjacentElement === 'function') {
+        var injectedPause = doc.createElement('button');
+        injectedPause.setAttribute('type', 'button');
+        injectedPause.id = 'settings-app-pause';
+        injectedPause.setAttribute('hidden', 'true');
+        appCheck.insertAdjacentElement('afterend', injectedPause);
+      }
+      var appPause = doc.getElementById('settings-app-pause');
+      if (appPause !== null) {
+        appPause.addEventListener('click', function () {
+          var current = doc.getElementById('settings-app-block');
+          var phase = current === null ? 'idle' : current.getAttribute('data-update-state');
+          appAction(phase === 'paused' ? 'cancel-download' : 'pause-download');
         });
       }
       var appPage = doc.getElementById('settings-app-page');

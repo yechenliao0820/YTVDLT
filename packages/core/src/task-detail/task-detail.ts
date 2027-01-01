@@ -33,10 +33,15 @@ export type TaskDetailAction =
   | 'copy-error-report'
   | 'cancel'
   | 'remove'
-  | 'retry';
+  | 'retry'
+  // D-383: pause / resume are first-class task operations — NOT aliases of
+  // cancel / retry (different state edges, different snapshot semantics).
+  | 'pause'
+  | 'resume';
 
 export const TASK_DETAIL_ACTIONS: readonly TaskDetailAction[] = [
   'open-file', 'open-folder', 'copy-url', 'copy-error-report', 'cancel', 'remove', 'retry',
+  'pause', 'resume',
 ];
 
 export type TaskDetailCode =
@@ -132,6 +137,8 @@ export class TaskDetailService {
       case 'cancel': return this.cancel(task);
       case 'remove': return this.remove(task);
       case 'retry': return this.retry(task);
+      case 'pause': return this.pause(task);
+      case 'resume': return this.resume(task);
       default: return this.result(action, false, 'REFUSED', `unsupported action: ${String(action)}`);
     }
   }
@@ -379,6 +386,36 @@ export class TaskDetailService {
       return this.result('retry', true, 'OK', '已重新入队');
     } catch (error) {
       return this.result('retry', false, 'REFUSED', String(error));
+    }
+  }
+
+  /**
+   * D-383: pause / resume. The message is the queue's real reason — a failed
+   * tree kill, a non-pausable stage (merging / postprocess / verifying) or a
+   * failed snapshot write must reach the user verbatim, never a generic
+   * "failed". A port without the optional method answers honestly.
+   */
+  private async pause(task: TaskRecord): Promise<TaskDetailResult> {
+    if (typeof this.deps.queue.pause !== 'function') {
+      return this.result('pause', false, 'REFUSED', '当前版本不支持暂停下载');
+    }
+    try {
+      await this.deps.queue.pause(task.id);
+      return this.result('pause', true, 'OK', '已暂停，已下载的数据已保留');
+    } catch (error) {
+      return this.result('pause', false, 'REFUSED', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async resume(task: TaskRecord): Promise<TaskDetailResult> {
+    if (typeof this.deps.queue.resume !== 'function') {
+      return this.result('resume', false, 'REFUSED', '当前版本不支持断点续传');
+    }
+    try {
+      await this.deps.queue.resume(task.id);
+      return this.result('resume', true, 'OK', '已继续下载');
+    } catch (error) {
+      return this.result('resume', false, 'REFUSED', error instanceof Error ? error.message : String(error));
     }
   }
 }

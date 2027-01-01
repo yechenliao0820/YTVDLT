@@ -1,6 +1,7 @@
 /**
  * A-M2-01 / A-4.4-13 / A-4.4-14 · state machine + serial TaskQueue.
- * Exhaustively walks all 49 state pairs (13 legal, 36 rejected).
+ * Exhaustively walks all 64 state pairs (16 legal, 48 rejected; D-383 appended
+ * 3 pause edges to the original 13).
  */
 import { describe, it, expect } from 'vitest';
 import {
@@ -156,14 +157,14 @@ function setup(behaviour: Behaviour, verifyOk = true, engineOverrides: Partial<E
 
 const tick = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe('A-M2-01 state machine · exhaustive 7×7 walk', () => {
-  it('has exactly 13 legal transitions and rejects the other 36', () => {
+describe('A-M2-01 state machine · exhaustive 8×8 walk', () => {
+  it('has exactly 16 legal transitions and rejects the other 48', () => {
     const pairs = allTransitions();
-    expect(pairs).toHaveLength(49);
+    expect(pairs).toHaveLength(64);
     const legal = pairs.filter(([from, to]) => canTransition(from, to));
     const illegal = pairs.filter(([from, to]) => !canTransition(from, to));
-    expect(legal).toHaveLength(13);
-    expect(illegal).toHaveLength(36);
+    expect(legal).toHaveLength(16);
+    expect(illegal).toHaveLength(48);
     expect(legal.map(([f, t]) => `${f}->${t}`).sort())
       .toEqual(LEGAL_TRANSITIONS.map(([f, t]) => `${f}->${t}`).sort());
   });

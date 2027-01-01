@@ -517,6 +517,8 @@
       return;
     }
     var mapped = action === 'retry' ? 'retry'
+      : action === 'pause' ? 'pause'
+      : action === 'resume' ? 'resume'
       : action === 'folder' ? 'open-folder'
       : action === 'file' ? 'open-file'
       : 'cancel';

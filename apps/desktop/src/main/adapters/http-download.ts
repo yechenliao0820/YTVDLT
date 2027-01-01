@@ -10,7 +10,7 @@
  * This file is allowed to use `node:*`: it is a main-process adapter, not Core.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, rename, stat, unlink } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
   MAX_HTTP_REDIRECTS, allowAnyHttpUrl, fetchFollowingRedirects, type RedirectPolicy,
@@ -248,5 +248,617 @@ export async function fileSize(path: string): Promise<number> {
     return info.isFile() ? info.size : -1;
   } catch {
     return -1;
+  }
+}
+
+
+// ===========================================================================
+// D-383 · Update-installer pause / HTTP Range resume
+// ---------------------------------------------------------------------------
+// `downloadToFile` above is the FROZEN one-shot path (random `.part`, cancel
+// deletes it, failure recycles it). The installer pause feature adds a SECOND,
+// independent pipeline below; the installer is still verified and published by
+// AppUpdateService exactly as before. The one-shot function is not touched.
+//
+// Files, all next to the stable staging path (chosen by the caller):
+//   <target>.part          stable partial bytes (only ever append-verified)
+//   <target>.resume.json   resume metadata (atomic tmp+rename writes)
+//   <target>               staging name — ONLY ever created by the final rename
+//                          AFTER size + SHA-256 of the whole file verified.
+// Nothing here trusts a `.part` just because it exists: metadata structure,
+// identity (version / asset / size / published SHA-256 / URL), file size and
+// resource validators are all re-checked before a single byte is appended.
+// ===========================================================================
+
+export interface ResumableDownloadIdentity {
+  readonly version: string;
+  readonly assetName: string;
+  /** Original release-asset URL — never the CDN redirect target / signed URL. */
+  readonly url: string;
+  readonly expectedBytes: number | null;
+  /** Published SHA-256 (lowercase hex) — the ONLY trust baseline. */
+  readonly expectedSha256: string;
+}
+
+export interface ResumeMetadata {
+  readonly schemaVersion: 1;
+  readonly version: string;
+  readonly assetName: string;
+  readonly url: string;
+  readonly expectedBytes: number;
+  readonly expectedSha256: string;
+  readonly downloadedBytes: number;
+  /** Strong ETag only (`W/` weak tags are never stored). */
+  readonly etag: string | null;
+  readonly lastModified: string | null;
+  readonly updatedAt: string;
+}
+
+export interface ResumableDownloadRequest extends ResumableDownloadIdentity {
+  readonly targetPath: string;
+  readonly onProgress?: (progress: DownloadProgress) => void;
+  readonly idleTimeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly hostPolicy?: (url: string) => boolean;
+  readonly allowResolvedAddress?: (address: string) => boolean;
+  readonly openResponse?: (context: DownloadResponseContext) => Promise<Response>;
+  /** Abort that keeps the partial file + metadata and answers `{kind:'paused'}`. */
+  readonly pauseSignal?: AbortSignal;
+  /** Abort that abandons the download and deletes partial file + metadata. */
+  readonly cancelSignal?: AbortSignal;
+  readonly trashPartial?: (path: string) => Promise<void>;
+  /** Injected clock for deterministic metadata timestamps (tests). */
+  readonly nowIso?: () => string;
+}
+
+export type ResumableDownloadOutcome =
+  | { readonly kind: 'completed'; readonly result: DownloadResult }
+  | { readonly kind: 'paused'; readonly downloadedBytes: number; readonly totalBytes: number | null }
+  | { readonly kind: 'canceled' };
+
+export function resumablePartPath(targetPath: string): string {
+  return `${targetPath}.part`;
+}
+
+export function resumableMetaPath(targetPath: string): string {
+  return `${targetPath}.resume.json`;
+}
+
+const RESUME_SCHEMA_VERSION = 1;
+const RESUME_CHECKPOINT_BYTES = 2 * 1024 * 1024;
+const RESUME_CHECKPOINT_MS = 1000;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+interface ResumeValidation {
+  readonly meta: ResumeMetadata;
+  readonly partBytes: number;
+}
+
+function normalizeExpectedBytes(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : null;
+}
+
+/** Strong ETag only: `W/"..."` is weak and never used for range validation. */
+function strongEtagOf(headers: Headers): string | null {
+  const raw = headers.get('etag');
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || /^W\//i.test(trimmed)) return null;
+  return trimmed;
+}
+
+function lastModifiedOf(headers: Headers): string | null {
+  const raw = headers.get('last-modified');
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+function parseContentRange(
+  value: string | null,
+): { start: number; end: number; total: number | null } | null {
+  if (value === null) return null;
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(value.trim());
+  if (match === null) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = match[3] === '*' ? null : Number(match[3]);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  if (total !== null && (!Number.isFinite(total) || total <= end)) return null;
+  return { start, end, total };
+}
+
+function parseUnsatisfiedRangeTotal(value: string | null): number | null {
+  if (value === null) return null;
+  const match = /^bytes\s+\*\/(\d+)$/i.exec(value.trim());
+  if (match === null) return null;
+  const total = Number(match[1]);
+  return Number.isFinite(total) && total >= 0 ? total : null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Strict structural + identity check of a parsed metadata object. */
+function parseResumeMetadata(value: unknown, identity: ResumableDownloadIdentity): ResumeMetadata | null {
+  if (!isPlainRecord(value)) return null;
+  if (value['schemaVersion'] !== RESUME_SCHEMA_VERSION) return null;
+  for (const key of ['version', 'assetName', 'url', 'expectedSha256', 'updatedAt'] as const) {
+    if (typeof value[key] !== 'string' || (value[key] as string) === '') return null;
+  }
+  for (const key of ['etag', 'lastModified'] as const) {
+    const field = value[key];
+    if (field !== null && typeof field !== 'string') return null;
+  }
+  if (typeof value['expectedBytes'] !== 'number' || !Number.isFinite(value['expectedBytes'])
+    || value['expectedBytes'] <= 0) return null;
+  if (typeof value['downloadedBytes'] !== 'number' || !Number.isInteger(value['downloadedBytes'])
+    || value['downloadedBytes'] <= 0) return null;
+  if (value['version'] !== identity.version) return null;
+  if (value['assetName'] !== identity.assetName) return null;
+  if (value['url'] !== identity.url) return null;
+  const expectedSha = identity.expectedSha256.trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(expectedSha)) return null;
+  if ((value['expectedSha256'] as string).toLowerCase() !== expectedSha) return null;
+  const identityBytes = normalizeExpectedBytes(identity.expectedBytes);
+  if (identityBytes !== null && value['expectedBytes'] !== identityBytes) return null;
+  if ((value['downloadedBytes'] as number) > (value['expectedBytes'] as number)) return null;
+  // No usable validator = cannot prove the remote resource is still the same
+  // bytes; refuse resume (a fresh download is the safe fallback).
+  const etag = value['etag'] as string | null;
+  const lastModified = value['lastModified'] as string | null;
+  if (etag === null && lastModified === null) return null;
+  if (etag !== null && /^W\//i.test(etag)) return null;
+  return value as unknown as ResumeMetadata;
+}
+
+/**
+ * D-383: parse a resume metadata file WITHOUT an identity to compare against
+ * (boot discovery). Returns the typed metadata when its shape, bounds and
+ * validator rules are valid; the caller must STILL re-validate it against the
+ * `.part` file and the identity it reconstructs (`inspectResumeDownload`).
+ */
+export async function readStoredResumeMetadata(metaPath: string): Promise<ResumeMetadata | null> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(metaPath, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainRecord(parsed)) return null;
+  if (parsed['schemaVersion'] !== RESUME_SCHEMA_VERSION) return null;
+  for (const key of ['version', 'assetName', 'url', 'expectedSha256', 'updatedAt'] as const) {
+    if (typeof parsed[key] !== 'string' || (parsed[key] as string) === '') return null;
+  }
+  for (const key of ['etag', 'lastModified'] as const) {
+    const field = parsed[key];
+    if (field !== null && typeof field !== 'string') return null;
+  }
+  if (typeof parsed['expectedBytes'] !== 'number' || !Number.isFinite(parsed['expectedBytes'])
+    || parsed['expectedBytes'] <= 0) return null;
+  if (typeof parsed['downloadedBytes'] !== 'number' || !Number.isInteger(parsed['downloadedBytes'])
+    || parsed['downloadedBytes'] <= 0
+    || parsed['downloadedBytes'] > parsed['expectedBytes']) return null;
+  if (!SHA256_HEX_RE.test(String(parsed['expectedSha256']).toLowerCase())) return null;
+  const etag = parsed['etag'] as string | null;
+  const lastModified = parsed['lastModified'] as string | null;
+  if (etag === null && lastModified === null) return null;
+  if (etag !== null && /^W\//i.test(etag)) return null;
+  return parsed as unknown as ResumeMetadata;
+}
+
+/**
+ * Validate the on-disk resume state for `targetPath`. Returns `null` on ANY
+ * mismatch (missing metadata, malformed shape, identity mismatch, missing or
+ * wrong-sized `.part`) — the caller must then start from zero, never append.
+ */
+export async function readValidResumeState(
+  targetPath: string,
+  identity: ResumableDownloadIdentity,
+): Promise<ResumeValidation | null> {
+  const partPath = resumablePartPath(targetPath);
+  const metaPath = resumableMetaPath(targetPath);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(metaPath, 'utf8'));
+  } catch {
+    return null;
+  }
+  const meta = parseResumeMetadata(parsed, identity);
+  if (meta === null) return null;
+  let size: number;
+  try {
+    const info = await stat(partPath);
+    if (!info.isFile()) return null;
+    size = info.size;
+  } catch {
+    return null;
+  }
+  if (size <= 0 || size !== meta.downloadedBytes) return null;
+  return { meta, partBytes: size };
+}
+
+export interface ResumeDiscovery {
+  readonly downloadedBytes: number;
+  readonly totalBytes: number | null;
+}
+
+/**
+ * Read-only discovery for AppUpdateService: does a VALID partial download
+ * exist for this identity? Never modifies anything, never touches the network.
+ */
+export async function inspectResumeDownload(
+  targetPath: string,
+  identity: ResumableDownloadIdentity,
+): Promise<ResumeDiscovery | null> {
+  const state = await readValidResumeState(targetPath, identity);
+  if (state === null) return null;
+  return {
+    downloadedBytes: state.partBytes,
+    totalBytes: normalizeExpectedBytes(identity.expectedBytes) ?? state.meta.expectedBytes,
+  };
+}
+
+/**
+ * Delete the partial file + metadata (cancel / invalid cache). Direct unlink
+ * first; the recycle bin is only a fallback when a lock prevents unlink.
+ */
+export async function discardResumeDownload(
+  targetPath: string,
+  trashPartial?: (path: string) => Promise<void>,
+): Promise<void> {
+  const paths = [resumablePartPath(targetPath), resumableMetaPath(targetPath)];
+  for (const path of paths) {
+    try {
+      await unlink(path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') continue;
+      if (trashPartial !== undefined) {
+        try { await trashPartial(path); } catch { /* best effort */ }
+      }
+    }
+  }
+}
+
+async function writeResumeMetadata(metaPath: string, meta: ResumeMetadata): Promise<void> {
+  const tmp = `${metaPath}.${randomUUID()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
+  await rename(tmp, metaPath);
+}
+
+/** Stream-hash the first `length` bytes of `partPath` (never loads it whole). */
+async function hashExistingPrefix(partPath: string, length: number): Promise<ReturnType<typeof createHash>> {
+  const hash = createHash('sha256');
+  const handle = await open(partPath, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let position = 0;
+    while (position < length) {
+      const want = Math.min(buffer.length, length - position);
+      const read = await handle.read(buffer, 0, want, position);
+      if (read.bytesRead <= 0) throw new Error('resume part shorter than declared');
+      hash.update(buffer.subarray(0, read.bytesRead));
+      position += read.bytesRead;
+    }
+    return hash;
+  } finally {
+    await handle.close();
+  }
+}
+
+function fetchResponseFor(
+  request: ResumableDownloadRequest,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<Response> {
+  if (request.openResponse !== undefined) {
+    return request.openResponse({
+      url: request.url,
+      headers,
+      signal,
+      urlPolicy: request.hostPolicy ?? allowAnyHttpUrl.allow,
+      maxRedirects: MAX_HTTP_REDIRECTS,
+    });
+  }
+  const redirectPolicy: RedirectPolicy = request.hostPolicy === undefined
+    ? allowAnyHttpUrl
+    : {
+      allow: request.hostPolicy,
+      ...(request.allowResolvedAddress === undefined
+        ? {}
+        : { allowResolvedAddress: request.allowResolvedAddress }),
+    };
+  return fetchFollowingRedirects(request.url, { signal, headers }, redirectPolicy);
+}
+
+/** Why a partial response was rejected. `null` = every check passed. */
+function partialResponseProblem(
+  response: Response,
+  offset: number,
+  expectedBytes: number | null,
+  stored: ResumeMetadata,
+): string | null {
+  const range = parseContentRange(response.headers.get('content-range'));
+  if (range === null) return '206 without a valid Content-Range';
+  if (range.start !== offset) return `Content-Range start ${range.start} !== local offset ${offset}`;
+  if (range.total === null) return 'Content-Range total is unknown (*)';
+  if (range.end !== range.total - 1) return 'Content-Range does not extend to the last byte';
+  if (expectedBytes !== null && range.total !== expectedBytes) {
+    return `remote size ${range.total} !== expected ${expectedBytes}`;
+  }
+  const lengthHeader = response.headers.get('content-length');
+  if (lengthHeader !== null) {
+    const declared = Number(lengthHeader);
+    if (!Number.isFinite(declared) || declared !== range.end - range.start + 1) {
+      return 'Content-Length does not match Content-Range';
+    }
+  }
+  const responseEtag = strongEtagOf(response.headers);
+  if (stored.etag !== null && responseEtag !== null && responseEtag !== stored.etag) {
+    return 'ETag changed';
+  }
+  const responseLastModified = lastModifiedOf(response.headers);
+  if (stored.etag === null && stored.lastModified !== null
+    && responseLastModified !== null && responseLastModified !== stored.lastModified) {
+    return 'Last-Modified changed';
+  }
+  return null;
+}
+
+/**
+ * Resumable installer download (D-383). See the banner comment above for the
+ * invariants. Resolves ONLY on: verified completion, user pause (partial kept),
+ * or user cancel (partial discarded). Every failure throws after doing its best
+ * to preserve a CONSISTENT partial (network interruption) or discard an
+ * INVALID one (validation / checksum failure).
+ */
+export async function resumableDownloadToFile(
+  request: ResumableDownloadRequest,
+): Promise<ResumableDownloadOutcome> {
+  const maxBytes = request.maxBytes ?? DEFAULT_MAX_BYTES;
+  const idleTimeoutMs = request.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const nowIso = request.nowIso ?? (() => new Date().toISOString());
+  const expectedSha = request.expectedSha256.trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(expectedSha)) throw new Error('resumable download requires a published sha256');
+  const expectedBytes = normalizeExpectedBytes(request.expectedBytes);
+  const partPath = resumablePartPath(request.targetPath);
+  const metaPath = resumableMetaPath(request.targetPath);
+  await mkdir(dirname(request.targetPath), { recursive: true });
+
+  let freshRetriesLeft = 1;
+
+  for (;;) {
+    const validated = await readValidResumeState(request.targetPath, request);
+    if (validated === null) {
+      // Any stale / mismatched / unfinished metadata is NOT resumable.
+      await discardResumeDownload(request.targetPath, request.trashPartial);
+    }
+    let offset = validated?.partBytes ?? 0;
+    let stored: ResumeMetadata | null = validated?.meta ?? null;
+    let etag = stored?.etag ?? null;
+    let lastModified = stored?.lastModified ?? null;
+    let hash: ReturnType<typeof createHash> | null = null;
+    let total: number | null = expectedBytes;
+
+    if (offset > 0) hash = await hashExistingPrefix(partPath, offset);
+
+    let abortedBy: 'pause' | 'cancel' | null = null;
+    const controller = new AbortController();
+    const abortWith = (reason: 'pause' | 'cancel'): void => {
+      if (abortedBy === null) abortedBy = reason;
+      controller.abort();
+    };
+    const onPause = (): void => abortWith('pause');
+    const onCancel = (): void => abortWith('cancel');
+    if (request.pauseSignal?.aborted === true) abortWith('pause');
+    else if (request.cancelSignal?.aborted === true) abortWith('cancel');
+    request.pauseSignal?.addEventListener('abort', onPause, { once: true });
+    request.cancelSignal?.addEventListener('abort', onCancel, { once: true });
+
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const armIdle = (): void => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => controller.abort(), idleTimeoutMs);
+    };
+    let handle: Awaited<ReturnType<typeof open>> | null = null;
+    let written = offset;
+    let lastCheckpointBytes = offset;
+    let lastCheckpointAt = Date.now();
+    let response: Response | null = null;
+
+    const currentMeta = (bytes: number): ResumeMetadata => ({
+      schemaVersion: RESUME_SCHEMA_VERSION,
+      version: request.version,
+      assetName: request.assetName,
+      url: request.url,
+      expectedBytes: expectedBytes ?? bytes,
+      expectedSha256: expectedSha,
+      downloadedBytes: bytes,
+      etag,
+      lastModified,
+      updatedAt: nowIso(),
+    });
+
+    const cleanupListeners = (): void => {
+      if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
+      request.pauseSignal?.removeEventListener('abort', onPause);
+      request.cancelSignal?.removeEventListener('abort', onCancel);
+    };
+
+    try {
+      if (abortedBy !== null) throw Object.assign(new Error('aborted'), { abortedBy });
+      armIdle();
+      const headers: Record<string, string> = { 'user-agent': 'YTVDLT-updater' };
+      if (offset > 0) {
+        headers['range'] = `bytes=${offset}-`;
+        const validator = etag ?? lastModified;
+        if (validator !== null) headers['if-range'] = validator;
+      }
+      response = await fetchResponseFor(request, headers, controller.signal);
+      const status = response.status;
+
+      let append = false;
+      if (offset > 0) {
+        if (status === 206) {
+          const problem = partialResponseProblem(response, offset, expectedBytes, stored as ResumeMetadata);
+          if (problem !== null) {
+            await response.body?.cancel().catch(() => undefined);
+            await discardResumeDownload(request.targetPath, request.trashPartial);
+            if (freshRetriesLeft-- > 0) { cleanupListeners(); continue; }
+            throw new Error(`断点续传响应校验失败：${problem}`);
+          }
+          const range = parseContentRange(response.headers.get('content-range'));
+          total = range?.total ?? expectedBytes;
+          etag = strongEtagOf(response.headers) ?? etag;
+          lastModified = lastModifiedOf(response.headers) ?? lastModified;
+          append = true;
+        } else if (status === 200) {
+          // Server ignored Range (or If-Range failed): NEVER append a full
+          // body to the old bytes. Truncate to zero and restart from byte 0.
+          offset = 0;
+          written = 0;
+          hash = createHash('sha256');
+          etag = strongEtagOf(response.headers);
+          lastModified = lastModifiedOf(response.headers);
+        } else if (status === 416) {
+          await response.body?.cancel().catch(() => undefined);
+          const remoteTotal = parseUnsatisfiedRangeTotal(response.headers.get('content-range'));
+          const completeLocally = (expectedBytes !== null && offset === expectedBytes)
+            || (remoteTotal !== null && offset === remoteTotal && remoteTotal > 0
+              && (expectedBytes === null || remoteTotal === expectedBytes));
+          if (completeLocally) {
+            const digest = (hash as ReturnType<typeof createHash>).digest('hex').toLowerCase();
+            if (digest === expectedSha) {
+              await rename(partPath, request.targetPath);
+              await unlink(metaPath).catch(() => undefined);
+              cleanupListeners();
+              return {
+                kind: 'completed',
+                result: { path: request.targetPath, bytes: offset, sha256: digest },
+              };
+            }
+            await discardResumeDownload(request.targetPath, request.trashPartial);
+            if (freshRetriesLeft-- > 0) { cleanupListeners(); continue; }
+            throw new Error('已有下载文件校验失败，请重新下载');
+          }
+          await discardResumeDownload(request.targetPath, request.trashPartial);
+          if (freshRetriesLeft-- > 0) { cleanupListeners(); continue; }
+          throw new Error(`HTTP 416 for ${request.url}`);
+        } else {
+          await response.body?.cancel().catch(() => undefined);
+          throw new Error(`HTTP ${status} for ${request.url}`);
+        }
+      } else if (status !== 200) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`HTTP ${status} for ${request.url}`);
+      } else {
+        etag = strongEtagOf(response.headers);
+        lastModified = lastModifiedOf(response.headers);
+      }
+
+      if (response.body === null) throw new Error(`HTTP ${status} without a body`);
+      const headerLength = Number(response.headers.get('content-length') ?? '');
+      const headerTotal = Number.isFinite(headerLength) && headerLength > 0 ? headerLength : null;
+      if (!append) {
+        if (headerTotal !== null) total = headerTotal;
+        if (expectedBytes !== null && headerTotal !== null && headerTotal !== expectedBytes) {
+          throw new Error(`size mismatch: expected ${expectedBytes}, server declares ${headerTotal}`);
+        }
+        if (total === null) total = expectedBytes;
+      }
+      // D-383 audit fix: the ceiling also applies to a 206 append (a tampered
+      // or stale metadata must not let a resumed transfer exceed maxBytes).
+      if (total !== null && total > maxBytes) throw new Error(`asset too large: ${total} bytes`);
+      const progressTotal = expectedBytes ?? total;
+
+      if (handle === null) {
+        handle = await open(partPath, append ? 'r+' : 'w+');
+        if (!append) {
+          await handle.truncate(0);
+        }
+        hash = hash ?? createHash('sha256');
+        written = append ? offset : 0;
+        lastCheckpointBytes = written;
+      }
+      if (abortedBy !== null) throw Object.assign(new Error('aborted'), { abortedBy });
+
+      const reader = response.body.getReader();
+      for (;;) {
+        if (abortedBy !== null) throw Object.assign(new Error('aborted'), { abortedBy });
+        const chunk = await reader.read();
+        if (abortedBy !== null) throw Object.assign(new Error('aborted'), { abortedBy });
+        if (chunk.done) break;
+        const value = chunk.value;
+        if (value === undefined) continue;
+        if (written + value.byteLength > maxBytes) throw new Error(`asset too large: >${maxBytes} bytes`);
+        armIdle();
+        (hash as ReturnType<typeof createHash>).update(value);
+        await handle.write(value, 0, value.byteLength, written);
+        written += value.byteLength;
+        request.onProgress?.({ downloadedBytes: written, totalBytes: progressTotal });
+        const sinceBytes = written - lastCheckpointBytes;
+        const sinceMs = Date.now() - lastCheckpointAt;
+        if (sinceBytes >= RESUME_CHECKPOINT_BYTES || sinceMs >= RESUME_CHECKPOINT_MS) {
+          await handle.sync();
+          await writeResumeMetadata(metaPath, currentMeta(written));
+          lastCheckpointBytes = written;
+          lastCheckpointAt = Date.now();
+        }
+      }
+      await handle.sync();
+      await handle.close();
+      handle = null;
+      cleanupListeners();
+      if (abortedBy !== null) throw Object.assign(new Error('aborted'), { abortedBy });
+
+      const declaredTotal = expectedBytes ?? total;
+      if (declaredTotal !== null && written !== declaredTotal) {
+        await discardResumeDownload(request.targetPath, request.trashPartial);
+        throw new Error(`size mismatch: expected ${declaredTotal}, got ${written}`);
+      }
+      if (written === 0) throw new Error('empty download');
+      const digest = (hash as ReturnType<typeof createHash>).digest('hex').toLowerCase();
+      if (digest !== expectedSha) {
+        await discardResumeDownload(request.targetPath, request.trashPartial);
+        if (offset > 0 && freshRetriesLeft-- > 0) continue;
+        throw new Error('SHA-256 不匹配');
+      }
+      await rename(partPath, request.targetPath);
+      await unlink(metaPath).catch(() => undefined);
+      return {
+        kind: 'completed',
+        result: { path: request.targetPath, bytes: written, sha256: digest },
+      };
+    } catch (error) {
+      cleanupListeners();
+      if (handle !== null) {
+        try { await handle.sync(); } catch { /* best effort */ }
+        await handle.close().catch(() => undefined);
+        handle = null;
+      }
+      const abortError = error as { abortedBy?: 'pause' | 'cancel' } | null;
+      const reason = abortedBy ?? abortError?.abortedBy ?? null;
+      if (reason === 'pause') {
+        // Keep the partial bytes; only persist metadata when the file has
+        // content. A pause before any byte arrived leaves nothing to resume.
+        if (written > 0) await writeResumeMetadata(metaPath, currentMeta(written)).catch(() => undefined);
+        else await discardResumeDownload(request.targetPath, request.trashPartial);
+        return { kind: 'paused', downloadedBytes: written, totalBytes: expectedBytes ?? total };
+      }
+      if (reason === 'cancel') {
+        await discardResumeDownload(request.targetPath, request.trashPartial);
+        return { kind: 'canceled' };
+      }
+      // Network interruption / unexpected failure: preserve a consistent
+      // partial (so a later attempt can resume) — EXCEPT when the failure is a
+      // validation/checksum failure that already discarded the files.
+      if (written > 0) {
+        const stillThere = await stat(partPath).then((info) => info.isFile() && info.size === written).catch(() => false);
+        if (stillThere) await writeResumeMetadata(metaPath, currentMeta(written)).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 }

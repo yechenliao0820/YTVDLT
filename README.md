@@ -217,6 +217,24 @@ filesystem. `scripts/check-layering.mjs` enforces the boundary.
   exhausted — retry manually" while keeping the real error and manual retry; manual
   retry or removal cancels a pending wait immediately, and a restart never resumes
   an unstarted retry. (D-381)
+- **Pause and resume downloads (D-383).** A running transfer can be paused in the
+  queue card or the detail page; the process tree is killed with `taskkill /T /F`
+  (no orphaned ffmpeg), the `.part` data in the per-task temp dir is kept, the
+  slot is released and the FIFO starts the next task. Resuming uses the same
+  task id / request / temp dir, re-enters the FIFO and lets yt-dlp continue
+  natively. Paused is a real state (`Running→Paused→ReadyWithInfo`, never
+  Completed / Canceled / Error, never auto-retried, never auto-started on boot,
+  never written to history). Pausing is refused once merging / post-processing
+  / verification has started. A task left Paused survives a restart.
+- **Pause and resume the app-update download (D-384).** The installer download
+  is pausable too: a stable `.part` file plus atomic resume metadata (version,
+  asset, size, published SHA-256, original asset URL, strong ETag or
+  Last-Modified) live beside the staging file. Resume sends `Range` + `If-Range`
+  and validates `206 Content-Range`, `416` and validator conflicts strictly;
+  `200` falls back to a full re-download and never appends. A restarted app
+  detects a valid partial as `paused` and never resumes the network on its own;
+  `cancel` deletes the partial; only bytes that pass size + SHA-256 + PE checks
+  and the existing publish-aside flow ever become `ready` / installable.
 - Cancel, retry, open file, open folder, multi-select, sort, bulk delete and
   clear history.
 

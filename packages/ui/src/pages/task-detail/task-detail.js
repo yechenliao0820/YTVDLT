@@ -20,7 +20,11 @@
     url: 'https://example.org/v?token=***'
   };
 
-  var ACTIONS = ['open-file', 'open-folder', 'copy-url', 'copy-error-report', 'cancel', 'remove', 'retry'];
+  // D-383: pause / resume are live-only actions; the static file:// fixture
+  // keeps its frozen seven-button DOM (the two buttons are injected below only
+  // when a real bridge is present).
+  var ACTIONS = ['open-file', 'open-folder', 'copy-url', 'copy-error-report', 'cancel',
+    'pause', 'resume', 'remove', 'retry'];
 
   function param(name, fallback) {
     var match = new RegExp('[?&]' + name + '=([^&]*)').exec(global.location ? global.location.search : '');
@@ -57,13 +61,18 @@
       // offers retry for "not pending, not started" exactly like the queue card.
       var restored = model.pending !== true
         && (model.state === 'Idle' || model.state === 'ReadyWithInfo');
+      var pausableStage = model.stage !== 'merging' && model.stage !== 'postprocess'
+        && model.stage !== 'verifying';
       return {
         'open-file': Array.isArray(model.artifacts) && model.artifacts.length > 0,
         'open-folder': Array.isArray(model.artifacts) && model.artifacts.length > 0,
         'copy-url': true,
         'copy-error-report': typeof model.errorCode === 'string' && model.errorCode.length > 0,
         cancel: model.state === 'Running' || model.state === 'FetchingInfo'
-          || model.state === 'ReadyWithInfo' || model.pending === true,
+          || model.state === 'ReadyWithInfo' || model.pending === true || model.state === 'Paused',
+        // D-383: pause only in the real transfer stage; resume only while Paused.
+        pause: model.state === 'Running' && pausableStage,
+        resume: model.state === 'Paused',
         remove: !running,
         retry: retryable || restored
       };
@@ -284,6 +293,28 @@
     host.appendChild(value);
   }
 
+  /** D-383: live-only pause / resume buttons — injected before the binding
+   *  loop runs, so the shared ACTIONS wiring below picks them up. The static
+   *  file:// fixture never gains these nodes (frozen baseline). */
+  function installPauseResumeButtons() {
+    if (doc.querySelector('[data-action="pause"]') !== null) return;
+    var box = doc.getElementById('detail-actions');
+    if (box === null || typeof doc.createElement !== 'function') return;
+    var anchor = doc.querySelector('[data-action="cancel"]');
+    ['pause', 'resume'].forEach(function (action) {
+      var button = doc.createElement('button');
+      button.setAttribute('type', 'button');
+      button.setAttribute('data-action', action);
+      button.textContent = tt('detail.' + action);
+      var inserted = false;
+      if (anchor !== null && anchor.parentNode === box && typeof box.insertBefore === 'function') {
+        box.insertBefore(button, anchor);
+        inserted = true;
+      }
+      if (!inserted && typeof box.appendChild === 'function') box.appendChild(button);
+    });
+  }
+
   var autoRetryTimer = null;
   function scheduleAutoRetryRefresh(model) {
     if (autoRetryTimer !== null) { global.clearTimeout(autoRetryTimer); autoRetryTimer = null; }
@@ -382,6 +413,7 @@
     });
   }
   if (live) installAutoRetryRow();
+  if (live) installPauseResumeButtons();
   if (live) blankFixture();
 
   // D-251: live 模式把静态 `{}` 调试框（file:// 截图基线占位）收起来——平时不再

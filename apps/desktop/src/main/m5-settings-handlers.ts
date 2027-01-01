@@ -32,6 +32,8 @@ const MAX_CLIPBOARD_TEXT_CHARS = 1_000_000;
 /** D-93: the only actions the renderer may trigger. */
 const APP_UPDATE_ACTIONS: readonly AppUpdateAction[] = [
   'check', 'download', 'cancel-download', 'install', 'open-page', 'skip-version', 'dismiss',
+  // D-383: pause / resume the installer download (HTTP Range resume).
+  'pause-download', 'resume-download',
 ];
 
 /** D-98: paths are user input; keep them short and printable. */

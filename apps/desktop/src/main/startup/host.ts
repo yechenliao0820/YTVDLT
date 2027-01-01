@@ -757,7 +757,13 @@ export function createHostFactory(deps: HostAssemblyDeps): () => Promise<M5Host>
     }).catch(() => undefined);
 
     // Never awaited: a slow network must not delay the first frame.
-    if (appUpdater.shouldAutoCheck()) void appUpdater.check();
+    // D-384: offline discovery of a paused installer partial runs FIRST (local
+    // fs only, no network) so a restart shows the resume entry even when the
+    // 6 h auto-check throttle below would skip check().
+    void appUpdater.discoverPaused().then(() => {
+      if (appUpdater.shouldAutoCheck()) return appUpdater.check();
+      return undefined;
+    }).catch(() => undefined);
     await logger.info('data-dir', 'resolved', {
       mode: dataDir.mode, dataDir: dataDir.dataDir, reason: dataDir.reason,
     });

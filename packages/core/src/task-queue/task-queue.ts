@@ -153,6 +153,12 @@ interface AutoRetryTimerPlan {
   timer: AutoRetryTimerHandle | null;
 }
 
+/** D-383: how a `pause()`-stopped run actually ended (resolved in `run().finally`). */
+interface PausedRunOutcome {
+  readonly state: TaskState;
+  readonly persisted: boolean;
+}
+
 /** D-381: metadata of the auto-retry attempt currently executing (for logs). */
 interface AutoRetryRunInfo {
   readonly attempt: number;
@@ -228,6 +234,27 @@ export class TaskQueue implements ITaskQueue {
    * recorded request can never kill a later run of the same id.
    */
   private readonly cancelRequested = new Set<string>();
+  /**
+   * D-383: ids whose in-flight run the user asked to PAUSE (not cancel). The
+   * engine reports a killed process as `canceled` — it does not know why the
+   * tree died — so the queue must remember the intent itself: `run()` turns
+   * that `canceled` outcome into `Paused` only when this set holds the id, and
+   * into `Canceled` otherwise (and a user cancel that wins the race clears it).
+   * Cleared by `enqueue`, `remove`, `resume`, a successful pause settlement and
+   * a winning cancel. Kept when the tree kill could NOT be confirmed: the
+   * engine has already latched its cancel, so when that process finally dies
+   * the honest end state is still `Paused` (partial data kept), never a
+   * failure and never a silent cancel.
+   */
+  private readonly pauseRequested = new Set<string>();
+  /**
+   * D-383: `pause()` callers waiting for the run to reach its rest state.
+   * Resolved ONCE in `run()`'s `finally`, after the snapshot write finished,
+   * with the final state + whether that write succeeded — so a caller can
+   * report a persistence failure instead of claiming the pause was saved.
+   * Memory only; never serialised.
+   */
+  private readonly pauseWaiters = new Map<string, (outcome: PausedRunOutcome) => void>();
   private limit: number;
   /** M5: intake switch; only `pump()` reads it. */
   private intakePausedFlag = false;
@@ -485,6 +512,10 @@ export class TaskQueue implements ITaskQueue {
     this.cancelRequested.delete(stored.id);
     // D-381: a re-enqueued id starts clean — no leftover timer/counter.
     this.clearAutoRetryState(stored.id);
+    // D-383: a paused run's markers belong to the OLD record shape; the fresh
+    // enqueue replaces it, so a stale pause intent must not colour the new run.
+    this.pauseRequested.delete(stored.id);
+    this.pauseWaiters.delete(stored.id);
     const previous = this.records.get(stored.id);
     this.records.set(stored.id, stored);
     // D-231 (audit P2) + D-242 (audit P2) + D-259 (audit P3): EVERY standalone
@@ -747,7 +778,22 @@ export class TaskQueue implements ITaskQueue {
         };
 
       const outcome = await this.executeDownload(record, runtimeRequest);
+      // D-383 audit fix: a pause intent that was overtaken by a normal end
+      // (completed / failed) must not survive into a LATER run of the same id —
+      // otherwise a future `cancel()` outcome would be misread as Paused.
+      if (outcome.kind !== 'canceled') this.pauseRequested.delete(record.id);
       if (outcome.kind === 'canceled') {
+        // D-383: the engine reports a KILLED tree as `canceled`; the intent
+        // lives in `pauseRequested`. A pause and a cancel are mutually
+        // exclusive: whichever marker survived wins. `pause()` clears nothing
+        // here — the run consumes the marker exactly once.
+        const pauseWon = this.pauseRequested.delete(record.id);
+        if (pauseWon) {
+          // An explicit cancel that raced past the kill has already moved the
+          // record to `Canceled` (cancel() wins); never force Paused over it.
+          if (record.state === 'Running') this.transition(record, 'Paused');
+          return;
+        }
         // D-142: `cancel()` may already have transitioned the record while the
         // engine's close event was still pending (the kill is confirmed before
         // `executeDownload` settles). `Canceled -> Canceled` has no self-loop
@@ -948,14 +994,26 @@ export class TaskQueue implements ITaskQueue {
       // persist left every parked task stuck at "排队中" until the user
       // touched the queue again. The snapshot module now guarantees
       // zero-throw; this guard keeps that promise from being load-bearing.
+      let persisted = true;
       try {
-        await this.persistSnapshot();
+        persisted = await this.persistSnapshot();
       } catch (error) {
+        persisted = false;
         await this.reportProjectionFailure(error);
+      }
+      // D-383: a satisfied `pause()` waiter hears the truth about the write —
+      // a failed snapshot makes pause() report a persistence failure instead
+      // of claiming the paused state is safely on disk.
+      const pauseWaiter = this.pauseWaiters.get(record.id);
+      if (pauseWaiter !== undefined) {
+        this.pauseWaiters.delete(record.id);
+        try { pauseWaiter({ state: record.state, persisted }); } catch { /* listener */ }
       }
       // D-381: arm a possible auto-retry only AFTER the slot is released, so
       // the wait never occupies a concurrency slot and the FIFO refill below
-      // still serves every other task immediately.
+      // still serves every other task immediately. (D-383: a `Paused` run is
+      // not a failure — `settleAutoRetryAfterRun` drops every auto-retry
+      // artefact for it and arms nothing.)
       try { this.settleAutoRetryAfterRun(record); } catch { /* never block refill */ }
       // A freed slot is immediately offered to the FIFO (auto-fill, ①).
       this.pump();
@@ -1271,6 +1329,14 @@ export class TaskQueue implements ITaskQueue {
       this.autoRetryExhausted.delete(taskId);
       return;
     }
+    if (record.state === 'Paused') {
+      // D-383: a user pause is NOT a failure. Drop every timer/counter/marker
+      // so no armed plan can ever resurrect the task while it rests — the
+      // only way back is an explicit resume(), which starts a fresh cycle.
+      this.autoRetryRuns.delete(taskId);
+      this.clearAutoRetryState(taskId);
+      return;
+    }
     if (record.state !== 'Error') return;
     const run = this.autoRetryRuns.get(taskId);
     if (run !== undefined) this.autoRetryRuns.delete(taskId);
@@ -1442,6 +1508,20 @@ export class TaskQueue implements ITaskQueue {
       }
       return true;
     }
+    // D-383: a paused task owns no process and no slot — cancelling it is the
+    // Paused -> Canceled edge, and the snapshot write is still checked (a
+    // failed write must not be reported as a clean cancel).
+    if (record.state === 'Paused') {
+      this.pauseRequested.delete(taskId);
+      this.transition(record, 'Canceled');
+      const persisted = await this.persistSnapshot();
+      if (!persisted) {
+        throw new Error(
+          `任务取消已受理，但队列快照未能写入磁盘（${this.lastPersistError ?? '写入失败'}），重启后该任务可能仍按暂停状态恢复`,
+        );
+      }
+      return true;
+    }
     const handle = this.handles.get(taskId);
     if (handle === undefined) {
       // D-200: between the probe handle's removal and the engine handle's
@@ -1503,10 +1583,169 @@ export class TaskQueue implements ITaskQueue {
     // D-162: `FetchingInfo -> Canceled` is a legal edge (§4.5) and the probe now
     // owns a handle, so a task cancelled mid-probe must land in `Canceled`
     // rather than silently flipping to `Error` when the child dies.
-    if (record.state === 'Running' || record.state === 'FetchingInfo') {
+    // D-383: a cancel that lands while a pause is settling may find the record
+    // already `Paused`; an explicit cancel still wins (Paused -> Canceled), so
+    // `true` never means "confirmed killed but left resting as Paused".
+    // Read through a method: the awaited kill is an await boundary where the
+    // run may have moved the record, and TS control-flow narrowing cannot see it.
+    const stateAfterKill = this.stateOf(record);
+    if (stateAfterKill === 'Running' || stateAfterKill === 'FetchingInfo' || stateAfterKill === 'Paused') {
       this.transition(record, 'Canceled');
     }
     return true;
+  }
+
+  /** D-383: un-narrowed state read across an await boundary (see `canceledMeanwhile`). */
+  private stateOf(record: TaskRecord): TaskState {
+    return record.state;
+  }
+
+  /**
+   * D-383: can this run be paused right now?
+   *
+   * Only the real byte-transfer stage may be paused. Once the engine has
+   * announced `merging` / `postprocess` (or the queue set `verifying`), the
+   * files are being assembled or checked: killing that process would leave a
+   * half-merged artifact and a state that only LOOKS resumable. Those stages
+   * are refused with a precise reason; the UI simply disables the button.
+   */
+  private pausableAtStage(stage: EngineStage | null): boolean {
+    return stage === null || stage === 'fetching' || stage === 'downloading';
+  }
+
+  /**
+   * D-383: pause a running download WITHOUT cancelling it.
+   *
+   * Flow: validate -> mark the pause intent -> kill the process TREE through
+   * the engine handle (Windows `taskkill /T /F`, never `child.kill()`) -> wait
+   * until the run really settled -> report. The state change itself, the
+   * snapshot write and the FIFO refill happen in `run()` / its `finally`, in
+   * that order, so a paused task never holds a concurrency slot.
+   *
+   * Refusals throw with a user-readable reason:
+   *   - task missing / not Running (not pausable in Idle, FetchingInfo,
+   *     Completed, Error, Canceled, or already Paused);
+   *   - stage is merging / postprocess / verifying;
+   *   - the tree kill could not be confirmed: the record stays `Running` and
+   *     keeps its slot (never faked as Paused), and the caller learns the
+   *     real failure. The pause intent is kept in that case because the
+   *     engine has already latched its cancel: whenever that process does
+   *     exit, the run lands in `Paused`, not `Canceled`;
+   *   - the snapshot write failed after the pause took effect: the caller
+   *     is told persistence failed (the in-memory state IS Paused).
+   *
+   * A normal completion that beats the kill wins: the run reports
+   * `Completed` and this method throws 「暂停未生效」 instead of lying.
+   */
+  async pause(taskId: string): Promise<void> {
+    const record = this.records.get(taskId);
+    if (record === undefined) throw new Error(`unknown task: ${taskId}`);
+    if (record.state !== 'Running') {
+      if (record.state === 'Paused') throw new Error('任务已处于暂停状态');
+      throw new Error(`当前状态不可暂停：${record.state}`);
+    }
+    if (!this.pausableAtStage(record.lastStage ?? null)) {
+      throw new Error('当前阶段不可暂停：任务正在合并/后处理/校验产物，请等待该阶段结束');
+    }
+    if (!this.running.has(taskId)) throw new Error('任务当前未在运行，无法暂停');
+    if (this.cancelRequested.has(taskId)) throw new Error('任务正在取消中，无法暂停');
+    const handle = this.handles.get(taskId);
+    if (handle === undefined) throw new Error('暂停失败：找不到可终止的下载进程，任务可能已进入收尾阶段');
+
+    // The intent must be visible to `run()` BEFORE the kill: the `canceled`
+    // outcome can otherwise be processed first and be misread as a cancel.
+    this.pauseRequested.add(taskId);
+    const settled = new Promise<PausedRunOutcome>((resolve) => {
+      this.pauseWaiters.set(taskId, resolve);
+    });
+    let killed = false;
+    try {
+      killed = await handle.cancel();
+    } catch {
+      killed = false;
+    }
+    if (!killed) {
+      // Do NOT transition to Paused: the tree may still be writing bytes, so
+      // the record keeps Running and the slot. The marker stays for the late
+      // `canceled` outcome (see field comment); this caller is answered now.
+      this.pauseWaiters.delete(taskId);
+      throw new Error('暂停失败：无法确认下载进程已终止，任务仍在运行并占用下载槽位，可稍后重试或取消');
+    }
+    const outcome = await settled;
+    if (outcome.state !== 'Paused') {
+      throw new Error(outcome.state === 'Completed'
+        ? '暂停未生效：任务在暂停前已经完成下载'
+        : `暂停未生效：任务已进入 ${outcome.state} 状态`);
+    }
+    if (!outcome.persisted) {
+      throw new Error(`任务已暂停，但队列快照未能写入磁盘（${this.lastPersistError ?? '写入失败'}），重启后该任务可能不会保留为暂停状态`);
+    }
+  }
+
+  /**
+   * D-383: resume a paused task — the genuine breakpoint continuation, NOT a
+   * retry. Deliberately a separate implementation from `restartTask()`:
+   *
+   *   - SAME taskId, SAME DownloadRequest, SAME output dirs and tempDir. The
+   *     partial `.part` / fragment files the engine left in the per-task temp
+   *     dir are never touched or cleared; yt-dlp continues them natively
+   *     (no `--no-continue`; the argv whitelist is unchanged).
+   *   - Walk the legal edge Paused -> ReadyWithInfo, then park in the FIFO and
+   *     let `pump()` start it like any queued task — concurrency is respected.
+   *   - Live run counters (percent / bytes / speed / ETA / stream rows /
+   *     stage) are CLEARED so the card never presents the pre-pause number as
+   *     this run's progress; the first real progress event of the new engine
+   *     process reports the bytes actually on disk. `.part` data is preserved.
+   *   - Any auto-retry timer/counter for the id is dropped first, so an
+   *     automatic retry and a manual resume can never start the same task.
+   *
+   * A failed snapshot write rolls the record back to its exact `Paused` shape
+   * (it did not happen) and throws.
+   */
+  async resume(taskId: string): Promise<void> {
+    const record = this.records.get(taskId);
+    if (record === undefined) throw new Error(`unknown task: ${taskId}`);
+    if (record.state !== 'Paused') throw new Error(`当前状态不可继续：${record.state}`);
+    if (this.running.has(taskId)) throw new Error('任务仍占用下载槽位，无法继续');
+    if (this.pending.includes(taskId)) throw new Error('任务已在等待队列中');
+    if (record.request === null) {
+      throw new Error('任务未能继续：下载请求缺失或损坏，无法安全续传');
+    }
+    if (record.mediaInfo === null) {
+      throw new Error('任务未能继续：缺少媒体信息，无法安全续传');
+    }
+    this.clearAutoRetryState(taskId);
+    this.pauseRequested.delete(taskId);
+    this.pauseWaiters.delete(taskId);
+    this.cancelRequested.delete(taskId);
+    const before: TaskRecord = {
+      ...record,
+      artifacts: [...record.artifacts],
+      ...(record.subtitleFiles === undefined ? {} : { subtitleFiles: [...record.subtitleFiles] }),
+    };
+    this.transition(record, 'ReadyWithInfo');
+    record.error = null;
+    // D-107 spirit + D-383: the pause kept the FILES, not a live percentage.
+    // The resumed run's numbers come from the engine's own reports.
+    record.lastPercent = null;
+    record.lastDownloadedBytes = null;
+    record.lastTotalBytes = null;
+    record.lastSpeedBps = null;
+    record.lastEtaSec = null;
+    record.artifactBytes = null;
+    this.resetStreamProgress(record);
+    record.lastStage = null;
+    if (this.batchDepth === 0 && this.deps.taskStore !== undefined) {
+      try {
+        await this.persistOrThrow('任务未能继续：队列快照未能写入磁盘');
+      } catch (error) {
+        this.records.set(taskId, before);
+        await this.persistSnapshot().catch(() => undefined);
+        throw error;
+      }
+    }
+    this.pending.push(record.id);
+    this.pump();
   }
 
   async restart(taskId: string): Promise<void> {
@@ -1524,6 +1763,10 @@ export class TaskQueue implements ITaskQueue {
    */
   private async restartTask(taskId: string, origin: 'manual' | 'auto'): Promise<void> {
     if (origin === 'manual') this.clearAutoRetryState(taskId);
+    // D-383: a stale pause marker from an overtaken request must never turn a
+    // later cancel of the fresh run into Paused.
+    this.pauseRequested.delete(taskId);
+    this.pauseWaiters.delete(taskId);
     const record = this.records.get(taskId);
     if (record === undefined) throw new Error(`unknown task: ${taskId}`);
     // external online audit follow-up (D-268 leftover): a record whose
@@ -1546,6 +1789,12 @@ export class TaskQueue implements ITaskQueue {
     // / Idle restart paths below behave exactly as before.
     if (record.request === null) {
       throw new Error('任务未能重试：下载请求缺失或损坏，无法安全重启');
+    }
+    // D-383: a paused task is resumed through `resume()` (keeps the breakpoint
+    // contract), never through the retry path — the two entries have different
+    // semantics and must not be silently interchangeable.
+    if (record.state === 'Paused') {
+      throw new Error('任务处于暂停状态，请使用「继续下载」而不是重试');
     }
     // D-142: a record may still occupy a slot while its STATE looks settled —
     // the window between a successful cancel and the engine's close event, or
@@ -1696,6 +1945,9 @@ export class TaskQueue implements ITaskQueue {
     this.cancelRequested.delete(taskId);
     // D-345: a removed task can never be observed again — drop its tracker too.
     this.streamTrackers.delete(taskId);
+    // D-383: a removed paused task leaves no stale pause intent or waiter.
+    this.pauseRequested.delete(taskId);
+    this.pauseWaiters.delete(taskId);
     this.records.delete(taskId);
     const persisted = await this.persistSnapshot();
     if (!persisted) {

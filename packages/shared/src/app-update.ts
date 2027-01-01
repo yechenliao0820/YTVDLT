@@ -60,7 +60,12 @@ export interface AppReleaseNote {
  * the app never installs behind the user's back.
  */
 export type AppUpdatePhase =
-  | 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error';
+  | 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
+  // D-383: the installer download was paused on purpose; the partial file and
+  // its resume metadata are kept and `downloadedBytes` is the saved size.
+  // `paused` is NOT an error and NOT `available`: only an explicit resume
+  // download action continues it (a restart never resumes the network on boot).
+  | 'paused';
 
 export interface AppUpdateState {
   readonly phase: AppUpdatePhase;
@@ -86,7 +91,11 @@ export interface AppUpdateState {
 }
 
 export type AppUpdateAction =
-  | 'check' | 'download' | 'cancel-download' | 'install' | 'open-page' | 'skip-version' | 'dismiss';
+  | 'check' | 'download' | 'cancel-download' | 'install' | 'open-page' | 'skip-version' | 'dismiss'
+  // D-383: pause keeps the partial and flips the phase to `paused`;
+  // resume-download continues from the verified byte offset via HTTP Range.
+  // `cancel-download` stays the real "give up" action (deletes the partial).
+  | 'pause-download' | 'resume-download';
 
 /** Result of one user action; the renderer re-reads `state` afterwards. */
 export interface AppUpdateActionResult {

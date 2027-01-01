@@ -6,10 +6,16 @@ import type { EngineEvent, EngineStage } from './events.js';
 import type { StreamAggregateMode, StreamProgressSnapshot } from './progress.js';
 import type { SubtitleFileLink, SubtitleOutcome } from './subtitle-artifact.js';
 
-/** 7 states, aligned with Seal `Task.kt`. `Completed` is terminal. */
+/**
+ * 8 states, aligned with Seal `Task.kt` (the original 7) plus D-383 `Paused`.
+ * `Completed` is terminal. `Paused` is a resting state: not terminal, not a
+ * failure, not canceled — it keeps its partial files and resumes through the
+ * ordinary FIFO (Paused -> ReadyWithInfo -> Running).
+ */
 export type TaskState =
   | 'Idle' | 'FetchingInfo' | 'ReadyWithInfo'
-  | 'Running' | 'Completed' | 'Error' | 'Canceled';
+  | 'Running' | 'Completed' | 'Error' | 'Canceled'
+  | 'Paused';
 
 export type DownloadKind = 'video' | 'audio';
 

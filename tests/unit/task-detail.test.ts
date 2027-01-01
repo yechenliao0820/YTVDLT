@@ -78,11 +78,12 @@ function harness(task: TaskRecord | null = record()) {
 }
 
 describe('M4-6 · seven task-detail operations', () => {
-  it('exposes exactly the seven required actions', () => {
+  it('exposes the seven original actions plus the D-383 pause / resume pair', () => {
     expect([...TASK_DETAIL_ACTIONS]).toEqual([
       'open-file', 'open-folder', 'copy-url', 'copy-error-report', 'cancel', 'remove', 'retry',
+      'pause', 'resume',
     ]);
-    expect(TASK_DETAIL_ACTIONS).toHaveLength(7);
+    expect(TASK_DETAIL_ACTIONS).toHaveLength(9);
   });
 
   it('open-file / open-folder call the shell with the primary artifact', async () => {

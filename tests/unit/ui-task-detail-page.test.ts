@@ -28,7 +28,10 @@ import {
 
 type TestNode = UiNode & { parentNode: TestNode | null };
 
-const ACTIONS = ['open-file', 'open-folder', 'copy-url', 'copy-error-report', 'cancel', 'remove', 'retry'];
+// D-383: pause / resume appended; the static fixture still renders only its
+// frozen seven buttons (the two live-only buttons are injected at runtime).
+const ACTIONS = ['open-file', 'open-folder', 'copy-url', 'copy-error-report', 'cancel',
+  'pause', 'resume', 'remove', 'retry'];
 
 /** 每个世界都要预置的页面静态节点（index.html 的 id 集合）。 */
 const PAGE_IDS = [
