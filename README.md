@@ -19,39 +19,41 @@ dialog on first launch.
 - Download engine: bundled `yt-dlp`, verified and replaceable at runtime
 - Maintainability: a one-way layering rule keeps all queue logic offline-testable
 
-## Latest release — 0.3.8
+## Latest release — 0.3.9
 
 | | |
 |---|---|
-| Released | 2026-12-29 |
-| Artifact | `YTVDLT.Setup.0.3.8.exe` — NSIS installer, Windows x64, 229,548,063 B |
-| SHA-256 | `8306fb1368debb21d9d7c81d2802fdfb33ed3ce74c49b6a34b13fe04615f67df` |
-| Tag / release baseline | `v0.3.8` |
-| Downloads | [Release 0.3.8](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.8) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
+| Released | 2027-01-01 |
+| Artifact | `YTVDLT.Setup.0.3.9.exe` — NSIS installer, Windows x64, 229,562,133 B |
+| SHA-256 | `3574f2882f160684c5f49a10e852906ff21bc2acb4ebc8795e6773dcbb54f427` |
+| Tag / release baseline | `v0.3.9` |
+| Downloads | [Release 0.3.9](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.9) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
 
-**What changed in 0.3.8** — bundled `yt-dlp` refreshed to the latest upstream
-release (`2026.12.12`) via a committed runtime lock, plus the online-audit and
-on-device UI fixes (D-365…D-376).
+**What changed in 0.3.9** — pause/resume comes to both video downloads and the
+app update, transient failures now retry automatically, and three audit rounds
+are closed (D-381…D-386).
 
-**Engine and packaging.** Formal builds now resolve the latest upstream `yt-dlp`
-and record it in `resources/runtime-lock.json`; local builds no longer silently
-ship a pinned October engine. In-app engine replacements land in a writable
-override under user data, carry over from 0.3.7 on upgrade, and take effect in
-the running session without a restart.
+**Queue pause and resume.** Queue cards and the task detail page gain
+"Pause / Resume": pausing is allowed during the transfer stage only — merge /
+postprocess / verify stages explain why it is refused. Partial files are kept
+and resuming continues the same task from real progress; paused tasks survive a
+restart without auto-starting; an explicit cancel always wins; a second
+concurrent pause is refused instead of overwriting the first.
 
-**Updates and accounts.** An older persisted engine hint no longer appears as
-"new version available" (or triggers a pointless ~24 MB download) after installing
-a package with a newer bundled engine; the legacy component-update channel now
-records runtime state after swapping. Site-support cache and in-flight race
-fixes; closing the sign-in window after QR confirmation is no longer treated as
-cancellation.
+**Installer pause and resume.** Installer downloads can be paused; after a
+restart a valid partial is discovered as "paused" without any network access and
+resumes from the real byte offset over HTTP Range. Cancelling removes the
+partial files; unfinished / unverified bytes never reach install.
 
-**Queue and settings.** The advanced format picker is now in production
-(video-only / audio-only / merged), and subtitle or directory refusals no longer
-falsely report "format preview expired". Queue progress lines wrap naturally with
-a full-text hover tooltip, so downloaded size, speed and remaining time are never
-truncated. Manually clicking "Check for updates" in Settings now always answers:
-already up to date, new version available, or the actual failure reason.
+**Smart automatic retry.** Network timeout / DNS / HTTP 429 / site-unavailable /
+engine-script failures retry automatically up to 3 times (3 / 9 / 27 s
+deterministic backoff; 15 / 45 / 120 s for 429) without holding a concurrency
+slot; cards show the countdown in both languages. 403 / auth / disk / missing
+engine / unknown errors never auto-retry, and the manual retry stays available.
+
+**Earlier: 0.3.8** — bundled `yt-dlp` refreshed via a committed runtime lock,
+update-chain and in-app account fixes, the advanced format picker in
+production, and progress-truncation fixes (D-365…D-376).
 
 **Earlier: 0.3.7** — update reliability, a stable data directory, and two
 trust fixes (D-354…D-364).
