@@ -24,8 +24,8 @@ dialog on first launch.
 | | |
 |---|---|
 | Released | 2027-01-01 |
-| Artifact | `YTVDLT.Setup.0.3.9.exe` — NSIS installer, Windows x64, 229,562,204 B |
-| SHA-256 | `2e8f605b0e3e16deab421e1fc2674ff7e24a40fd8fb0cfbe433928d49afe13d6` |
+| Artifact | `YTVDLT.Setup.0.3.9.exe` — NSIS installer, Windows x64, 229,562,133 B |
+| SHA-256 | `3574f2882f160684c5f49a10e852906ff21bc2acb4ebc8795e6773dcbb54f427` |
 | Tag / release baseline | `v0.3.9` |
 | Downloads | [Release 0.3.9](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.9) · [all releases](https://github.com/yechenliao0820/YTVDLT/releases) |
 

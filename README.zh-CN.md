@@ -22,8 +22,8 @@ aria2c 全部随包，不需要预装 Python / Node / FFmpeg，不用配 `PATH`�
 | | |
 |---|---|
 | 发布日期 | 2027-01-01 |
-| 安装包 | `YTVDLT.Setup.0.3.9.exe` —— NSIS 安装版，Windows x64，229,562,204 B |
-| SHA-256 | `2e8f605b0e3e16deab421e1fc2674ff7e24a40fd8fb0cfbe433928d49afe13d6` |
+| 安装包 | `YTVDLT.Setup.0.3.9.exe` —— NSIS 安装版，Windows x64，229,562,133 B |
+| SHA-256 | `3574f2882f160684c5f49a10e852906ff21bc2acb4ebc8795e6773dcbb54f427` |
 | 标签 / 发版基准 | `v0.3.9` |
 | 下载 | [Release 0.3.9](https://github.com/yechenliao0820/YTVDLT/releases/tag/v0.3.9) · [全部版本](https://github.com/yechenliao0820/YTVDLT/releases) |
 
