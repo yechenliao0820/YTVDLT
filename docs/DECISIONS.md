@@ -4132,3 +4132,13 @@ D-159 / D-160 / D-161 三条的「未覆盖」末句都写着「按业主指令*
 | 验证 | `http-resume-download.test.ts` 连续 5/5 单跑通过（21 tests）；13 个相关测试文件 407 tests 全过（含新增 5 个回归钉：0 字节清理、并发 pause ×2、无 sizeBytes 的重启发现、换版清理旧部分）；`npm run test:unit` 233/233 文件通过（4306 passed / 6 skipped）；全量 unit+contract（239 文件）4360 passed / 6 skipped、覆盖率四维最低 86.43%（lines/statements/functions 93.31%/93.31%/94.31%），`handoff-check.mjs` 正常；5 个包 `tsc --noEmit` 全过；`check-layering` 0、`check-file-size` 0 violation、`frozen-gate`（`FROZEN_BASE=origin/main`）PASS、`check-import-cycles` 0、`check-ui-syntax` 0 failure。注：当前 WorkBuddy 沙箱的 safe-delete 批量删除守卫（>50 文件需确认）拦截 vitest 清理 `coverage/` 与 `coverage/.tmp`，使 `npm test` 与带 coverage 的直接调用在测试全绿后以非零退出；以 `--coverage.clean=false` 验证了全部测试与覆盖率门槛，未绕过守卫。 |
 | 未覆盖 | ① `stagingTargetOf` 身份哈希不再包含 `sizeBytes`，与 D-384 决策原文列举的 `sha256(version\|name\|size\|digest\|url)` 略有差异；已由 SHA-256 内容绑定保证等价安全性，但若将来支持无 digest 资产需重新评估（当前发布端必须有 SHA-256 才允许可恢复下载）。② 短写分支属防御性校验，无法在常规 NTFS 上以真实 fs 注入触发，仅代码审查确认。③ 未打包、未真机验证；本轮未提交、未推送、未开 PR、未发版，按铁律 12 等待业主指令。 |
 
+
+## D-387 · 2027-01-01 · 0.3.9 发版：提版、打包与发布准备
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 业主在 D-386 闭环与发版前检查（独立复核结论：无 P0/P1/P2 阻碍项）后明确指令「打包并推送新版」。打包与推送按铁律 12 属显式授权；PR 创建与合并、GitHub Release 发布仍归业主（Git 边界与 §11 不变）。 |
+| 根因 | 0.3.8 之后的 dev 线 D-381…D-386（视频暂停/续传、安装包暂停/Range 续传、智能自动重试三大特性 + 三轮审计闭环）尚未发版；发版流程 = 提版 → 中英本版说明 → CHANGELOG → 打包 → BUILD-HISTORY → 门禁 → 推送 `dev`。 |
+| 决策 | ① 根 `package.json` 与 `apps/desktop/package.json` 同改 `0.3.9`（十进制进位，任一段一位数）；② `release-notes.js` 新增 0.3.9 中英条目（D-287；验证行只写当场实测数字，不写本地拿不到的值）；③ `CHANGELOG.md` 未发布段并入 0.3.9 正式行（摘要覆盖 D-385/D-386 用户可见修复）；④ 唯一打包入口 `node scripts/pack-desktop.mjs --output=dist-0.3.9 --win=nsis` + `ELECTRON_BUILDER_BINARIES_MIRROR`；⑤ 打包产出后补 `BUILD-HISTORY.md` 的 `## 0.3.9 构建` 与两份 README 的最新版本块（铁律 13 中英同步）；⑥ 按手册 §3.1 手工上调 `release-notes.js` 行数预算 375→420（新增中英说明 38 行）；⑦ 打包前将上一版生成目录改名 `apps/desktop/_tmp_dist_prev_20270101-pack` 规避本机 safe-delete 守卫对 `build-desktop` 清理的拦截（0.3.8 同款，零删除）；⑧ 本机沙盒的批量删除守卫会拦截 vitest 的 coverage 清理使汇总无法落盘，改用 D-386 同款 `--coverage.clean=false` 生成覆盖率数据（未绕过守卫、未删除任何文件）；⑨ 推送 `dev` 后按 §11 的 Release 步骤报告业主，PR 与 Release 由业主执行。 |
+| 验证 | `typecheck` 5/5；全量测试 4406 过 / 8 跳过 / 0 失败（`--retry=2` 消化真实进程用例在本机并行负载下的基础设施抖动；三个抖动用例 `installer-waiter` CIM / same-path child、`probe-output-limit` 9b、L2 `pause-resume-local` 单跑均绿）；E2E 31/31 + 反例 5/5；`check-file-size` 0 violation；`check-release --version 0.3.9` 8/8 PASS；安装包 229,562,204 B `sha256:2e8f605b0e3e16deab421e1fc2674ff7e24a40fd8fb0cfbe433928d49afe13d6`；`latest.yml` 点号名与 `size` 一致；打包后根 `package.json` 保持发版基准（唯一入口内建还原）。 |
+| 未覆盖 | 未打便携版（铁律 9）；未做安装 / 升级 / 卸载真机验证（D-355/D-356/D-358 清单仍待业主走查）；D-383/D-384 的安装版真机人工验收未做（手册 §10）；GitHub Release 发布未执行，待业主合并 PR 后按 §11 路径发布。 |

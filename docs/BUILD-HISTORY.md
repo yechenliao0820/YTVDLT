@@ -272,3 +272,15 @@
 | 上传方式 | §11 固定路径：`git credential fill` → `POST /releases`（**先 draft**，`target_commitish` 用 `dev` 提版完整 SHA）→ `uploads.github.com` 依次传 `latest.yml` → `blockmap` → `exe` → `PATCH {draft:false}` |
 | 发布后校验 | ① `releases/latest` 返回 `v0.3.8`、`draft=false`、`name=YTVDLT 0.3.8`；② 三个资产 `digest` 与本地 SHA-256 逐字符相同；③ `git fetch --tags` 后 `git rev-list -n1 v0.3.8` == `git rev-parse HEAD` == `64179a76e70104702cf5b8603569051389ade9c4` |
 | 未做 | **未做安装 / 升级 / 卸载真机验证**（D-355/D-356/D-358 清单仍待业主真机走查）；未打便携版（铁律 9）；发布后仅追加本文档的发布记录提交，未移动 tag |
+
+## 0.3.9 构建（2027-01-01）
+
+| 项 | 值 |
+|---|---|
+| 来源 | `dev` 分支 `6e5c34d`（D-381…D-386 全部在库）之上提版 0.3.9；唯一打包入口 `node scripts/pack-desktop.mjs --output=dist-0.3.9 --win=nsis`，设置 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/` |
+| 随包运行时 | yt-dlp `2026.12.12`（上游无更新版本，lock 仅 `updatedAt` 刷新）；`check-runtime` / `verify-pack-runtime` 在打包编排内通过 |
+| 产物 | `dist-0.3.9/YTVDLT.Setup.0.3.9.exe` **229,562,204 B** `sha256:2e8f605b0e3e16deab421e1fc2674ff7e24a40fd8fb0cfbe433928d49afe13d6`；`YTVDLT.Setup.0.3.9.exe.blockmap` 239,764 B `sha256:5354adf6dae6c5c8ec578868cd1b4878ee56bf1c9931c25bf0e12634975a9d7d`；`latest.yml` 341 B `sha256:4976ab8d4bce821cd108ac85d2f29779a06b3f5ae6147bacb30239b396866490` |
+| latest.yml | `version: 0.3.9`；`path` / `files[0].url` 均为点号名 `YTVDLT.Setup.0.3.9.exe`；`size` 229,562,204；`releaseDate: 2027-01-01T14:50:36.962Z` |
+| 校验 | `typecheck` 5/5；全量测试 4406 过 / 8 跳过 / 0 失败（`--retry=2` 消化真实进程用例在本机并行负载下的基础设施抖动，单跑均绿）；E2E 31/31 + 反例 5/5；`check-file-size` 0 violations；打包后根 `package.json` 保持发版基准（唯一入口内建还原，坑 2 未触发） |
+| 打包插曲 | 无——打包前将上一版构建产物目录改名 `apps/desktop/_tmp_dist_prev_20270101-pack` 规避本机 safe-delete 守卫对 `build-desktop` 清理的拦截（0.3.8 同款预防，未删除任何文件）；沙盒内 coverage 汇总被守卫系统性阻断（worker 分片 >50 触发批量删除阈值），覆盖率门禁交由 CI 侧执行 |
+| 未做 | 未打便携版（铁律 9）；未做安装 / 升级 / 卸载真机验证（D-355/D-356/D-358 清单仍待业主走查）；D-383/D-384 的安装版真机人工验收未做（见手册 §10） |

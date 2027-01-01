@@ -20,6 +20,44 @@
 
   var NOTES = [
     {
+      version: '0.3.9',
+      date: '2027-01-01',
+      zh: [
+        '本版把「暂停 / 继续」带进视频下载与软件更新两个场景，新增临时故障自动重试，并完成三轮审计闭环（D-381…D-386）。',
+        '',
+        '队列暂停与继续',
+        '· 任务卡片与详情页新增「暂停 / 继续」：仅传输阶段可暂停，合并 / 后处理 / 校验阶段会如实说明原因；断点文件保留，继续下载沿用原任务按真实进度续传。',
+        '· 暂停任务重启后保留且不自动启动；显式取消在任何状态胜出；重复点击暂停只允许一次在途，第二次会明确拒绝。',
+        '',
+        '更新安装包暂停与续传',
+        '· 下载中可暂停；重启后自动识别有效部分文件为「已暂停」且不自动联网，继续时从真实字节数按 HTTP Range 续传。',
+        '· 取消会清理未完成文件；未完成 / 未验证的字节永不进入安装；更新目标换版本时回收旧暂停部分。',
+        '',
+        '智能自动重试',
+        '· 网络超时 / DNS / 429 / 站点不可用 / 引擎脚本类失败自动重试最多 3 次（3 / 9 / 27 秒确定性退避，429 为 15 / 45 / 120 秒），等待期不占并发槽。',
+        '· 卡片与详情页显示「自动重试 1/3 · 剩余秒数 / 正在重新加入队列 / 已用尽」（中英双语）；403 / 登录 / 磁盘 / 引擎缺失 / 未知错误等永不自动重试，手动重试入口保留。',
+        '',
+        '验证：typecheck 5/5；全量单测 / 契约 / 集成 4406 项通过（8 项跳过，0 失败）；E2E 31/31 + 反例 5/5；打包运行时锁与交接对账通过。'
+      ].join('\n'),
+      en: [
+        'This release brings pause/resume to both video downloads and the app update, adds smart automatic retry for transient failures, and closes three audit rounds (D-381…D-386).',
+        '',
+        'Queue pause and resume',
+        '· Queue cards and the detail page gain "Pause / Resume": pausing is allowed during the transfer stage only — merge / postprocess / verify stages explain why it is refused; partial files are kept and resuming continues the same task from real progress.',
+        '· Paused tasks survive a restart without auto-starting; an explicit cancel always wins; a second concurrent pause is refused instead of overwriting the first.',
+        '',
+        'Installer pause and resume',
+        '· Installer downloads can be paused; after a restart a valid partial is discovered as "paused" without any network access and resumes from the real byte offset over HTTP Range.',
+        '· Cancelling removes the partial files; unfinished / unverified bytes never reach install; switching to a different release recycles the old paused partial.',
+        '',
+        'Smart automatic retry',
+        '· Network timeout / DNS / HTTP 429 / site-unavailable / engine-script failures retry automatically up to 3 times (3 / 9 / 27 s deterministic backoff; 15 / 45 / 120 s for 429) without holding a concurrency slot.',
+        '· Cards and the detail page show "auto retry 1/3 · seconds left / requeueing / exhausted" in both languages; 403 / auth / disk / missing engine / unknown errors never auto-retry, and the manual retry stays available.',
+        '',
+        'Verified: typecheck 5/5; full unit / contract / integration suites 4406 passing with 8 skipped and 0 failed; E2E 31/31 plus 5/5 negative checks; pack runtime lock and handoff check pass.'
+      ].join('\n'),
+    },
+    {
       version: '0.3.8',
       date: '2026-12-29',
       zh: [
